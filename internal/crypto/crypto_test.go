@@ -2,12 +2,21 @@ package crypto
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha512"
+	"encoding/asn1"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math/big"
+	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/edwards25519"
 )
@@ -184,6 +193,251 @@ func TestIdentityOmegaHashcashAndProof(t *testing.T) {
 	}
 	if got := countLeadingZeroBitsLSB([]byte{0x01}); got != 0 {
 		t.Fatalf("countLeadingZeroBitsLSB([0x01]) = %d, want 0", got)
+	}
+}
+
+func TestTS3IdentityExportImportRoundTripAndSpecConformance(t *testing.T) {
+	// Generate several identities until we also exercise the subtle TS3 §4.5 edge case
+	// where staticKey XOR produces an embedded 0x00 byte inside ident[20:100].
+	seenEmbeddedZero := false
+	for attempt := 0; attempt < 64 && !seenEmbeddedZero; attempt++ {
+		id, err := GenerateIdentity(8)
+		if err != nil {
+			t.Fatalf("GenerateIdentity: %v", err)
+		}
+		exported, err := id.ExportTS3Identity()
+		if err != nil {
+			t.Fatalf("ExportTS3Identity: %v", err)
+		}
+
+		// Verify raw obfuscated bytes against ts3protocol.md §4.5 directly.
+		_, b64Part, ok := strings.Cut(exported, "V")
+		if !ok {
+			t.Fatalf("exported string missing 'V': %q", exported)
+		}
+		obf, err := base64.StdEncoding.DecodeString(b64Part)
+		if err != nil {
+			t.Fatalf("outer base64 decode: %v", err)
+		}
+		if idx := bytes.IndexByte(obf[20:], 0); idx >= 0 {
+			seenEmbeddedZero = true
+		}
+
+		// Independent §4.5 deobfuscation check (SHA-1 BEFORE staticKey XOR).
+		deobf := append([]byte(nil), obf...)
+		shaPart := deobf[20:]
+		nullIdx := bytes.IndexByte(shaPart, 0)
+		if nullIdx < 0 {
+			nullIdx = len(shaPart)
+		}
+		h := sha1.Sum(shaPart[:nullIdx])
+		for i := 0; i < 20; i++ {
+			deobf[i] ^= h[i]
+		}
+		for i := 0; i < min(len(deobf), 100); i++ {
+			deobf[i] ^= staticIdentityObfuscationKey[i]
+		}
+		der, err := base64.StdEncoding.DecodeString(string(deobf))
+		if err != nil {
+			t.Fatalf("independent §4.5 inner base64 decode failed: %v", err)
+		}
+		var parsed ltcPrivateKeyASN1
+		if _, err := asn1.Unmarshal(der, &parsed); err != nil {
+			t.Fatalf("independent ASN.1 unmarshal failed: %v", err)
+		}
+		if parsed.KeyType.BitLength != 1 || parsed.KeyType.At(0) != 1 || parsed.KeySize != 32 {
+			t.Fatalf("unexpected LTC header: bits=%d bit0=%d size=%d", parsed.KeyType.BitLength, parsed.KeyType.At(0), parsed.KeySize)
+		}
+
+		// Round-trip through ImportTS3Identity (both bare and Qt QSettings double-quoted).
+		for _, raw := range []string{exported, `"` + exported + `"`, "  " + exported + "\r\n"} {
+			got, err := ImportTS3Identity(raw)
+			if err != nil {
+				t.Fatalf("ImportTS3Identity(%q): %v", raw, err)
+			}
+			if got.KeyOffset != id.KeyOffset {
+				t.Fatalf("KeyOffset mismatch: got %d want %d", got.KeyOffset, id.KeyOffset)
+			}
+			if got.PrivateKey.D.Cmp(id.PrivateKey.D) != 0 ||
+				got.PrivateKey.X.Cmp(id.PrivateKey.X) != 0 ||
+				got.PrivateKey.Y.Cmp(id.PrivateKey.Y) != 0 {
+				t.Fatal("private/public key mismatch after round-trip")
+			}
+			wantUID, _ := id.UID()
+			gotUID, _ := got.UID()
+			if gotUID != wantUID {
+				t.Fatalf("UID mismatch: got %q want %q", gotUID, wantUID)
+			}
+			wantLvl, _ := id.SecurityLevel()
+			gotLvl, _ := got.SecurityLevel()
+			if gotLvl != wantLvl {
+				t.Fatalf("SecurityLevel mismatch: got %d want %d", gotLvl, wantLvl)
+			}
+			reExported, err := got.ExportTS3Identity()
+			if err != nil {
+				t.Fatalf("re-export failed: %v", err)
+			}
+			if reExported != exported {
+				t.Fatalf("re-exported string mismatch:\n got: %s\nwant: %s", reExported, exported)
+			}
+		}
+	}
+	if !seenEmbeddedZero {
+		t.Log("note: random keys did not hit embedded NUL in 64 attempts; testing deterministic embedded-NUL path")
+	}
+
+	// Deterministic test: append trailing NUL byte to inner base64 (older TS3 exports) and confirm import succeeds.
+	id, err := GenerateIdentity(8)
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+	der, err := EncodePrivateKeyLTC(id.PrivateKey)
+	if err != nil {
+		t.Fatalf("EncodePrivateKeyLTC: %v", err)
+	}
+	innerWithNul := append([]byte(base64.StdEncoding.EncodeToString(der)), 0x00)
+	for i := 0; i < min(len(innerWithNul), 100); i++ {
+		innerWithNul[i] ^= staticIdentityObfuscationKey[i]
+	}
+	sp := innerWithNul[20:]
+	ni := bytes.IndexByte(sp, 0)
+	if ni < 0 {
+		ni = len(sp)
+	}
+	h := sha1.Sum(sp[:ni])
+	for i := 0; i < 20; i++ {
+		innerWithNul[i] ^= h[i]
+	}
+	exportedWithNul := "42V" + base64.StdEncoding.EncodeToString(innerWithNul)
+	imported, err := ImportTS3Identity(exportedWithNul)
+	if err != nil {
+		t.Fatalf("ImportTS3Identity with trailing NUL failed: %v", err)
+	}
+	wantUID, _ := id.UID()
+	gotUID, _ := imported.UID()
+	if gotUID != wantUID || imported.KeyOffset != 42 {
+		t.Fatalf("trailing-NUL import mismatch: uid=%q/%q offset=%d", gotUID, wantUID, imported.KeyOffset)
+	}
+}
+
+func TestIdentityValidationAndClone(t *testing.T) {
+	id, err := GenerateIdentity(8)
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+
+	// Clone must be deeply independent.
+	cp := id.Clone()
+	cp.KeyOffset++
+	cp.PrivateKey.D.Add(cp.PrivateKey.D, big.NewInt(1))
+	if cp.KeyOffset == id.KeyOffset || cp.PrivateKey.D.Cmp(id.PrivateKey.D) == 0 {
+		t.Fatal("Clone mutated original identity")
+	}
+
+	// Mismatched D vs (X, Y) must be rejected by both EncodePrivateKeyLTC and DecodePrivateKeyLTC.
+	badKey := &ecdsa.PrivateKey{
+		PublicKey: id.PrivateKey.PublicKey,
+		D:         new(big.Int).Add(id.PrivateKey.D, big.NewInt(1)),
+	}
+	if _, err := EncodePrivateKeyLTC(badKey); err == nil {
+		t.Fatal("expected EncodePrivateKeyLTC error for mismatched scalar")
+	}
+	badDER, err := asn1.Marshal(ltcPrivateKeyASN1{
+		KeyType: asn1.BitString{Bytes: []byte{0x80}, BitLength: 1},
+		KeySize: 32,
+		X:       id.PrivateKey.X,
+		Y:       id.PrivateKey.Y,
+		D:       badKey.D,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodePrivateKeyLTC(badDER); err == nil {
+		t.Fatal("expected DecodePrivateKeyLTC error for mismatched scalar")
+	}
+
+	// Wrong KeyType bit (0 instead of 1) must be rejected.
+	pubBitDER, err := asn1.Marshal(ltcPrivateKeyASN1{
+		KeyType: asn1.BitString{Bytes: []byte{0x00}, BitLength: 1},
+		KeySize: 32,
+		X:       id.PrivateKey.X,
+		Y:       id.PrivateKey.Y,
+		D:       id.PrivateKey.D,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodePrivateKeyLTC(pubBitDER); err == nil {
+		t.Fatal("expected DecodePrivateKeyLTC error for public KeyType bit")
+	}
+
+	// Invalid TS3 identity strings.
+	for _, bad := range []string{"", "noVhere", "Vabc", "12V", "abcVZm9v", "12V!!!", "12V" + base64.StdEncoding.EncodeToString([]byte("short"))} {
+		if _, err := ImportTS3Identity(bad); err == nil {
+			t.Fatalf("expected ImportTS3Identity(%q) to fail", bad)
+		}
+	}
+
+	// Non-P256 curve rejected.
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EncodePrivateKeyLTC(p384Key); err == nil {
+		t.Fatal("expected EncodePrivateKeyLTC error for P-384 key")
+	}
+}
+
+func TestMineSecurityLevelContextProgressAndCancel(t *testing.T) {
+	id, err := GenerateIdentity(0)
+	if err != nil {
+		t.Fatalf("GenerateIdentity(0): %v", err)
+	}
+
+	var events []MineProgress
+	if err := id.MineSecurityLevelContext(context.Background(), 12, func(p MineProgress) {
+		events = append(events, p)
+	}); err != nil {
+		t.Fatalf("MineSecurityLevelContext(12): %v", err)
+	}
+	lvl, err := id.SecurityLevel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lvl < 12 {
+		t.Fatalf("expected level >= 12, got %d", lvl)
+	}
+	if len(events) == 0 {
+		t.Fatal("expected at least one progress callback")
+	}
+	last := events[len(events)-1]
+	if last.CurrentLevel != lvl || last.KeyOffset != id.KeyOffset || last.TargetLevel != 12 {
+		t.Fatalf("unexpected final MineProgress: %+v (want lvl=%d offset=%d)", last, lvl, id.KeyOffset)
+	}
+	for i := 1; i < len(events); i++ {
+		if events[i].CurrentLevel < events[i-1].CurrentLevel {
+			t.Fatalf("security level regressed in progress callbacks: %d -> %d", events[i-1].CurrentLevel, events[i].CurrentLevel)
+		}
+	}
+
+	// Verify responsive cancellation on a high target level (level 48 is infeasible in 80ms)
+	// and monotonic preservation of security level.
+	beforeLvl, _ := id.SecurityLevel()
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err = id.MineSecurityLevelContext(ctx, 48, nil)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("cancellation took too long: %s", elapsed)
+	}
+	afterLvl, _ := id.SecurityLevel()
+	if afterLvl < beforeLvl {
+		t.Fatalf("security level regressed after cancel: %d -> %d", beforeLvl, afterLvl)
 	}
 }
 

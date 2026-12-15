@@ -9,6 +9,7 @@ import (
 	"ts3client/book"
 	"ts3client/client"
 	"ts3client/protocol"
+	"ts3client/storage"
 )
 
 const helpText = `Commands:
@@ -28,10 +29,28 @@ const helpText = `Commands:
   /untalk                            Cancel talk power request
   /sub [cid|all]                     Subscribe to a channel or all channels
   /unsub [cid|all]                   Unsubscribe from a channel or all channels
-  /info [server|channel <id|name>|client <id|name>]
-                                     Inspect detailed server/channel/client state
+  /bookmark save <name>              Save current connection settings as a local bookmark
+  /info [server|channel <id|name>|client <id|name>|identity]
+                                     Inspect detailed server/channel/client/identity state
   /help, /h                          Show this help
   /quit, /q                          Disconnect and exit`
+
+// sessionContext holds local storage and connection metadata for REPL commands.
+type sessionContext struct {
+	Store            *storage.Store
+	BookmarkName     string
+	Address          string
+	Nickname         string
+	ServerPassword   string
+	DefaultChannel   string
+	ChannelPassword  string
+	DefaultToken     string
+	AutoSubscribeAll bool
+	IdentityProfile  *storage.IdentityProfile // nil when ephemeral or one-off raw/file identity
+	IdentityUID      string
+	IdentityLevel    int
+	IdentitySource   string // e.g. "stored", "ephemeral", "flag", "ini-file"
+}
 
 // splitArgs splits a command line into arguments supporting single/double quotes.
 func splitArgs(s string) []string {
@@ -127,6 +146,10 @@ func parseOnOff(token string, current bool) (bool, error) {
 }
 
 func executeLine(ctx context.Context, cli *client.Client, line string) (shouldQuit bool, output string, err error) {
+	return executeLineWithSession(ctx, cli, nil, line)
+}
+
+func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessionContext, line string) (shouldQuit bool, output string, err error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return false, "", nil
@@ -275,15 +298,58 @@ func executeLine(ctx context.Context, cli *client.Client, line string) (shouldQu
 		}
 		return false, fmt.Sprintf("Unsubscribed from #%d(%s)", ch.Id, ch.Name), cli.UnsubscribeChannel(ctx, ch.Id)
 
+	case "/bookmark", "/bm":
+		action, name := cutFirstArg(rest)
+		if !strings.EqualFold(action, "save") || name == "" {
+			return false, "", fmt.Errorf("usage: /bookmark save <name>")
+		}
+		if sess == nil || sess.Store == nil {
+			return false, "", fmt.Errorf("local storage is unavailable in this session")
+		}
+		host, port, err := storage.ParseHostPort(sess.Address, storage.DefaultPort)
+		if err != nil {
+			return false, "", err
+		}
+		curNick := sess.Nickname
+		curChan := sess.DefaultChannel
+		if me, ok := cli.Book().OwnClient(); ok {
+			if me.Name != "" {
+				curNick = me.Name
+			}
+			if ch, ok := cli.Book().Channel(me.Channel); ok && ch.Id != 0 {
+				curChan = fmt.Sprintf("/%d", ch.Id)
+			}
+		}
+		identID := ""
+		if sess.IdentityProfile != nil {
+			identID = sess.IdentityProfile.ID
+		}
+		saved, err := sess.Store.Bookmarks.Create(storage.Bookmark{
+			Name:             name,
+			Host:             host,
+			Port:             port,
+			ServerPassword:   sess.ServerPassword,
+			DefaultChannel:   curChan,
+			ChannelPassword:  sess.ChannelPassword,
+			IdentityID:       identID,
+			Nickname:         curNick,
+			DefaultToken:     sess.DefaultToken,
+			AutoSubscribeAll: sess.AutoSubscribeAll,
+		})
+		if err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Saved bookmark %q (id=%s)", saved.Name, saved.ID), nil
+
 	case "/info":
-		return false, formatInfo(ctx, cli, rest), nil
+		return false, formatInfo(ctx, cli, sess, rest), nil
 
 	default:
 		return false, "", fmt.Errorf("unknown command %q (type /help)", cmdWord)
 	}
 }
 
-func formatInfo(ctx context.Context, cli *client.Client, rest string) string {
+func formatInfo(ctx context.Context, cli *client.Client, sess *sessionContext, rest string) string {
 	kind, target := cutFirstArg(rest)
 	switch strings.ToLower(kind) {
 	case "", "server":
@@ -382,7 +448,25 @@ func formatInfo(ctx context.Context, cli *client.Client, rest string) string {
 		}
 		return b.String()
 
+	case "identity", "id":
+		if sess == nil {
+			return "Identity metadata unavailable"
+		}
+		var b strings.Builder
+		if sess.IdentityProfile != nil {
+			fmt.Fprintf(&b, "Identity: %s (id=%s, default=%v, source=%s)\n",
+				sess.IdentityProfile.Name, sess.IdentityProfile.ID, sess.IdentityProfile.IsDefault, sess.IdentitySource)
+		} else {
+			fmt.Fprintf(&b, "Identity: (%s)\n", emptyOr(sess.IdentitySource, "unknown"))
+		}
+		fmt.Fprintf(&b, "  UID           : %s\n", sess.IdentityUID)
+		fmt.Fprintf(&b, "  SecurityLevel : %d", sess.IdentityLevel)
+		if sess.Store != nil {
+			fmt.Fprintf(&b, "\n  ConfigDir     : %s", sess.Store.Dir())
+		}
+		return b.String()
+
 	default:
-		return "usage: /info [server | channel <id|name> | client <id|name>]"
+		return "usage: /info [server | channel <id|name> | client <id|name> | identity]"
 	}
 }

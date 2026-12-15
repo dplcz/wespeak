@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"ts3client/book"
+	"ts3client/client"
 	"ts3client/protocol"
+	"ts3client/storage"
 )
 
 func TestSplitAndCutArgs(t *testing.T) {
@@ -50,5 +57,251 @@ func TestParseOnOffAndResolvers(t *testing.T) {
 	}
 	if cl, err := resolveClient(b, "alice"); err != nil || cl.Id != 7 {
 		t.Fatalf("resolveClient case-insensitive failed: %v %+v", err, cl)
+	}
+}
+
+func runCLITest(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	err := runCLI(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
+	return stdout.String(), stderr.String(), err
+}
+
+func TestCLIIdentityBookmarkAndSettingsSubcommands(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+
+	// 1. Identity lifecycle: create -> list -> show -> update -> mine -> export -> import into dir2 -> delete.
+	out, _, err := runCLITest(t, "-config-dir", dir1, "identity", "create", "-name", "Main", "-nick", "Alice", "-level", "8")
+	if err != nil || !strings.Contains(out, "Created identity") {
+		t.Fatalf("identity create failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCLITest(t, "-config-dir", dir1, "identity", "list")
+	if err != nil || !strings.Contains(out, `"Main"`) || !strings.Contains(out, "*") {
+		t.Fatalf("identity list unexpected: out=%q err=%v", out, err)
+	}
+	out, _, err = runCLITest(t, "-config-dir", dir1, "identity", "show", "Main")
+	if err != nil || !strings.Contains(out, "UID") || !strings.Contains(out, "Alice") {
+		t.Fatalf("identity show unexpected: out=%q err=%v", out, err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "identity", "update", "Main", "-name", "Primary", "-nick", "Alice2"); err != nil {
+		t.Fatalf("identity update failed: %v", err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "identity", "mine", "Primary", "-level", "11"); err != nil {
+		t.Fatalf("identity mine failed: %v", err)
+	}
+
+	iniFile := filepath.Join(t.TempDir(), "primary.ini")
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "identity", "export", "Primary", iniFile); err != nil {
+		t.Fatalf("identity export failed: %v", err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir2, "identity", "import", iniFile, "-default"); err != nil {
+		t.Fatalf("identity import failed: %v", err)
+	}
+
+	st1, _ := storage.Open(storage.Options{Dir: dir1})
+	st2, _ := storage.Open(storage.Options{Dir: dir2})
+	p1, err := st1.Identities.Find("Primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := st2.Identities.Find("Primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.UID != p2.UID || p1.SecurityLevel < 11 || p2.SecurityLevel != p1.SecurityLevel {
+		t.Fatalf("CLI export/import UID or level mismatch: p1=%+v p2=%+v", p1, p2)
+	}
+
+	// 2. Bookmark lifecycle (ensure secrets are masked in show output).
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "bookmark", "add",
+		"-name", "Squad",
+		"-host", "squad.example.invalid:9989",
+		"-password", "super-secret-pw",
+		"-channel", "/Voice",
+		"-channel-password", "ch-secret-pw",
+		"-token", "priv-tok",
+		"-identity", "Primary",
+		"-nick", "Commander",
+		"-auto-subscribe=false",
+	); err != nil {
+		t.Fatalf("bookmark add failed: %v", err)
+	}
+	bmShow, _, err := runCLITest(t, "-config-dir", dir1, "bookmark", "show", "Squad")
+	if err != nil {
+		t.Fatalf("bookmark show failed: %v", err)
+	}
+	for _, secret := range []string{"super-secret-pw", "ch-secret-pw", "priv-tok"} {
+		if strings.Contains(bmShow, secret) {
+			t.Fatalf("bookmark show leaked secret %q:\n%s", secret, bmShow)
+		}
+	}
+	if !strings.Contains(bmShow, "**** (set)") || !strings.Contains(bmShow, p1.ID) {
+		t.Fatalf("bookmark show missing masked indicator or bound identity:\n%s", bmShow)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "bookmark", "edit", "Squad", "-nick", "Leader", "-auto-subscribe=true"); err != nil {
+		t.Fatalf("bookmark edit failed: %v", err)
+	}
+	bm, err := st1.Bookmarks.Find("Squad")
+	if err != nil || bm.Nickname != "Leader" || !bm.AutoSubscribeAll || bm.ServerPassword != "super-secret-pw" {
+		t.Fatalf("bookmark edit did not preserve/update expected fields: %+v err=%v", bm, err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "bookmark", "delete", "Squad"); err != nil {
+		t.Fatalf("bookmark delete failed: %v", err)
+	}
+
+	// 3. Settings lifecycle.
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "settings", "set", "audio.capture_mode", "ptt"); err != nil {
+		t.Fatalf("settings set capture_mode failed: %v", err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "settings", "set", "hotkeys.push_to_talk", "CapsLock"); err != nil {
+		t.Fatalf("settings set hotkey failed: %v", err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "settings", "user-volume", "set", "uid_peer_1", "1.35"); err != nil {
+		t.Fatalf("settings user-volume set failed: %v", err)
+	}
+	cfg, err := st1.Settings.Load()
+	if err != nil || cfg.Audio.CaptureMode != storage.CaptureModePTT || cfg.Hotkeys.PushToTalk != "CapsLock" || cfg.Audio.UserVolumes["uid_peer_1"] != 1.35 {
+		t.Fatalf("settings mismatch after CLI updates: %+v err=%v", cfg, err)
+	}
+	if _, _, err := runCLITest(t, "-config-dir", dir1, "settings", "reset"); err != nil {
+		t.Fatalf("settings reset failed: %v", err)
+	}
+	cfg, _ = st1.Settings.Load()
+	if cfg.Audio.CaptureMode != storage.CaptureModeVAD {
+		t.Fatalf("settings reset failed: %+v", cfg)
+	}
+}
+
+func TestResolveConnectPlanPrecedenceAndAutoDefaultIdentity(t *testing.T) {
+	ctx := context.Background()
+	var stderr bytes.Buffer
+
+	// 1. Ephemeral mode in a fresh dir must NOT create identities.json.
+	ephDir := t.TempDir()
+	planEph, err := resolveConnectPlan(ctx, ephDir, []string{"-addr", "srv.example.invalid:9987", "-ephemeral"}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan ephemeral: %v", err)
+	}
+	if planEph.IdentitySource != "ephemeral" || planEph.IdentityProfile != nil || len(planEph.IdentityUID) != 28 {
+		t.Fatalf("unexpected ephemeral plan: %+v", planEph)
+	}
+	if _, err := os.Stat(filepath.Join(ephDir, storage.IdentitiesFileName)); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral mode should not persist identities.json, stat err=%v", err)
+	}
+
+	// 2. Default mode auto-creates & persists Default identity on first run, and reuses same UID on second run.
+	persistDir := t.TempDir()
+	plan1, err := resolveConnectPlan(ctx, persistDir, []string{"-addr", "srv.example.invalid:9987"}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan #1: %v", err)
+	}
+	if !plan1.IdentityCreated || plan1.IdentityProfile == nil || plan1.IdentitySource != "stored" {
+		t.Fatalf("expected auto-created default identity on first run: %+v", plan1)
+	}
+	plan2, err := resolveConnectPlan(ctx, persistDir, []string{"-addr", "srv.example.invalid:9987"}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan #2: %v", err)
+	}
+	if plan2.IdentityCreated || plan2.IdentityUID != plan1.IdentityUID || plan2.IdentityProfile.ID != plan1.IdentityProfile.ID {
+		t.Fatalf("expected second run to reuse persisted default identity: p1=%s p2=%s created=%v",
+			plan1.IdentityUID, plan2.IdentityUID, plan2.IdentityCreated)
+	}
+
+	// 3. Bookmark resolution + explicit CLI overrides.
+	st, _ := storage.Open(storage.Options{Dir: persistDir})
+	altID, err := st.Identities.Create(ctx, storage.CreateIdentityOptions{
+		Name:             "AltID",
+		DefaultNickname:  "AltDefaultNick",
+		MinSecurityLevel: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Bookmarks.Create(storage.Bookmark{
+		Name:             "Lab",
+		Host:             "lab.example.invalid",
+		Port:             9991,
+		ServerPassword:   "bm-pw",
+		DefaultChannel:   "/Room1",
+		ChannelPassword:  "bm-chpw",
+		IdentityID:       altID.ID,
+		Nickname:         "BookmarkNick",
+		DefaultToken:     "bm-tok",
+		AutoSubscribeAll: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bmPlan, err := resolveConnectPlan(ctx, persistDir, []string{"-bookmark", "Lab"}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan bookmark: %v", err)
+	}
+	if bmPlan.Address != "lab.example.invalid:9991" ||
+		bmPlan.Nickname != "BookmarkNick" ||
+		bmPlan.ServerPassword != "bm-pw" ||
+		bmPlan.DefaultChannel != "/Room1" ||
+		bmPlan.ChannelPassword != "bm-chpw" ||
+		bmPlan.DefaultToken != "bm-tok" ||
+		bmPlan.AutoSubscribeAll ||
+		bmPlan.IdentityUID != altID.UID {
+		t.Fatalf("bookmark connect plan mismatch: %+v", bmPlan)
+	}
+
+	// Explicit flags override bookmark defaults.
+	bmOverride, err := resolveConnectPlan(ctx, persistDir, []string{"-bookmark", "Lab", "-nick", "OverrideNick", "-auto-subscribe=true"}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan bookmark override: %v", err)
+	}
+	if bmOverride.Nickname != "OverrideNick" || !bmOverride.AutoSubscribeAll {
+		t.Fatalf("explicit flags did not override bookmark: nick=%q autoSub=%v", bmOverride.Nickname, bmOverride.AutoSubscribeAll)
+	}
+
+	// 4. Conflicting identity flags must fail cleanly.
+	if _, err := resolveConnectPlan(ctx, persistDir, []string{"-addr", "srv.example.invalid", "-ephemeral", "-identity-id", "AltID"}, &stderr); err == nil {
+		t.Fatal("expected error for mutually exclusive -ephemeral and -identity-id")
+	}
+}
+
+func TestREPLBookmarkSaveAndInfoIdentity(t *testing.T) {
+	st, err := storage.Open(storage.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, _, err := st.Identities.EnsureDefault(context.Background(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := client.New(client.Config{Address: "repl.example.invalid:9987", Nickname: "ReplUser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	sess := &sessionContext{
+		Store:            st,
+		Address:          "repl.example.invalid:9988",
+		Nickname:         "ReplUser",
+		ServerPassword:   "pw1",
+		DefaultChannel:   "/Lobby",
+		AutoSubscribeAll: true,
+		IdentityProfile:  &prof,
+		IdentityUID:      prof.UID,
+		IdentityLevel:    prof.SecurityLevel,
+		IdentitySource:   "stored",
+	}
+
+	_, infoOut, err := executeLineWithSession(context.Background(), cli, sess, "/info identity")
+	if err != nil || !strings.Contains(infoOut, prof.UID) || !strings.Contains(infoOut, prof.Name) {
+		t.Fatalf("/info identity unexpected: out=%q err=%v", infoOut, err)
+	}
+
+	_, saveOut, err := executeLineWithSession(context.Background(), cli, sess, "/bookmark save MySession")
+	if err != nil || !strings.Contains(saveOut, "MySession") {
+		t.Fatalf("/bookmark save failed: out=%q err=%v", saveOut, err)
+	}
+	bm, err := st.Bookmarks.Find("MySession")
+	if err != nil || bm.Address() != "repl.example.invalid:9988" || bm.IdentityID != prof.ID || bm.ServerPassword != "pw1" {
+		t.Fatalf("saved REPL bookmark mismatch: %+v err=%v", bm, err)
 	}
 }

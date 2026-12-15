@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,9 +12,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var staticIdentityObfuscationKey = []byte("b9dfaa7bee6ac57ac7b65f1094a1c155e747327bc2fe5d51c512023fe54a280201004e90ad1daaae1075d53b7d571c30e063b5a62a4a017bb394833aa0983e6e")
@@ -22,6 +25,17 @@ var staticIdentityObfuscationKey = []byte("b9dfaa7bee6ac57ac7b65f1094a1c155e7473
 type Identity struct {
 	PrivateKey *ecdsa.PrivateKey
 	KeyOffset  uint64
+}
+
+// MineProgress reports incremental progress while mining a higher Hashcash security level.
+type MineProgress struct {
+	CurrentLevel int
+	TargetLevel  int
+	KeyOffset    uint64
+	CursorOffset uint64
+	Attempts     uint64
+	Elapsed      time.Duration
+	Improved     bool
 }
 
 type ltcPublicKeyASN1 struct {
@@ -39,16 +53,51 @@ type ltcPrivateKeyASN1 struct {
 	D       *big.Int
 }
 
+// Clone returns a deep copy of the Identity.
+func (id *Identity) Clone() *Identity {
+	if id == nil {
+		return nil
+	}
+	cp := &Identity{KeyOffset: id.KeyOffset}
+	if id.PrivateKey != nil {
+		priv := &ecdsa.PrivateKey{
+			PublicKey: ecdsa.PublicKey{
+				Curve: id.PrivateKey.Curve,
+			},
+		}
+		if id.PrivateKey.X != nil {
+			priv.X = new(big.Int).Set(id.PrivateKey.X)
+		}
+		if id.PrivateKey.Y != nil {
+			priv.Y = new(big.Int).Set(id.PrivateKey.Y)
+		}
+		if id.PrivateKey.D != nil {
+			priv.D = new(big.Int).Set(id.PrivateKey.D)
+		}
+		cp.PrivateKey = priv
+	}
+	return cp
+}
+
 // GenerateIdentity creates a new P-256 identity and mines a Hashcash offset
 // meeting at least minSecurityLevel (typical TS3 server default is 8).
 func GenerateIdentity(minSecurityLevel int) (*Identity, error) {
+	return GenerateIdentityContext(context.Background(), minSecurityLevel)
+}
+
+// GenerateIdentityContext creates a new P-256 identity and mines a Hashcash offset
+// meeting at least minSecurityLevel, stopping early if ctx is cancelled.
+func GenerateIdentityContext(ctx context.Context, minSecurityLevel int) (*Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("identity: generate P-256 key: %w", err)
 	}
 	id := &Identity{PrivateKey: priv}
 	if minSecurityLevel > 0 {
-		if err := id.MineSecurityLevel(minSecurityLevel); err != nil {
+		if err := id.MineSecurityLevelContext(ctx, minSecurityLevel, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -58,6 +107,11 @@ func GenerateIdentity(minSecurityLevel int) (*Identity, error) {
 // ImportTS3Identity imports an exported TeamSpeak 3 client identity string
 // of the form "<key_offset>V<obfuscated_base64>" (ts3protocol.md §4.5).
 func ImportTS3Identity(exported string) (*Identity, error) {
+	exported = strings.TrimSpace(exported)
+	if len(exported) >= 2 && exported[0] == '"' && exported[len(exported)-1] == '"' {
+		exported = exported[1 : len(exported)-1]
+	}
+
 	idx := strings.IndexByte(exported, 'V')
 	if idx <= 0 || idx+1 >= len(exported) {
 		return nil, errors.New("identity: invalid TS3 export format (expected '<offset>V<base64>')")
@@ -74,14 +128,8 @@ func ImportTS3Identity(exported string) (*Identity, error) {
 		return nil, errors.New("identity: decoded identity too short")
 	}
 
-	xorLen := len(ident)
-	if xorLen > 100 {
-		xorLen = 100
-	}
-	for i := 0; i < xorLen; i++ {
-		ident[i] ^= staticIdentityObfuscationKey[i]
-	}
-
+	// Per ts3protocol.md §4.5:
+	// 1. Compute SHA-1 over ident[20:] up to the first NUL byte and XOR into ident[0:20].
 	shaPart := ident[20:]
 	nullIdx := bytes.IndexByte(shaPart, 0)
 	if nullIdx < 0 {
@@ -92,9 +140,14 @@ func ImportTS3Identity(exported string) (*Identity, error) {
 		ident[i] ^= h[i]
 	}
 
-	// Deobfuscated ident is a null-terminated base64 string of LibTomCrypt ASN.1 private key.
-	endIdx := bytes.IndexByte(ident, 0)
-	if endIdx >= 0 {
+	// 2. XOR the first min(len(ident), 100) bytes with the static obfuscation key.
+	xorLen := min(len(ident), 100)
+	for i := 0; i < xorLen; i++ {
+		ident[i] ^= staticIdentityObfuscationKey[i]
+	}
+
+	// Deobfuscated ident is a (possibly null-terminated) base64 string of the LibTomCrypt ASN.1 private key.
+	if endIdx := bytes.IndexByte(ident, 0); endIdx >= 0 {
 		ident = ident[:endIdx]
 	}
 	der, err := base64.StdEncoding.DecodeString(string(ident))
@@ -112,11 +165,86 @@ func ImportTS3Identity(exported string) (*Identity, error) {
 	}, nil
 }
 
+// ExportTS3Identity exports the identity into the official TeamSpeak 3 string format
+// "<key_offset>V<obfuscated_base64>" (exact inverse of ts3protocol.md §4.5).
+func (id *Identity) ExportTS3Identity() (string, error) {
+	if id == nil || id.PrivateKey == nil {
+		return "", errors.New("identity: nil private key")
+	}
+	der, err := EncodePrivateKeyLTC(id.PrivateKey)
+	if err != nil {
+		return "", err
+	}
+	final := []byte(base64.StdEncoding.EncodeToString(der))
+	if len(final) <= 20 {
+		return "", errors.New("identity: encoded private key unexpectedly short")
+	}
+
+	// 1. XOR the first min(len(final), 100) bytes with the static obfuscation key.
+	xorLen := min(len(final), 100)
+	for i := 0; i < xorLen; i++ {
+		final[i] ^= staticIdentityObfuscationKey[i]
+	}
+
+	// 2. Compute SHA-1 over final[20:] up to the first NUL byte (matching TS3's strlen behavior)
+	//    and XOR into final[0:20].
+	shaPart := final[20:]
+	nullIdx := bytes.IndexByte(shaPart, 0)
+	if nullIdx < 0 {
+		nullIdx = len(shaPart)
+	}
+	h := sha1.Sum(shaPart[:nullIdx])
+	for i := 0; i < 20; i++ {
+		final[i] ^= h[i]
+	}
+
+	return strconv.FormatUint(id.KeyOffset, 10) + "V" + base64.StdEncoding.EncodeToString(final), nil
+}
+
+// EncodePrivateKeyLTC encodes a P-256 private key into LibTomCrypt's ASN.1 DER format.
+func EncodePrivateKeyLTC(priv *ecdsa.PrivateKey) ([]byte, error) {
+	if priv == nil || priv.X == nil || priv.Y == nil || priv.D == nil {
+		return nil, errors.New("identity: incomplete private key")
+	}
+	curve := elliptic.P256()
+	if priv.Curve != nil && priv.Curve != curve {
+		return nil, errors.New("identity: private key is not on P-256")
+	}
+	if priv.D.Sign() <= 0 || priv.D.Cmp(curve.Params().N) >= 0 {
+		return nil, errors.New("identity: private scalar out of P-256 range")
+	}
+	if !curve.IsOnCurve(priv.X, priv.Y) {
+		return nil, errors.New("identity: public key point not on P-256")
+	}
+	cx, cy := curve.ScalarBaseMult(priv.D.Bytes())
+	if cx.Cmp(priv.X) != 0 || cy.Cmp(priv.Y) != 0 {
+		return nil, errors.New("identity: private scalar does not match public key")
+	}
+	der, err := asn1.Marshal(ltcPrivateKeyASN1{
+		KeyType: asn1.BitString{Bytes: []byte{0x80}, BitLength: 1}, // LibTomCrypt PK_PRIVATE = 1
+		KeySize: 32,
+		X:       priv.X,
+		Y:       priv.Y,
+		D:       priv.D,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("identity: marshal LTC private key: %w", err)
+	}
+	return der, nil
+}
+
 // DecodePrivateKeyLTC decodes a LibTomCrypt ASN.1 DER encoded P-256 private key.
 func DecodePrivateKeyLTC(der []byte) (*ecdsa.PrivateKey, error) {
 	var parsed ltcPrivateKeyASN1
-	if _, err := asn1.Unmarshal(der, &parsed); err != nil {
+	rest, err := asn1.Unmarshal(der, &parsed)
+	if err != nil {
 		return nil, fmt.Errorf("identity: unmarshal LTC private key: %w", err)
+	}
+	if len(rest) != 0 {
+		return nil, errors.New("identity: trailing bytes in LTC private key")
+	}
+	if parsed.KeyType.BitLength != 1 || parsed.KeyType.At(0) != 1 {
+		return nil, fmt.Errorf("identity: unexpected LTC key type bitstring (bits=%d, bit0=%d)", parsed.KeyType.BitLength, parsed.KeyType.At(0))
 	}
 	if parsed.KeySize != 32 {
 		return nil, fmt.Errorf("identity: unexpected LTC key size %d (want 32)", parsed.KeySize)
@@ -125,8 +253,15 @@ func DecodePrivateKeyLTC(der []byte) (*ecdsa.PrivateKey, error) {
 	if parsed.X == nil || parsed.Y == nil || parsed.D == nil {
 		return nil, errors.New("identity: incomplete LTC private key")
 	}
+	if parsed.D.Sign() <= 0 || parsed.D.Cmp(curve.Params().N) >= 0 {
+		return nil, errors.New("identity: private scalar out of P-256 range")
+	}
 	if !curve.IsOnCurve(parsed.X, parsed.Y) {
 		return nil, errors.New("identity: public key point not on P-256")
+	}
+	cx, cy := curve.ScalarBaseMult(parsed.D.Bytes())
+	if cx.Cmp(parsed.X) != 0 || cy.Cmp(parsed.Y) != 0 {
+		return nil, errors.New("identity: private scalar does not match public key")
 	}
 	return &ecdsa.PrivateKey{
 		PublicKey: ecdsa.PublicKey{
@@ -240,26 +375,119 @@ func (id *Identity) SecurityLevel() (int, error) {
 
 // MineSecurityLevel increases KeyOffset until SecurityLevel() >= targetLevel.
 func (id *Identity) MineSecurityLevel(targetLevel int) error {
+	return id.MineSecurityLevelContext(context.Background(), targetLevel, nil)
+}
+
+// MineSecurityLevelContext searches for a KeyOffset achieving at least targetLevel.
+// Whenever a strictly higher security level is discovered, id.KeyOffset is monotonically
+// updated to the best offset found so far (preserved even if ctx is later cancelled).
+// If onProgress is non-nil, it is invoked on each level improvement, periodically during
+// long searches, and upon reaching targetLevel.
+func (id *Identity) MineSecurityLevelContext(ctx context.Context, targetLevel int, onProgress func(MineProgress)) error {
+	if id == nil || id.PrivateKey == nil {
+		return errors.New("identity: nil private key")
+	}
+	if targetLevel <= 0 {
+		return nil
+	}
+	if targetLevel > sha1.Size*8 {
+		return fmt.Errorf("identity: target security level %d exceeds maximum %d", targetLevel, sha1.Size*8)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	omega, err := id.Omega()
 	if err != nil {
 		return err
 	}
 	omegaBytes := []byte(omega)
-	var numBuf [24]byte
-	var sum [sha1.Size]byte
+	buf := make([]byte, len(omegaBytes), len(omegaBytes)+24)
+	copy(buf, omegaBytes)
 
-	for {
-		h := sha1.New()
-		h.Write(omegaBytes)
-		h.Write(strconv.AppendUint(numBuf[:0], id.KeyOffset, 10))
-		h.Sum(sum[:0])
+	start := time.Now()
+	lastReport := start
 
-		lvl := countLeadingZeroBitsLSB(sum[:])
-		if lvl >= targetLevel {
-			return nil
+	bestOffset := id.KeyOffset
+	bestLevel := hashcashLevelBuf(buf, len(omegaBytes), bestOffset)
+	if bestLevel >= targetLevel {
+		if onProgress != nil {
+			onProgress(MineProgress{
+				CurrentLevel: bestLevel,
+				TargetLevel:  targetLevel,
+				KeyOffset:    bestOffset,
+				CursorOffset: bestOffset,
+				Attempts:     1,
+				Elapsed:      time.Since(start),
+				Improved:     false,
+			})
 		}
-		id.KeyOffset++
+		return nil
 	}
+
+	const (
+		checkMask      = 4095 // check ctx & periodic progress every 4096 hashes
+		reportInterval = 200 * time.Millisecond
+	)
+
+	cursor := id.KeyOffset
+	var attempts uint64 = 1
+	for {
+		if cursor == math.MaxUint64 {
+			return errors.New("identity: key offset search space exhausted")
+		}
+		cursor++
+		attempts++
+
+		lvl := hashcashLevelBuf(buf, len(omegaBytes), cursor)
+		if lvl > bestLevel {
+			bestLevel = lvl
+			bestOffset = cursor
+			id.KeyOffset = bestOffset
+			if onProgress != nil {
+				lastReport = time.Now()
+				onProgress(MineProgress{
+					CurrentLevel: bestLevel,
+					TargetLevel:  targetLevel,
+					KeyOffset:    bestOffset,
+					CursorOffset: cursor,
+					Attempts:     attempts,
+					Elapsed:      time.Since(start),
+					Improved:     true,
+				})
+			}
+			if bestLevel >= targetLevel {
+				return nil
+			}
+		}
+
+		if attempts&checkMask == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if onProgress != nil {
+				now := time.Now()
+				if now.Sub(lastReport) >= reportInterval {
+					lastReport = now
+					onProgress(MineProgress{
+						CurrentLevel: bestLevel,
+						TargetLevel:  targetLevel,
+						KeyOffset:    bestOffset,
+						CursorOffset: cursor,
+						Attempts:     attempts,
+						Elapsed:      now.Sub(start),
+						Improved:     false,
+					})
+				}
+			}
+		}
+	}
+}
+
+func hashcashLevelBuf(buf []byte, omegaLen int, keyOffset uint64) int {
+	input := strconv.AppendUint(buf[:omegaLen], keyOffset, 10)
+	sum := sha1.Sum(input)
+	return countLeadingZeroBitsLSB(sum[:])
 }
 
 func countLeadingZeroBitsLSB(data []byte) int {

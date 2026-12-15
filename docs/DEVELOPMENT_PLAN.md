@@ -25,13 +25,13 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 2 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 ~ Milestone 3 — 已完成并真机验证通过）
 
-截至 Milestone 2 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化，以及 M2 Book 状态树同步 / 高层客户端 SDK / `cmd/ts3cli` 初版。全量 10 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport ./client`）均已通过：
+截至 Milestone 3 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK，以及 M3 本地持久化存储（身份、书签、设置）与 `cmd/ts3cli` 集成。全量 11 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport ./client ./cmd/ts3cli`）均已通过：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
-| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 `.ini` 身份导入、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存、密码 SHA1+Base64 哈希与 `UIDFromOmega` |
+| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 双向编解码、异步可取消 Hashcash 安全等级提升（带进度回调与单调进度保留）、ECDSA 证明、TS3 `.ini` 身份双向混淆/反混淆（严格对齐 §4.5）、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存、密码 SHA1+Base64 哈希与 `UIDFromOmega` |
 | 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
 | 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
 | 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
@@ -39,8 +39,9 @@
 | 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
 | 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`ackGenTracker` 处理 16-bit `GenId` 回绕、`SendCommandAndWait`/`SendMessageAndWait`、静默心跳超时检测与 `initserver` 先投递保障 |
 | 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
+| 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
 | 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态修改（昵称/离开/静音/闭麦/简介/发言权）、非阻塞多订阅者强类型事件总线、指数退避自动重连（保留 UID 并重建 `Book`；默认不重连被踢/封禁） |
-| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 初版无界面交互 REPL（频道树打印、按 ID/名称切频道、三类聊天、戳一戳、改状态、详情查询、支持 `-env .env.local` 脱敏加载）；保留 `cmd/ts3login` 用于底层排查 |
+| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 无界面交互 REPL（自动持久化默认身份、书签一键登录、`-ephemeral` 临时身份、`identity`/`bookmark`/`settings` 离线管理子命令、`/bookmark save`、`/info identity`、频道树、聊天、戳一戳、改状态、支持 `-env .env.local` 脱敏加载）；保留 `cmd/ts3login` 用于底层排查 |
 
 ### 2.1 M0~M2 真机实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
@@ -172,23 +173,23 @@ ts3client/
 
 ---
 
-### Milestone 3：本地持久化与配置管理（`storage/`）
+### Milestone 3：本地持久化与配置管理（`storage/` + `cmd/ts3cli`）— ✅ 已完成
 
 **目标**：具备真实客户端的账号身份留存与书签体验，全部纯 Go、零外部数据库依赖。
 
 - **核心任务**
-  1. **跨平台标准配置目录**：基于 `os.UserConfigDir()`（Windows `%AppData%\ts3client`、macOS `~/Library/Application Support/ts3client`、Linux `~/.config/ts3client`），支持环境变量/参数覆写便携目录。
-  2. **身份管理 `storage/identity.go`**：
-     - 支持多身份增删改、默认身份标记、后台异步提升 Hashcash 安全等级（带进度回调与取消）。
-     - 双向兼容官方 TS3 `.ini` 身份导入与导出（校验 UID 一致性）。
-     - 敏感密钥文件限制最小权限（`0600`），并预留可选主密码加密扩展点。
+  1. **跨平台便携优先配置目录**：默认落盘至程序同目录 `data/`（已被 `.gitignore` 忽略防误提交），在 `go run`/`go test` 临时构建目录或只读安装目录中自动回退至 `os.UserConfigDir()/gots3client`（刻意避开 Windows 官方客户端 `%AppData%\TS3Client`），并支持 `-config-dir` 参数与 `TS3CLIENT_CONFIG_DIR` 环境变量覆写；全文件采用同目录临时文件 + `Sync` + `Rename` 原子替换写入。
+  2. **身份管理 `storage/identity.go` & `storage/identity_ini.go`**：
+     - 支持多身份增删改、默认身份标记、后台异步提升 Hashcash 安全等级（带进度回调、定期检查点与取消后保留最佳进度）。
+     - 双向兼容官方 TS3 `.ini` 身份导入与导出（严格对齐 `ts3protocol.md` §4.5 异或顺序与 Qt `QSettings` 引号格式，加载时校验 UID 一致性）。
+     - 敏感密钥文件 `identities.json` / `bookmarks.json` 限制最小权限（`0600`），预留 `SecretProtector` + `SecretEnvelope` 可选主密码加密扩展点（默认 `PlaintextProtector`）。
   3. **书签管理 `storage/bookmark.go`**：
-     - 存储服务器地址、端口、服务器密码、默认频道与频道密码、绑定身份 ID、昵称、默认 Token、自动订阅开关、备注名。
+     - 存储服务器地址、端口、服务器密码、默认频道与频道密码、绑定身份 ID、昵称、默认 Token、自动订阅开关、备注名与最近连接时间。
   4. **应用配置 `storage/settings.go`**：
      - 存储音频输入/输出设备偏好、采集模式（VAD / PTT / 持续发送）、VAD 阈值与尾音延迟、按键映射、主音量/每用户独立音量记忆、日志配置。
-- **验收标准**
-  - 重启 `cmd/ts3cli` 使用已保存书签与身份一键登录，服务端识别为同一 UID（保留既有服务器组权限）。
-  - 导入官方 TS3 导出的 `.ini` 身份文件后，计算出的 UID 与官方客户端完全一致并成功登录。
+- **验收结果（已达成）**
+  - 全量 11 个包离线测试通过（含官方 TS3 `.ini` 双向往返与 UID 篡改检测、异步 Hashcash 进度与取消、书签/设置 CRUD 与原子写入、`SecretProtector` 扩展点与便携目录回退测试）。
+  - 真机联调 `go test -tags=live -count=1 -v ./cmd/ts3cli -run TestLiveM3PersistentIdentityAndBookmark` 通过：使用隔离临时目录中保存的书签与身份连接真实服务器，导出 `.ini` 并导入到第二隔离目录再次连接，服务端两次识别为完全相同的 `UID` 与 `cldbid`（连接计数递增），且不污染本机目录。
 
 ---
 
@@ -336,5 +337,5 @@ ts3client/
     - `TS3_TEST_NICK`：可选测试昵称
   - 测试分层规范：默认 `go test ./...` 仅运行离线单测与本地 Mock 测试；需要真机联调时，通过手动读取 `.env.local` 环境变量或显式启用 `//go:build live` 标签执行，日志输出若需分享或归档应先对服务器域名/IP 脱敏。
 - **Git 仓库管理**：
-  - `.gitignore` 忽略所有可执行构建产物（如 `ts3login.exe`、`*.exe`）、IDE 目录（`.idea/`、`.vscode/`）、测试覆盖率文件以及本地私有配置（`.env`、`.env.*`、但保留模板 `.env.example`；以及 `*.ini` 等身份导出文件）。
+  - `.gitignore` 忽略所有可执行构建产物（如 `ts3login.exe`、`*.exe`）、IDE 目录（`.idea/`、`.vscode/`）、测试覆盖率文件以及本地私有配置（`.env`、`.env.*`、但保留模板 `.env.example`；以及 `*.ini`、`data/`、`local_data/` 等本地身份与持久化数据）。
   - `tsdeclarations/` 本身为独立的 Git 克隆仓库，已在 `.gitignore` 中排除以避免嵌套仓库冲突；需要同步最新协议声明时在 `tsdeclarations/` 内 `git pull` 后重新执行 `go generate ./...`（生成的 `*_gen.go` 纳入主仓库版本控制）。

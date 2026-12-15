@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,132 +19,410 @@ import (
 	"ts3client/client"
 	"ts3client/internal/crypto"
 	"ts3client/protocol"
+	"ts3client/storage"
 )
 
 func main() {
-	addr := flag.String("addr", "", "TS3 server address (host:port, default port 9987)")
-	nick := flag.String("nick", "", "Nickname to use on the server (default GoTS3CLI)")
-	password := flag.String("password", "", "Server password (optional)")
-	channel := flag.String("channel", "", "Default channel path or /<id> (optional)")
-	channelPass := flag.String("channel-password", "", "Default channel password (optional)")
-	token := flag.String("token", "", "Privilege key / token (optional)")
-	ts3Identity := flag.String("identity", "", "Exported TS3 identity string (<offset>V<base64>, optional)")
-	secLevel := flag.Int("security-level", 8, "Minimum Hashcash security level when generating a new identity")
-	envFile := flag.String("env", "", "Optional local env file (e.g. .env.local) supplying TS3_TEST_* defaults")
-	autoSub := flag.Bool("auto-subscribe", true, "Automatically subscribe to all channels after login")
-	autoReconnect := flag.Bool("auto-reconnect", true, "Automatically reconnect on network timeout or server stop")
-	timeout := flag.Duration("timeout", 20*time.Second, "Handshake and login timeout")
-	debug := flag.Bool("debug", false, "Enable verbose transport/protocol debug logs")
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	cfgAddr := *addr
-	cfgNick := *nick
-	cfgPass := *password
-	cfgChan := *channel
-	cfgChanPass := *channelPass
+	if err := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "ts3cli: %v\n", err)
+		}
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
+}
 
+func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cfgDir, rest, err := extractLeadingConfigDir(args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		switch strings.ToLower(rest[0]) {
+		case "help":
+			fmt.Fprintln(stdout, rootUsage)
+			return nil
+		case "identity", "id":
+			return runIdentityCommand(ctx, cfgDir, rest[1:], stdout, stderr)
+		case "bookmark", "bm":
+			return runBookmarkCommand(ctx, cfgDir, rest[1:], stdout, stderr)
+		case "settings", "config":
+			return runSettingsCommand(ctx, cfgDir, rest[1:], stdout, stderr)
+		case "connect":
+			return runConnect(ctx, cfgDir, rest[1:], stdin, stdout, stderr)
+		}
+	}
+	return runConnect(ctx, cfgDir, rest, stdin, stdout, stderr)
+}
+
+type connectPlan struct {
+	Store            *storage.Store
+	Bookmark         *storage.Bookmark
+	IdentityProfile  *storage.IdentityProfile
+	IdentityCreated  bool
+	IdentitySource   string
+	Identity         *crypto.Identity
+	IdentityUID      string
+	IdentityLevel    int
+	Address          string
+	Nickname         string
+	ServerPassword   string
+	DefaultChannel   string
+	ChannelPassword  string
+	DefaultToken     string
+	MinSecurityLevel int
+	AutoSubscribeAll bool
+	AutoReconnect    bool
+	Timeout          time.Duration
+	Debug            bool
+}
+
+func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []string, stderr io.Writer) (*connectPlan, error) {
+	fs := flag.NewFlagSet("ts3cli", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, rootUsage)
+		fmt.Fprintln(stderr, "\nConnect flags:")
+		fs.PrintDefaults()
+	}
+
+	configDir := fs.String("config-dir", leadingConfigDir, "Local configuration directory override")
+	bookmarkRef := fs.String("bookmark", "", "Connect using a saved bookmark ID or name")
+	identityIDRef := fs.String("identity-id", "", "Connect using a stored local identity ID or name")
+	ts3Identity := fs.String("identity", "", "One-off exported TS3 identity string (<offset>V<base64>)")
+	ts3IdentityFile := fs.String("identity-file", "", "One-off TS3 exported identity .ini file path")
+	ephemeral := fs.Bool("ephemeral", false, "Use a temporary in-memory identity without touching local storage")
+	addr := fs.String("addr", "", "TS3 server address (host:port, default port 9987)")
+	nick := fs.String("nick", "", "Nickname to use on the server (default GoTS3CLI)")
+	password := fs.String("password", "", "Server password (optional)")
+	channel := fs.String("channel", "", "Default channel path or /<id> (optional)")
+	channelPass := fs.String("channel-password", "", "Default channel password (optional)")
+	token := fs.String("token", "", "Privilege key / token (optional)")
+	secLevel := fs.Int("security-level", 0, "Minimum Hashcash security level when generating a new identity (0 uses settings default)")
+	envFile := fs.String("env", "", "Optional local env file (e.g. .env.local) supplying TS3_TEST_* defaults")
+	autoSub := fs.Bool("auto-subscribe", true, "Automatically subscribe to all channels after login")
+	autoReconnect := fs.Bool("auto-reconnect", true, "Automatically reconnect on network timeout or server stop")
+	timeout := fs.Duration("timeout", 20*time.Second, "Handshake and login timeout")
+	debug := fs.Bool("debug", false, "Enable verbose transport/protocol debug logs")
+
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+
+	// Reject conflicting explicit identity sources.
+	explicitIdSources := 0
+	if *ephemeral {
+		explicitIdSources++
+	}
+	if strings.TrimSpace(*ts3Identity) != "" {
+		explicitIdSources++
+	}
+	if strings.TrimSpace(*ts3IdentityFile) != "" {
+		explicitIdSources++
+	}
+	if strings.TrimSpace(*identityIDRef) != "" {
+		explicitIdSources++
+	}
+	if explicitIdSources > 1 {
+		return nil, errors.New("flags -ephemeral, -identity-id, -identity, and -identity-file are mutually exclusive")
+	}
+
+	st, err := storage.Open(storage.Options{Dir: *configDir})
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := st.Settings.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load settings: %w", err)
+	}
+
+	plan := &connectPlan{
+		Store:            st,
+		MinSecurityLevel: cfg.DefaultMinSecurityLevel,
+		AutoSubscribeAll: true,
+		AutoReconnect:    *autoReconnect,
+		Timeout:          *timeout,
+		Debug:            cfg.Logging.DebugPackets,
+	}
+	if plan.MinSecurityLevel <= 0 {
+		plan.MinSecurityLevel = storage.DefaultMinSecurityLevel
+	}
+
+	// 1. Apply bookmark defaults if requested.
+	var boundIdentityRef string
+	if strings.TrimSpace(*bookmarkRef) != "" {
+		bm, err := st.Bookmarks.Find(*bookmarkRef)
+		if err != nil {
+			return nil, fmt.Errorf("load bookmark %q: %w", *bookmarkRef, err)
+		}
+		plan.Bookmark = &bm
+		plan.Address = bm.Address()
+		plan.ServerPassword = bm.ServerPassword
+		plan.DefaultChannel = bm.DefaultChannel
+		plan.ChannelPassword = bm.ChannelPassword
+		plan.DefaultToken = bm.DefaultToken
+		plan.Nickname = bm.Nickname
+		plan.AutoSubscribeAll = bm.AutoSubscribeAll
+		boundIdentityRef = bm.IdentityID
+	}
+
+	// 2. Apply optional local env file (fills still-empty fields).
 	if *envFile != "" {
 		envVals, err := loadEnvFile(*envFile)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ts3cli: failed to load env file %q: %v\n", *envFile, err)
-			os.Exit(1)
+			return nil, fmt.Errorf("load env file %q: %w", *envFile, err)
 		}
-		if cfgAddr == "" {
-			cfgAddr = envVals["TS3_TEST_ADDR"]
+		if plan.Address == "" {
+			plan.Address = envVals["TS3_TEST_ADDR"]
 		}
-		if cfgPass == "" {
-			cfgPass = envVals["TS3_TEST_PASSWORD"]
+		if plan.ServerPassword == "" {
+			plan.ServerPassword = envVals["TS3_TEST_PASSWORD"]
 		}
-		if cfgChan == "" {
-			cfgChan = envVals["TS3_TEST_CHANNEL"]
+		if plan.DefaultChannel == "" {
+			plan.DefaultChannel = envVals["TS3_TEST_CHANNEL"]
 		}
-		if cfgChanPass == "" {
-			cfgChanPass = envVals["TS3_TEST_CHANNEL_PASSWORD"]
+		if plan.ChannelPassword == "" {
+			plan.ChannelPassword = envVals["TS3_TEST_CHANNEL_PASSWORD"]
 		}
-		if cfgNick == "" {
-			cfgNick = envVals["TS3_TEST_NICK"]
+		if plan.Nickname == "" {
+			plan.Nickname = envVals["TS3_TEST_NICK"]
 		}
 	}
 
-	if cfgNick == "" {
-		cfgNick = "GoTS3CLI"
+	// 3. Explicit CLI flags override bookmark/env/settings defaults.
+	if visited["addr"] {
+		plan.Address = *addr
 	}
-	if cfgAddr == "" {
-		fmt.Fprintln(os.Stderr, "Usage: ts3cli -addr <host:port> [-nick GoTS3CLI] [-password ...] [-channel ...] [-env .env.local]")
-		flag.PrintDefaults()
-		os.Exit(2)
+	if visited["nick"] {
+		plan.Nickname = *nick
+	}
+	if visited["password"] {
+		plan.ServerPassword = *password
+	}
+	if visited["channel"] {
+		plan.DefaultChannel = *channel
+	}
+	if visited["channel-password"] {
+		plan.ChannelPassword = *channelPass
+	}
+	if visited["token"] {
+		plan.DefaultToken = *token
+	}
+	if visited["auto-subscribe"] {
+		plan.AutoSubscribeAll = *autoSub
+	}
+	if visited["debug"] {
+		plan.Debug = *debug
+	}
+	if visited["security-level"] && *secLevel > 0 {
+		plan.MinSecurityLevel = *secLevel
+	}
+	if visited["identity-id"] {
+		boundIdentityRef = strings.TrimSpace(*identityIDRef)
 	}
 
-	var id *crypto.Identity
-	var err error
-	if *ts3Identity != "" {
-		id, err = crypto.ImportTS3Identity(*ts3Identity)
+	if strings.TrimSpace(plan.Address) == "" {
+		fs.Usage()
+		return nil, errors.New("server address is required (specify -addr, -bookmark, or -env)")
+	}
+
+	// 4. Resolve identity according to priority:
+	//    -identity > -identity-file > -ephemeral > -identity-id / bookmark identity > default persisted identity.
+	switch {
+	case strings.TrimSpace(*ts3Identity) != "":
+		id, err := crypto.ImportTS3Identity(*ts3Identity)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ts3cli: failed to import TS3 identity: %v\n", err)
-			os.Exit(1)
+			return nil, fmt.Errorf("import TS3 identity: %w", err)
 		}
+		plan.Identity = id
+		plan.IdentitySource = "flag"
+
+	case strings.TrimSpace(*ts3IdentityFile) != "":
+		raw, err := os.ReadFile(*ts3IdentityFile)
+		if err != nil {
+			return nil, fmt.Errorf("read identity file %q: %w", *ts3IdentityFile, err)
+		}
+		parsed, err := storage.ParseTS3IdentityINI(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse identity file %q: %w", *ts3IdentityFile, err)
+		}
+		id, err := crypto.ImportTS3Identity(parsed.IdentityString)
+		if err != nil {
+			return nil, fmt.Errorf("decode identity file %q: %w", *ts3IdentityFile, err)
+		}
+		plan.Identity = id
+		plan.IdentitySource = "ini-file"
+		if plan.Nickname == "" && parsed.Nickname != "" {
+			plan.Nickname = parsed.Nickname
+		}
+
+	case *ephemeral:
+		id, err := crypto.GenerateIdentityContext(ctx, plan.MinSecurityLevel)
+		if err != nil {
+			return nil, fmt.Errorf("generate ephemeral identity: %w", err)
+		}
+		plan.Identity = id
+		plan.IdentitySource = "ephemeral"
+
+	case boundIdentityRef != "":
+		prof, err := st.Identities.Find(boundIdentityRef)
+		if err != nil {
+			return nil, fmt.Errorf("resolve identity %q: %w", boundIdentityRef, err)
+		}
+		id, err := st.Identities.LoadCryptoIdentity(prof.ID)
+		if err != nil {
+			return nil, err
+		}
+		plan.IdentityProfile = &prof
+		plan.Identity = id
+		plan.IdentitySource = "stored"
+		if plan.Nickname == "" && prof.DefaultNickname != "" {
+			plan.Nickname = prof.DefaultNickname
+		}
+
+	default:
+		prof, created, err := st.Identities.EnsureDefault(ctx, plan.MinSecurityLevel)
+		if err != nil {
+			return nil, fmt.Errorf("ensure default identity: %w", err)
+		}
+		id, err := st.Identities.LoadCryptoIdentity(prof.ID)
+		if err != nil {
+			return nil, err
+		}
+		plan.IdentityProfile = &prof
+		plan.IdentityCreated = created
+		plan.Identity = id
+		plan.IdentitySource = "stored"
+		if plan.Nickname == "" && prof.DefaultNickname != "" {
+			plan.Nickname = prof.DefaultNickname
+		}
+	}
+
+	uid, err := plan.Identity.UID()
+	if err != nil {
+		return nil, fmt.Errorf("compute identity UID: %w", err)
+	}
+	lvl, err := plan.Identity.SecurityLevel()
+	if err != nil {
+		return nil, fmt.Errorf("compute identity security level: %w", err)
+	}
+	plan.IdentityUID = uid
+	plan.IdentityLevel = lvl
+
+	if plan.Nickname == "" {
+		plan.Nickname = "GoTS3CLI"
+	}
+	return plan, nil
+}
+
+func runConnect(ctx context.Context, leadingConfigDir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	plan, err := resolveConnectPlan(ctx, leadingConfigDir, args, stderr)
+	if err != nil {
+		return err
 	}
 
 	var outMu sync.Mutex
 	printLine := func(format string, args ...any) {
 		outMu.Lock()
 		defer outMu.Unlock()
-		fmt.Fprintf(os.Stdout, format+"\n", args...)
+		fmt.Fprintf(stdout, format+"\n", args...)
+	}
+
+	if plan.IdentityCreated && plan.IdentityProfile != nil {
+		printLine("Created default identity %q (UID=%s, level=%d) in %s",
+			plan.IdentityProfile.Name, plan.IdentityUID, plan.IdentityLevel, plan.Store.Dir())
 	}
 
 	var logger *log.Logger
-	if *debug {
-		logger = log.New(os.Stderr, "[debug] ", log.LstdFlags|log.Lmicroseconds)
+	if plan.Debug {
+		logger = log.New(stderr, "[debug] ", log.LstdFlags|log.Lmicroseconds)
 	} else {
 		logger = log.New(io.Discard, "", 0)
 	}
 
 	cli, err := client.New(client.Config{
-		Address:          cfgAddr,
-		Nickname:         cfgNick,
-		ServerPassword:   cfgPass,
-		DefaultChannel:   cfgChan,
-		ChannelPassword:  cfgChanPass,
-		DefaultToken:     *token,
-		Identity:         id,
-		MinSecurityLevel: *secLevel,
-		ConnectTimeout:   *timeout,
+		Address:          plan.Address,
+		Nickname:         plan.Nickname,
+		ServerPassword:   plan.ServerPassword,
+		DefaultChannel:   plan.DefaultChannel,
+		ChannelPassword:  plan.ChannelPassword,
+		DefaultToken:     plan.DefaultToken,
+		Identity:         plan.Identity,
+		MinSecurityLevel: plan.MinSecurityLevel,
+		ConnectTimeout:   plan.Timeout,
 		Logger:           logger,
-		DebugPackets:     *debug,
-		AutoSubscribeAll: client.Bool(*autoSub),
+		DebugPackets:     plan.Debug,
+		AutoSubscribeAll: client.Bool(plan.AutoSubscribeAll),
 		Reconnect: client.ReconnectConfig{
-			Enabled: client.Bool(*autoReconnect),
+			Enabled: client.Bool(plan.AutoReconnect),
 		},
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ts3cli: init failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("init failed: %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	sess := &sessionContext{
+		Store:            plan.Store,
+		Address:          plan.Address,
+		Nickname:         plan.Nickname,
+		ServerPassword:   plan.ServerPassword,
+		DefaultChannel:   plan.DefaultChannel,
+		ChannelPassword:  plan.ChannelPassword,
+		DefaultToken:     plan.DefaultToken,
+		AutoSubscribeAll: plan.AutoSubscribeAll,
+		IdentityProfile:  plan.IdentityProfile,
+		IdentityUID:      plan.IdentityUID,
+		IdentityLevel:    plan.IdentityLevel,
+		IdentitySource:   plan.IdentitySource,
+	}
+	if plan.Bookmark != nil {
+		sess.BookmarkName = plan.Bookmark.Name
+	}
 
 	evCh, unsub := cli.Subscribe(256)
 	defer unsub()
 
-	// Start real-time event printer before Connect so ReadyEvent is captured cleanly.
 	evDone := make(chan struct{})
 	go func() {
 		defer close(evDone)
 		for ev := range evCh {
-			renderEvent(ev, cli, printLine)
+			renderEvent(ev, cli, sess, printLine)
 		}
 	}()
 
-	printLine("Connecting as %q...", cfgNick)
-	connCtx, connCancel := context.WithTimeout(ctx, *timeout+10*time.Second)
+	idLabel := plan.IdentitySource
+	if plan.IdentityProfile != nil {
+		idLabel = fmt.Sprintf("stored %q", plan.IdentityProfile.Name)
+	}
+	if plan.Bookmark != nil {
+		printLine("Connecting to bookmark %q as %q (%s, UID=%s, level=%d)...",
+			plan.Bookmark.Name, plan.Nickname, idLabel, plan.IdentityUID, plan.IdentityLevel)
+	} else {
+		printLine("Connecting as %q (%s, UID=%s, level=%d)...",
+			plan.Nickname, idLabel, plan.IdentityUID, plan.IdentityLevel)
+	}
+
+	connCtx, connCancel := context.WithTimeout(ctx, plan.Timeout+10*time.Second)
 	err = cli.Connect(connCtx)
 	connCancel()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ts3cli: connect failed: %v\n", err)
 		_ = cli.Close()
 		<-evDone
-		os.Exit(1)
+		return fmt.Errorf("connect failed: %w", err)
+	}
+
+	if plan.Bookmark != nil {
+		_ = plan.Store.Bookmarks.MarkConnected(plan.Bookmark.ID, time.Now())
 	}
 
 	printLine("Type /help for commands, plain text to chat in current channel, or /quit to exit.")
@@ -151,14 +430,14 @@ func main() {
 	quitCh := make(chan struct{})
 	go func() {
 		defer close(quitCh)
-		scanner := bufio.NewScanner(os.Stdin)
+		scanner := bufio.NewScanner(stdin)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
 				continue
 			}
 			cmdCtx, cmdCancel := context.WithTimeout(ctx, 10*time.Second)
-			shouldQuit, out, err := executeLine(cmdCtx, cli, line)
+			shouldQuit, out, err := executeLineWithSession(cmdCtx, cli, sess, line)
 			cmdCancel()
 			if out != "" {
 				printLine("%s", out)
@@ -181,9 +460,10 @@ func main() {
 
 	_ = cli.Disconnect("ts3cli exit")
 	<-evDone
+	return nil
 }
 
-func renderEvent(ev client.Event, cli *client.Client, printf func(string, ...any)) {
+func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, printf func(string, ...any)) {
 	switch e := ev.(type) {
 	case client.ReadyEvent:
 		tag := "Connected"
@@ -195,8 +475,12 @@ func renderEvent(ev client.Event, cli *client.Client, printf func(string, ...any
 		fmt.Fprintf(&b, "%s! Server: %s (%s %s)\n", tag, e.Server.Name, e.Server.Platform, e.Server.Version)
 		fmt.Fprintf(&b, "  Server UID : %s | VoiceEncMode: %s\n", e.Server.Uid(), e.Server.CodecEncryptionMode)
 		if me, ok := cli.Book().OwnClient(); ok {
-			fmt.Fprintf(&b, "  You        : %s (clid=%d, channel=#%d, voiceEncrypted=%v)\n",
-				me.Name, me.Id, me.Channel, cli.IsCurrentChannelVoiceEncrypted())
+			uid := sess.IdentityUID
+			if me.Uid != nil && string(*me.Uid) != "" {
+				uid = string(*me.Uid)
+			}
+			fmt.Fprintf(&b, "  You        : %s (clid=%d, uid=%s, channel=#%d, voiceEncrypted=%v)\n",
+				me.Name, me.Id, uid, me.Channel, cli.IsCurrentChannelVoiceEncrypted())
 		}
 		if e.Server.WelcomeMessage != "" {
 			fmt.Fprintf(&b, "  Welcome    : %s\n", e.Server.WelcomeMessage)

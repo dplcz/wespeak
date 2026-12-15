@@ -26,6 +26,7 @@ go.work.sum
 .env
 .env.*
 !.env.example
+data/
 local_data/
 
 # IDE & OS files

@@ -1,0 +1,258 @@
+package storage
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"strings"
+	"sync"
+)
+
+// CaptureMode selects how microphone transmission is triggered.
+type CaptureMode string
+
+const (
+	CaptureModeVAD        CaptureMode = "vad"
+	CaptureModePTT        CaptureMode = "ptt"
+	CaptureModeContinuous CaptureMode = "continuous"
+)
+
+// AudioSettings stores input/output device preferences, capture/VAD parameters, and volume memory.
+type AudioSettings struct {
+	InputDevice    string             `json:"input_device,omitempty"`
+	OutputDevice   string             `json:"output_device,omitempty"`
+	CaptureMode    CaptureMode        `json:"capture_mode"`
+	VADThresholdDB float64            `json:"vad_threshold_db"`
+	VADHangoverMs  int                `json:"vad_hangover_ms"`
+	MasterVolume   float64            `json:"master_volume"`
+	UserVolumes    map[string]float64 `json:"user_volumes,omitempty"`
+}
+
+// HotkeySettings stores keybinding names for push-to-talk, mute toggles, whisper, and custom actions.
+type HotkeySettings struct {
+	PushToTalk       string            `json:"push_to_talk,omitempty"`
+	ToggleInputMute  string            `json:"toggle_input_mute,omitempty"`
+	ToggleOutputMute string            `json:"toggle_output_mute,omitempty"`
+	Whisper          string            `json:"whisper,omitempty"`
+	Custom           map[string]string `json:"custom,omitempty"`
+}
+
+// LoggingSettings stores local logging verbosity and optional file output preferences.
+type LoggingSettings struct {
+	Level        string `json:"level"`
+	DebugPackets bool   `json:"debug_packets"`
+	FilePath     string `json:"file_path,omitempty"`
+}
+
+// Settings holds persisted application-wide preferences.
+type Settings struct {
+	SchemaVersion           int             `json:"schema_version"`
+	Audio                   AudioSettings   `json:"audio"`
+	Hotkeys                 HotkeySettings  `json:"hotkeys"`
+	Logging                 LoggingSettings `json:"logging"`
+	DefaultMinSecurityLevel int             `json:"default_min_security_level"`
+}
+
+// DefaultSettings returns a fresh Settings populated with recommended defaults.
+func DefaultSettings() Settings {
+	return Settings{
+		SchemaVersion: CurrentSchemaVersion,
+		Audio: AudioSettings{
+			CaptureMode:    CaptureModeVAD,
+			VADThresholdDB: -45.0,
+			VADHangoverMs:  300,
+			MasterVolume:   1.0,
+			UserVolumes:    map[string]float64{},
+		},
+		Hotkeys: HotkeySettings{
+			Custom: map[string]string{},
+		},
+		Logging: LoggingSettings{
+			Level:        "info",
+			DebugPackets: false,
+		},
+		DefaultMinSecurityLevel: DefaultMinSecurityLevel,
+	}
+}
+
+// Clone returns a deep copy of Settings so callers cannot mutate shared maps accidentally.
+func (s Settings) Clone() Settings {
+	cp := s
+	cp.Audio.UserVolumes = make(map[string]float64, len(s.Audio.UserVolumes))
+	maps.Copy(cp.Audio.UserVolumes, s.Audio.UserVolumes)
+	cp.Hotkeys.Custom = make(map[string]string, len(s.Hotkeys.Custom))
+	maps.Copy(cp.Hotkeys.Custom, s.Hotkeys.Custom)
+	return cp
+}
+
+// Validate normalizes and checks all Settings fields.
+func (s *Settings) Validate() error {
+	if s.SchemaVersion == 0 {
+		s.SchemaVersion = CurrentSchemaVersion
+	}
+
+	s.Audio.CaptureMode = CaptureMode(strings.ToLower(strings.TrimSpace(string(s.Audio.CaptureMode))))
+	switch s.Audio.CaptureMode {
+	case CaptureModeVAD, CaptureModePTT, CaptureModeContinuous:
+	default:
+		return fmt.Errorf("%w: unsupported capture_mode %q (want vad|ptt|continuous)", ErrInvalidArgument, s.Audio.CaptureMode)
+	}
+
+	if math.IsNaN(s.Audio.VADThresholdDB) || math.IsInf(s.Audio.VADThresholdDB, 0) || s.Audio.VADThresholdDB < -120 || s.Audio.VADThresholdDB > 0 {
+		return fmt.Errorf("%w: vad_threshold_db %.2f out of range [-120, 0]", ErrInvalidArgument, s.Audio.VADThresholdDB)
+	}
+	if s.Audio.VADHangoverMs < 0 || s.Audio.VADHangoverMs > 5000 {
+		return fmt.Errorf("%w: vad_hangover_ms %d out of range [0, 5000]", ErrInvalidArgument, s.Audio.VADHangoverMs)
+	}
+	if err := validateVolume("master_volume", s.Audio.MasterVolume); err != nil {
+		return err
+	}
+	if s.Audio.UserVolumes == nil {
+		s.Audio.UserVolumes = map[string]float64{}
+	}
+	for uid, vol := range s.Audio.UserVolumes {
+		if strings.TrimSpace(uid) == "" {
+			return fmt.Errorf("%w: empty uid in user_volumes", ErrInvalidArgument)
+		}
+		if err := validateVolume("user_volumes["+uid+"]", vol); err != nil {
+			return err
+		}
+	}
+
+	if s.Hotkeys.Custom == nil {
+		s.Hotkeys.Custom = map[string]string{}
+	}
+
+	s.Logging.Level = strings.ToLower(strings.TrimSpace(s.Logging.Level))
+	switch s.Logging.Level {
+	case "error", "warn", "info", "debug":
+	default:
+		return fmt.Errorf("%w: unsupported logging.level %q (want error|warn|info|debug)", ErrInvalidArgument, s.Logging.Level)
+	}
+
+	if s.DefaultMinSecurityLevel < 0 || s.DefaultMinSecurityLevel > 64 {
+		return fmt.Errorf("%w: default_min_security_level %d out of range [0, 64]", ErrInvalidArgument, s.DefaultMinSecurityLevel)
+	}
+	return nil
+}
+
+func validateVolume(name string, vol float64) error {
+	if math.IsNaN(vol) || math.IsInf(vol, 0) || vol < 0 || vol > 4.0 {
+		return fmt.Errorf("%w: %s %.2f out of range [0, 4.0]", ErrInvalidArgument, name, vol)
+	}
+	return nil
+}
+
+// SettingsStore manages application settings in settings.json with atomic writes.
+type SettingsStore struct {
+	mu   sync.RWMutex
+	path string
+}
+
+func newSettingsStore(path string) *SettingsStore {
+	return &SettingsStore{path: path}
+}
+
+func (s *SettingsStore) loadUnlocked() (Settings, error) {
+	// Seed with defaults so missing fields from older schema versions get sane defaults.
+	cfg := DefaultSettings()
+	exists, err := readJSONFile(s.path, &cfg)
+	if err != nil {
+		return Settings{}, err
+	}
+	if !exists {
+		return cfg, nil
+	}
+	if cfg.Audio.UserVolumes == nil {
+		cfg.Audio.UserVolumes = map[string]float64{}
+	}
+	if cfg.Hotkeys.Custom == nil {
+		cfg.Hotkeys.Custom = map[string]string{}
+	}
+	if err := cfg.Validate(); err != nil {
+		return Settings{}, err
+	}
+	return cfg.Clone(), nil
+}
+
+// Load reads settings.json, returning DefaultSettings() if the file does not yet exist.
+func (s *SettingsStore) Load() (Settings, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadUnlocked()
+}
+
+// Save validates and atomically writes cfg to settings.json (mode 0644).
+func (s *SettingsStore) Save(cfg Settings) error {
+	cp := cfg.Clone()
+	cp.SchemaVersion = CurrentSchemaVersion
+	if err := cp.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return writeJSONAtomic(s.path, cp, settingsFilePerm)
+}
+
+// Update performs an atomic read-modify-write update of settings.json.
+func (s *SettingsStore) Update(fn func(*Settings) error) (Settings, error) {
+	if fn == nil {
+		return Settings{}, fmt.Errorf("%w: update callback is nil", ErrInvalidArgument)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadUnlocked()
+	if err != nil {
+		return Settings{}, err
+	}
+	if err := fn(&cfg); err != nil {
+		return Settings{}, err
+	}
+	cfg.SchemaVersion = CurrentSchemaVersion
+	if err := cfg.Validate(); err != nil {
+		return Settings{}, err
+	}
+	if err := writeJSONAtomic(s.path, cfg, settingsFilePerm); err != nil {
+		return Settings{}, err
+	}
+	return cfg.Clone(), nil
+}
+
+// Reset overwrites settings.json with DefaultSettings().
+func (s *SettingsStore) Reset() (Settings, error) {
+	def := DefaultSettings()
+	if err := s.Save(def); err != nil {
+		return Settings{}, err
+	}
+	return def, nil
+}
+
+// SetUserVolume persists an individual volume multiplier (0.0..4.0) for a client UID.
+func (s *SettingsStore) SetUserVolume(uid string, volume float64) (Settings, error) {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return Settings{}, fmt.Errorf("%w: uid is required", ErrInvalidArgument)
+	}
+	if err := validateVolume("volume", volume); err != nil {
+		return Settings{}, err
+	}
+	return s.Update(func(cfg *Settings) error {
+		cfg.Audio.UserVolumes[uid] = volume
+		return nil
+	})
+}
+
+// DeleteUserVolume removes a saved per-user volume override for a client UID.
+func (s *SettingsStore) DeleteUserVolume(uid string) (Settings, error) {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return Settings{}, fmt.Errorf("%w: uid is required", ErrInvalidArgument)
+	}
+	return s.Update(func(cfg *Settings) error {
+		delete(cfg.Audio.UserVolumes, uid)
+		return nil
+	})
+}
