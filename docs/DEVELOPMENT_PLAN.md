@@ -25,26 +25,30 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 & Milestone 1 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 ~ Milestone 2 — 已完成并真机验证通过）
 
-截至提交 `4ec1fd6`，已完成 M0 握手登录基线与 M1 协议代码生成/传输层完备化，全量 7 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport`）均已通过：
+截至 Milestone 2 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化，以及 M2 Book 状态树同步 / 高层客户端 SDK / `cmd/ts3cli` 初版。全量 10 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport ./client`）均已通过：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
-| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 `.ini` 身份导入、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存 |
+| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 `.ini` 身份导入、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存、密码 SHA1+Base64 哈希与 `UIDFromOmega` |
 | 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
 | 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
 | 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
-| 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（`go generate ./...` 幂等，`TestGeneratorIdempotent` 校验与已提交生成文件完全一致） |
+| 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（支持 `-target protocol` 与 `-target book`，`go generate ./...` 幂等，`TestGeneratorIdempotent` 双向守护） |
 | 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
-| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`ackGenTracker` 处理 16-bit `GenId` 回绕、`SendCommandAndWait`/`SendMessageAndWait`（`return_code` 关联与断线唤醒） |
-| 验证工具 | `cmd/ts3login/` | 最小真机登录与基础频道发消息 CLI 工具 |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`ackGenTracker` 处理 16-bit `GenId` 回绕、`SendCommandAndWait`/`SendMessageAndWait`、静默心跳超时检测与 `initserver` 先投递保障 |
+| 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
+| 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态修改（昵称/离开/静音/闭麦/简介/发言权）、非阻塞多订阅者强类型事件总线、指数退避自动重连（保留 UID 并重建 `Book`；默认不重连被踢/封禁） |
+| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 初版无界面交互 REPL（频道树打印、按 ID/名称切频道、三类聊天、戳一戳、改状态、详情查询、支持 `-env .env.local` 脱敏加载）；保留 `cmd/ts3login` 用于底层排查 |
 
-### 2.1 M0/M1 真机实测结论与避坑记录（后续里程碑须知）
+### 2.1 M0~M2 真机实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
-2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited` 经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
-3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 解析器已对此做宽容兼容，后续新增状态同步（M2）切勿收紧为严格失败。
-4. **加密测试频道备忘**：自建测试服务器已准备名为 `"饥"` 的加密测试频道；M2/M4 启动实测前需先与用户确认其具体启用了“语音加密（`channel_codec_is_unencrypted=0`）”“频道进入密码（`channel_flag_password=1`）”还是两者皆有（若含密码，仅存放在 gitignored 的 `.env.local` 中）。
+2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited` 与 `notifyclientpoke` 均经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
+3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 与 `book/` 均保持宽容解析。
+4. **语音加密测试频道 `"饥"` 实测确认**：已确认测试频道 `"饥"` 为 `OpusVoice`（`quality=6`）、启用语音加密（`channel_codec_is_unencrypted=0` 且服务器 `CodecEncryptionMode=PerChannel`）、无进入密码（`channel_flag_password=0`）；M2 已完成切入、`IsCurrentChannelVoiceEncrypted() == true`、订阅状态与频道消息联调，M4 语音阶段将直接复用该频道验证加密 Voice 包收发。
+5. **TS3 Guest 反刷屏限流（`ErrClientIsFlooding` / 524）与权限差异**：以全新访客身份在极短时间内连续下发十余条写命令会触发服务端反刷屏桶（错误码 `524`，`extra_msg` 含 `retry in <ms>`），且默认访客无 `b_client_modify_own_description`（返回 `ErrPermissionsClientInsufficient` / `2568`）；自动化联调与后续高频 UI 操作需对 `524` 做好节流或退避重试。
+6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
 
 ---
 
@@ -143,7 +147,7 @@ ts3client/
 
 ---
 
-### Milestone 2：Book 状态树同步与高层基础交互（`book/` + `client/` + `cmd/ts3cli` 初版）
+### Milestone 2：Book 状态树同步与高层基础交互（`book/` + `client/` + `cmd/ts3cli` 初版）— ✅ 已完成
 
 **目标**：建立与官方客户端一致的本地世界观（服务器、频道树、在线成员、组信息），并提供高层交互能力。
 

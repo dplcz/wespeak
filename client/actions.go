@@ -1,0 +1,275 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"ts3client/book"
+	"ts3client/internal/crypto"
+	"ts3client/protocol"
+)
+
+// --- State Inspection ---
+
+// Book returns the concurrency-safe synchronized server state tree.
+func (c *Client) Book() *book.Book { return c.book }
+
+// State returns the current ConnectionState.
+func (c *Client) State() ConnectionState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+// OwnClientID returns our client ID on the server.
+func (c *Client) OwnClientID() protocol.ClientId { return c.book.OwnClientID() }
+
+// Server returns a deep copy of the current Server state.
+func (c *Client) Server() book.Server { return c.book.Server() }
+
+// ChannelTree returns a deep-copied, properly ordered snapshot of the channel hierarchy and clients.
+func (c *Client) ChannelTree() []*book.ChannelNode { return c.book.ChannelTree() }
+
+// IsCurrentChannelVoiceEncrypted reports whether voice packets in our current channel must be encrypted.
+func (c *Client) IsCurrentChannelVoiceEncrypted() bool {
+	me, ok := c.book.OwnClient()
+	if !ok {
+		return false
+	}
+	enc, _ := c.book.IsChannelVoiceEncrypted(me.Channel)
+	return enc
+}
+
+// PingRTT returns the latest measured UDP Ping/Pong RTT, or 0 if not connected.
+func (c *Client) PingRTT() time.Duration {
+	c.mu.Lock()
+	tr := c.tr
+	c.mu.Unlock()
+	if tr == nil {
+		return 0
+	}
+	return tr.PingRTT()
+}
+
+// Identity returns the P-256 identity used for this client session.
+func (c *Client) Identity() *crypto.Identity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.identity
+}
+
+// --- Low-level escape hatch ---
+
+// SendMessage sends a typed C2S message without waiting for a return_code error response.
+func (c *Client) SendMessage(msg protocol.C2SMessage) error {
+	tr, err := c.activeTransport()
+	if err != nil {
+		return err
+	}
+	return tr.SendMessage(msg)
+}
+
+// SendMessageAndWait sends a typed C2S message with a return_code and waits for the server error acknowledgement.
+func (c *Client) SendMessageAndWait(ctx context.Context, msg protocol.C2SMessage) error {
+	tr, err := c.activeTransport()
+	if err != nil {
+		return err
+	}
+	return tr.SendMessageAndWait(ctx, msg)
+}
+
+// --- Channel & View Operations ---
+
+// JoinChannel moves our own client into channelID. A non-empty plaintext password is automatically
+// hashed via base64(sha1(password)) per ts3protocol.md §4.4.
+func (c *Client) JoinChannel(ctx context.Context, channelID protocol.ChannelId, password string) error {
+	ownID := c.book.OwnClientID()
+	if ownID == 0 {
+		return ErrNotConnected
+	}
+	msg := &protocol.ClientMove{
+		ClientId:  ownID,
+		ChannelId: channelID,
+	}
+	if password != "" {
+		hashed := crypto.HashPassword(password)
+		msg.ChannelPassword = &hashed
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// JoinChannelByName resolves channelName in Book (exact or case-insensitive) and joins it.
+func (c *Client) JoinChannelByName(ctx context.Context, channelName, password string) (*book.Channel, error) {
+	ch, ok := c.book.ChannelByName(channelName)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrChannelNotFound, channelName)
+	}
+	if err := c.JoinChannel(ctx, ch.Id, password); err != nil {
+		return nil, err
+	}
+	return ch, nil
+}
+
+// SubscribeChannel subscribes to a single channel so its clients enter our view.
+func (c *Client) SubscribeChannel(ctx context.Context, channelID protocol.ChannelId) error {
+	return c.SendMessageAndWait(ctx, &protocol.ChannelSubscribe{
+		ChannelId: channelID,
+	})
+}
+
+// SubscribeAll subscribes to all channels permitted by our permissions.
+func (c *Client) SubscribeAll(ctx context.Context) error {
+	return c.SendMessageAndWait(ctx, &protocol.ChannelSubscribeAll{})
+}
+
+// UnsubscribeChannel unsubscribes from a single channel.
+func (c *Client) UnsubscribeChannel(ctx context.Context, channelID protocol.ChannelId) error {
+	return c.SendMessageAndWait(ctx, &protocol.ChannelUnsubscribe{
+		ChannelId: channelID,
+	})
+}
+
+// UnsubscribeAll unsubscribes from all channels (other than our current channel).
+func (c *Client) UnsubscribeAll(ctx context.Context) error {
+	return c.SendMessageAndWait(ctx, &protocol.ChannelUnsubscribeAll{})
+}
+
+// --- Chat & Interactions ---
+
+// SendServerMessage broadcasts a text message to the virtual server chat.
+func (c *Client) SendServerMessage(ctx context.Context, message string) error {
+	return c.SendMessageAndWait(ctx, &protocol.SendTextMessage{
+		Target:  protocol.TextMessageTargetModeServer,
+		Message: message,
+	})
+}
+
+// SendChannelMessage sends a text message to our current channel chat.
+func (c *Client) SendChannelMessage(ctx context.Context, message string) error {
+	return c.SendMessageAndWait(ctx, &protocol.SendTextMessage{
+		Target:  protocol.TextMessageTargetModeChannel,
+		Message: message,
+	})
+}
+
+// SendPrivateMessage sends a direct text message to targetClientID.
+func (c *Client) SendPrivateMessage(ctx context.Context, targetClientID protocol.ClientId, message string) error {
+	return c.SendMessageAndWait(ctx, &protocol.SendTextMessage{
+		Target:         protocol.TextMessageTargetModeClient,
+		TargetClientId: protocol.Ptr(targetClientID),
+		Message:        message,
+	})
+}
+
+// PokeClient sends a poke alert with message to targetClientID.
+func (c *Client) PokeClient(ctx context.Context, targetClientID protocol.ClientId, message string) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientPokeRequest{
+		ClientId: targetClientID,
+		Message:  message,
+	})
+}
+
+// --- Own Client Profile & State ---
+
+// SetNickname changes our nickname on the server.
+func (c *Client) SetNickname(ctx context.Context, nickname string) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		Name: protocol.Ptr(nickname),
+	})
+}
+
+// SetAway updates our away flag and away message (clears away message when away is false).
+func (c *Client) SetAway(ctx context.Context, away bool, message string) error {
+	if !away {
+		message = ""
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		IsAway:      protocol.Ptr(away),
+		AwayMessage: protocol.Ptr(message),
+	})
+}
+
+// SetInputMuted toggles our microphone mute status.
+func (c *Client) SetInputMuted(ctx context.Context, muted bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		InputMuted: protocol.Ptr(muted),
+	})
+}
+
+// SetOutputMuted toggles our speaker/headphone mute (deafen) status.
+func (c *Client) SetOutputMuted(ctx context.Context, muted bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		OutputMuted: protocol.Ptr(muted),
+	})
+}
+
+// SetInputHardware reports whether our audio capture hardware is enabled.
+func (c *Client) SetInputHardware(ctx context.Context, enabled bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		InputHardwareEnabled: protocol.Ptr(enabled),
+	})
+}
+
+// SetOutputHardware reports whether our audio playback hardware is enabled.
+func (c *Client) SetOutputHardware(ctx context.Context, enabled bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		OutputHardwareEnabled: protocol.Ptr(enabled),
+	})
+}
+
+// SetDescription updates our own client description (via clientedit clid=<own>).
+func (c *Client) SetDescription(ctx context.Context, description string) error {
+	ownID := c.book.OwnClientID()
+	if ownID == 0 {
+		return ErrNotConnected
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ClientEdit{
+		ClientId:    ownID,
+		Description: protocol.Ptr(description),
+	})
+}
+
+// RequestTalkPower requests (request=true) or cancels (request=false) talk power in a moderated channel.
+func (c *Client) RequestTalkPower(ctx context.Context, request bool, message string) error {
+	if !request {
+		message = ""
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		TalkPowerRequest:        protocol.Ptr(request),
+		TalkPowerRequestMessage: protocol.Ptr(message),
+	})
+}
+
+// --- On-demand Optional / Connection Data Requests ---
+
+// RequestChannelDescription fetches OptionalChannelData.Description via CommandLow notifychanneledited.
+func (c *Client) RequestChannelDescription(ctx context.Context, channelID protocol.ChannelId) error {
+	return c.SendMessageAndWait(ctx, &protocol.ChannelDescriptionRequest{
+		ChannelId: channelID,
+	})
+}
+
+// RequestServerVariables fetches OptionalServerData via notifyserverupdated.
+func (c *Client) RequestServerVariables(ctx context.Context) error {
+	return c.SendMessageAndWait(ctx, &protocol.ServerVariablesRequest{})
+}
+
+// RequestServerConnectionInfo fetches ConnectionServerData via notifyserverconnectioninfo.
+func (c *Client) RequestServerConnectionInfo(ctx context.Context) error {
+	return c.SendMessageAndWait(ctx, &protocol.ServerConnectionInfoRequest{})
+}
+
+// RequestClientVariables fetches OptionalClientData for clientID via notifyclientupdated.
+func (c *Client) RequestClientVariables(ctx context.Context, clientID protocol.ClientId) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientVariablesRequest{
+		ClientId: clientID,
+	})
+}
+
+// RequestClientConnectionInfo fetches ConnectionClientData for clientID via notifyconnectioninfo.
+func (c *Client) RequestClientConnectionInfo(ctx context.Context, clientID protocol.ClientId) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientConnectionInfoRequest{
+		ClientId: clientID,
+	})
+}

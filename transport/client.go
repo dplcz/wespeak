@@ -23,6 +23,9 @@ import (
 // ErrConnectionClosed is returned when an operation fails because the transport connection closed.
 var ErrConnectionClosed = errors.New("ts3: connection closed")
 
+// ErrKeepaliveTimeout is returned when no valid packets arrive from the server within KeepaliveTimeout.
+var ErrKeepaliveTimeout = errors.New("ts3: server keepalive timeout")
+
 type ackGenTracker struct {
 	initialized bool
 	lastPId     uint16
@@ -110,10 +113,12 @@ type Client struct {
 	cmdLowIn    *commandStream
 	ackIn       ackGenTracker
 	ackLowIn    ackGenTracker
-	pingFlags   uint8
-	connected   bool
-	closed      bool
-	lastAckTime time.Time
+	pingFlags          uint8
+	connected          bool
+	closed             bool
+	disconnectNotified bool
+	lastAckTime        time.Time
+	lastServerPacketAt time.Time
 
 	// return_code request/response waiters
 	rcSeq      atomic.Uint64
@@ -201,8 +206,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		loginDoneCh:    make(chan error, 1),
 		lastPingSentAt: make(map[uint16]time.Time),
 		stopCh:         make(chan struct{}),
-		connectedAt:    time.Now(),
-		lastAckTime:    time.Now(),
+		connectedAt:        time.Now(),
+		lastAckTime:        time.Now(),
+		lastServerPacketAt: time.Now(),
 	}
 	// Per ts3protocol.md §1.9.1: all Packet IDs start at 1 unless otherwise specified.
 	// TypeCommand starts at 0 (clientinitiv in Init4) and TypeAck starts at 0 (Ack for initivexpand(2)).
@@ -234,6 +240,21 @@ func (c *Client) ServerInfo() ServerInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.serverInfo
+}
+
+// ClientID returns the assigned client ID learned from initserver.
+func (c *Client) ClientID() uint16 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.clientID
+}
+
+// PingRTT returns the latest measured Ping/Pong round-trip time.
+func (c *Client) PingRTT() time.Duration {
+	c.statsMu.Lock()
+	ms := c.pingRTTMs
+	c.statsMu.Unlock()
+	return time.Duration(ms * float64(time.Millisecond))
 }
 
 // Identity returns the client's P-256 identity.
@@ -566,6 +587,28 @@ func pendingKey(pType packet.PacketType, pID uint16) uint32 {
 	return (uint32(pType) << 16) | uint32(pID)
 }
 
+func (c *Client) notifyDisconnect(err error) {
+	c.mu.Lock()
+	if c.closed || c.disconnectNotified {
+		c.mu.Unlock()
+		return
+	}
+	c.disconnectNotified = true
+	cb := c.cfg.OnDisconnect
+	c.mu.Unlock()
+
+	c.failAllWaiters()
+	if cb != nil {
+		cb(err)
+	}
+}
+
+func (c *Client) markServerActivity() {
+	c.mu.Lock()
+	c.lastServerPacketAt = time.Now()
+	c.mu.Unlock()
+}
+
 func (c *Client) readLoop() {
 	defer c.wg.Done()
 	buf := make([]byte, 2048)
@@ -578,10 +621,7 @@ func (c *Client) readLoop() {
 			c.mu.Unlock()
 			if !closed {
 				c.cfg.Logger.Printf("[rx] UDP read error: %v", err)
-				c.failAllWaiters()
-				if c.cfg.OnDisconnect != nil {
-					c.cfg.OnDisconnect(err)
-				}
+				c.notifyDisconnect(err)
 			}
 			return
 		}
@@ -614,6 +654,7 @@ func (c *Client) readLoop() {
 func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 	switch pkt.Type {
 	case packet.TypePing:
+		c.markServerActivity()
 		c.statsMu.Lock()
 		c.packetsRecvKeep++
 		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
@@ -629,6 +670,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 	case packet.TypePong:
+		c.markServerActivity()
 		c.statsMu.Lock()
 		c.packetsRecvKeep++
 		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
@@ -685,7 +727,9 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		c.mu.Lock()
 		tracker.observe(pkt.PId, usedGen)
 		delete(c.pending, pendingKey(targetType, ackedPId))
-		c.lastAckTime = time.Now()
+		now := time.Now()
+		c.lastAckTime = now
+		c.lastServerPacketAt = now
 		c.mu.Unlock()
 		if c.cfg.DebugPackets {
 			c.cfg.Logger.Printf("[rx] %s confirmed %s pid=%d", pkt.Type, targetType, ackedPId)
@@ -711,6 +755,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, genID, err)
 			return
 		}
+		c.markServerActivity()
 
 		// Always ACK validly decrypted Command/CommandLow packets immediately.
 		if err := c.sendAck(ackType, pkt.PId, false); err != nil && c.cfg.DebugPackets {
@@ -855,6 +900,7 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 	case "initserver":
 		row := cmd.First()
 		aclid := uint16(row.GetInt("aclid"))
+		c.mu.Lock()
 		info := ServerInfo{
 			ClientID:         aclid,
 			AcceptedNickname: row.GetString("acn"),
@@ -865,20 +911,29 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 			MaxClients:       int(row.GetInt("virtualserver_maxclients")),
 			VirtualServerID:  uint64(row.GetInt("virtualserver_id")),
 			ProtocolVersion:  int(row.GetInt("pv")),
+			ServerPublicKey:  c.serverInfo.ServerPublicKey,
+			ServerOmega:      c.serverInfo.ServerOmega,
+			ServerUID:        c.serverInfo.ServerUID,
 		}
-		c.mu.Lock()
 		c.clientID = aclid
 		c.serverInfo = info
 		wasConnected := c.connected
 		c.connected = true
+		c.lastServerPacketAt = time.Now()
 		c.mu.Unlock()
 
+		// Deliver initserver to OnCommand BEFORE unblocking Dial so downstream Book state
+		// is guaranteed to have observed initserver by the time Dial returns.
+		if c.cfg.OnCommand != nil {
+			c.cfg.OnCommand(cmd)
+		}
 		if !wasConnected {
 			select {
 			case c.loginDoneCh <- nil:
 			default:
 			}
 		}
+		return
 
 	case "error":
 		var ce protocol.CommandError
@@ -968,7 +1023,7 @@ func (c *Client) sendConnectionInfo() error {
 func (c *Client) backgroundLoop() {
 	defer c.wg.Done()
 	arqTicker := time.NewTicker(100 * time.Millisecond)
-	pingTicker := time.NewTicker(1 * time.Second)
+	pingTicker := time.NewTicker(c.cfg.PingInterval)
 	defer arqTicker.Stop()
 	defer pingTicker.Stop()
 
@@ -995,14 +1050,14 @@ func (c *Client) backgroundLoop() {
 					resend = append(resend, pp.wire)
 				}
 			}
+			if timedOut == nil && c.connected && c.cfg.KeepaliveTimeout > 0 && now.Sub(c.lastServerPacketAt) > c.cfg.KeepaliveTimeout {
+				timedOut = ErrKeepaliveTimeout
+			}
 			c.mu.Unlock()
 
 			if timedOut != nil {
 				c.cfg.Logger.Printf("[arq] %v", timedOut)
-				c.failAllWaiters()
-				if c.cfg.OnDisconnect != nil {
-					c.cfg.OnDisconnect(timedOut)
-				}
+				c.notifyDisconnect(timedOut)
 				return
 			}
 			for _, w := range resend {

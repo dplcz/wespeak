@@ -262,10 +262,16 @@ func (c *Client) handleInitIvExpand1(alpha []byte, cmd *command.Command) error {
 	if err != nil {
 		return fmt.Errorf("initivexpand: decode beta: %w", err)
 	}
-	serverPub, err := crypto.DecodePublicKeyOmega(row.GetString("omega"))
+	omegaStr := row.GetString("omega")
+	serverPub, err := crypto.DecodePublicKeyOmega(omegaStr)
 	if err != nil {
 		return fmt.Errorf("initivexpand: decode server omega: %w", err)
 	}
+	c.mu.Lock()
+	c.serverInfo.ServerPublicKey = serverPub
+	c.serverInfo.ServerOmega = omegaStr
+	c.serverInfo.ServerUID = crypto.UIDFromOmega(omegaStr)
+	c.mu.Unlock()
 	sharedIV, sharedMac, err := crypto.DeriveSessionV1(c.identity.PrivateKey, serverPub, alpha, beta)
 	if err != nil {
 		return err
@@ -291,10 +297,16 @@ func (c *Client) handleInitIvExpand2(ctx context.Context, alpha []byte, cmd *com
 	if err != nil {
 		return fmt.Errorf("initivexpand2: decode proof: %w", err)
 	}
-	serverPub, err := crypto.DecodePublicKeyOmega(row.GetString("omega"))
+	omegaStr := row.GetString("omega")
+	serverPub, err := crypto.DecodePublicKeyOmega(omegaStr)
 	if err != nil {
 		return fmt.Errorf("initivexpand2: decode server omega: %w", err)
 	}
+	c.mu.Lock()
+	c.serverInfo.ServerPublicKey = serverPub
+	c.serverInfo.ServerOmega = omegaStr
+	c.serverInfo.ServerUID = crypto.UIDFromOmega(omegaStr)
+	c.mu.Unlock()
 
 	if !crypto.VerifyProof(serverPub, lBytes, proofBytes) {
 		return errors.New("initivexpand2: server license proof verification failed")

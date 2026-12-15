@@ -82,4 +82,34 @@ func TestGeneratorIdempotent(t *testing.T) {
 			t.Fatalf("protocol/%s is out of date with tsdeclarations (run go generate ./protocol)", name)
 		}
 	}
+
+	bdir1 := t.TempDir()
+	bdir2 := t.TempDir()
+	if err := runBook(specDir, bdir1, "book"); err != nil {
+		t.Fatalf("runBook 1 failed: %v", err)
+	}
+	if err := runBook(specDir, bdir2, "book"); err != nil {
+		t.Fatalf("runBook 2 failed: %v", err)
+	}
+	bookFiles := []string{"models_gen.go", "sync_gen.go"}
+	for _, name := range bookFiles {
+		b1, err := os.ReadFile(filepath.Join(bdir1, name))
+		if err != nil {
+			t.Fatalf("read %s from bdir1: %v", name, err)
+		}
+		b2, err := os.ReadFile(filepath.Join(bdir2, name))
+		if err != nil {
+			t.Fatalf("read %s from bdir2: %v", name, err)
+		}
+		if !bytes.Equal(b1, b2) {
+			t.Fatalf("non-deterministic output for book/%s", name)
+		}
+		checkedIn, err := os.ReadFile(filepath.Join("..", "..", "book", name))
+		if err != nil {
+			t.Fatalf("read checked-in book/%s: %v", name, err)
+		}
+		if !bytes.Equal(b1, checkedIn) {
+			t.Fatalf("book/%s is out of date with tsdeclarations (run go generate ./book)", name)
+		}
+	}
 }

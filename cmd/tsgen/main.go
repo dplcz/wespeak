@@ -86,12 +86,22 @@ var domainTypes = map[string]string{
 }
 
 func main() {
+	target := flag.String("target", "protocol", "generation target: protocol | book")
 	inDir := flag.String("in", "../tsdeclarations", "path to tsdeclarations directory")
 	outDir := flag.String("out", ".", "output directory for generated Go files")
 	pkgName := flag.String("pkg", "protocol", "Go package name")
 	flag.Parse()
 
-	if err := run(*inDir, *outDir, *pkgName); err != nil {
+	var err error
+	switch *target {
+	case "protocol":
+		err = run(*inDir, *outDir, *pkgName)
+	case "book":
+		err = runBook(*inDir, *outDir, *pkgName)
+	default:
+		err = fmt.Errorf("unknown target %q (want protocol|book)", *target)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "tsgen: %v\n", err)
 		os.Exit(1)
 	}

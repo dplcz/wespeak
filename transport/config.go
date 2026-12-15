@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"crypto/ecdsa"
 	"log"
 	"time"
 
@@ -41,8 +42,10 @@ type Config struct {
 	SharedSecretMode   crypto.SharedSecretMode
 	DisableOutCompress bool
 	ConnectTimeout     time.Duration
-	Logger           *log.Logger
-	DebugPackets     bool
+	PingInterval       time.Duration // Keepalive Ping interval after login (default 1s)
+	KeepaliveTimeout   time.Duration // Idle timeout with no valid S2C packet before disconnect (default 15s; <0 disables)
+	Logger             *log.Logger
+	DebugPackets       bool
 
 	// OnCommand is called for every incoming S2C command/notification after login starts.
 	OnCommand func(cmd *command.Command)
@@ -50,7 +53,7 @@ type Config struct {
 	OnDisconnect func(err error)
 }
 
-// ServerInfo contains metadata received in initserver upon successful login.
+// ServerInfo contains metadata received during handshake and initserver upon successful login.
 type ServerInfo struct {
 	ClientID           uint16
 	AcceptedNickname   string
@@ -62,6 +65,9 @@ type ServerInfo struct {
 	VirtualServerID    uint64
 	ProtocolVersion    int
 	NeededSecurityHint string
+	ServerPublicKey    *ecdsa.PublicKey
+	ServerOmega        string
+	ServerUID          string
 }
 
 func (c *Config) applyDefaults() {
@@ -76,6 +82,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.ConnectTimeout <= 0 {
 		c.ConnectTimeout = 20 * time.Second
+	}
+	if c.PingInterval <= 0 {
+		c.PingInterval = 1 * time.Second
+	}
+	if c.KeepaliveTimeout == 0 {
+		c.KeepaliveTimeout = 15 * time.Second
 	}
 	if c.HWID == "" {
 		c.HWID = "87056c6e1268aaf5055abf8256415e0e,408978b6d98810cc03f0aa16a4c75600"

@@ -1,0 +1,127 @@
+package client
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"time"
+
+	"ts3client/internal/crypto"
+	"ts3client/transport"
+)
+
+// Bool returns a pointer to v for optional boolean config fields.
+func Bool(v bool) *bool { return &v }
+
+// ConnectionState describes the high-level lifecycle state of a Client.
+type ConnectionState uint8
+
+const (
+	StateDisconnected ConnectionState = iota
+	StateConnecting
+	StateConnected
+	StateReconnecting
+)
+
+func (s ConnectionState) String() string {
+	switch s {
+	case StateDisconnected:
+		return "Disconnected"
+	case StateConnecting:
+		return "Connecting"
+	case StateConnected:
+		return "Connected"
+	case StateReconnecting:
+		return "Reconnecting"
+	default:
+		return fmt.Sprintf("ConnectionState(%d)", uint8(s))
+	}
+}
+
+// ReconnectConfig controls automatic reconnection with exponential backoff.
+type ReconnectConfig struct {
+	// Enabled enables auto-reconnect on unexpected disconnects/timeouts/server stop.
+	// Nil defaults to true.
+	Enabled *bool
+	// ReconnectOnKick allows auto-reconnect even after being kicked from the server (ReasonKickServer).
+	// Default false. Bans (ReasonKickServerBan) and voluntary Disconnect() never auto-reconnect.
+	ReconnectOnKick bool
+	// InitialBackoff is the delay before the first reconnect attempt (default 1s).
+	InitialBackoff time.Duration
+	// MaxBackoff caps the exponential backoff delay (default 30s).
+	MaxBackoff time.Duration
+	// MaxRetries limits reconnect attempts (0 = unlimited).
+	MaxRetries int
+}
+
+func (r ReconnectConfig) isEnabled() bool {
+	if r.Enabled == nil {
+		return true
+	}
+	return *r.Enabled
+}
+
+// Config configures a high-level TeamSpeak 3 Client.
+type Config struct {
+	Address         string // host:port (defaults to :9987 if port omitted)
+	Nickname        string
+	ServerPassword  string
+	DefaultChannel  string // e.g. "" or "/1" or channel path
+	ChannelPassword string
+	DefaultToken    string
+	HWID            string
+
+	Identity         *crypto.Identity
+	MinSecurityLevel int // Used when Identity is nil (default 8)
+	Version          transport.ClientVersion
+
+	SharedSecretMode   crypto.SharedSecretMode
+	DisableOutCompress bool
+	ConnectTimeout     time.Duration
+	PingInterval       time.Duration
+	KeepaliveTimeout   time.Duration
+	Logger             *log.Logger
+	DebugPackets       bool
+
+	// AutoSubscribeAll automatically executes channelsubscribeall after channellistfinished.
+	// Nil defaults to true.
+	AutoSubscribeAll *bool
+	// ChannelListTimeout bounds how long Connect waits for channellistfinished after initserver (default 5s).
+	ChannelListTimeout time.Duration
+	// Reconnect configures automatic reconnect behavior after unexpected disconnections.
+	Reconnect ReconnectConfig
+}
+
+func (c *Config) applyDefaults() {
+	if c.Nickname == "" {
+		c.Nickname = "GoTS3Client"
+	}
+	if c.MinSecurityLevel <= 0 {
+		c.MinSecurityLevel = 8
+	}
+	if c.ConnectTimeout <= 0 {
+		c.ConnectTimeout = 20 * time.Second
+	}
+	if c.ChannelListTimeout <= 0 {
+		c.ChannelListTimeout = 5 * time.Second
+	}
+	if c.Reconnect.InitialBackoff <= 0 {
+		c.Reconnect.InitialBackoff = 1 * time.Second
+	}
+	if c.Reconnect.MaxBackoff <= 0 {
+		c.Reconnect.MaxBackoff = 30 * time.Second
+	}
+	if c.Reconnect.MaxBackoff < c.Reconnect.InitialBackoff {
+		c.Reconnect.MaxBackoff = c.Reconnect.InitialBackoff
+	}
+	if c.Logger == nil {
+		c.Logger = log.New(io.Discard, "", 0)
+	}
+}
+
+func (c *Config) autoSubscribeAll() bool {
+	if c.AutoSubscribeAll == nil {
+		return true
+	}
+	return *c.AutoSubscribeAll
+}

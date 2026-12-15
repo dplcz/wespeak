@@ -426,6 +426,7 @@ func TestFullUDPHandshakeAndLogin(t *testing.T) {
 		}
 	}()
 
+	gotInitServer := make(chan bool, 1)
 	gotChannelList := make(chan int, 1)
 	gotLowEdited := make(chan *protocol.ChannelEditedLow, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -439,6 +440,12 @@ func TestFullUDPHandshakeAndLogin(t *testing.T) {
 		Logger:           log.New(testWriter{t}, "", 0),
 		DebugPackets:     true,
 		OnCommand: func(cmd *command.Command) {
+			if cmd.Name == "initserver" {
+				select {
+				case gotInitServer <- true:
+				default:
+				}
+			}
 			if cmd.Name == "channellist" {
 				select {
 				case gotChannelList <- len(cmd.Rows):
@@ -464,6 +471,14 @@ func TestFullUDPHandshakeAndLogin(t *testing.T) {
 	info := client.ServerInfo()
 	if info.ClientID != 7 || info.ServerName != "Mock TS3 Server" || info.AcceptedNickname != "GoVerifyBot" {
 		t.Fatalf("unexpected ServerInfo: %+v", info)
+	}
+	if info.ServerPublicKey == nil || info.ServerOmega != srvOmega || info.ServerUID != crypto.UIDFromOmega(srvOmega) {
+		t.Fatalf("missing/mismatched ServerPublicKey/UID: omega=%q uid=%q", info.ServerOmega, info.ServerUID)
+	}
+	select {
+	case <-gotInitServer:
+	default:
+		t.Fatal("initserver must be delivered to OnCommand before Dial returns")
 	}
 
 	select {
@@ -695,5 +710,61 @@ func TestUnencryptedS2CAckWithSharedMac(t *testing.T) {
 	c.handlePostHandshakePacket(goodPkt)
 	if _, stillPending := c.pending[pendingKey(packet.TypeCommand, 3)]; stillPending {
 		t.Fatal("valid unencrypted Ack with SharedMac should clear pending packet")
+	}
+}
+
+func TestKeepaliveTimeoutTriggersDisconnectOnce(t *testing.T) {
+	discCh := make(chan error, 4)
+	c := &Client{
+		cfg: Config{
+			Logger:           log.New(testWriter{t}, "", 0),
+			PingInterval:     50 * time.Millisecond,
+			KeepaliveTimeout: 150 * time.Millisecond,
+			OnDisconnect: func(err error) {
+				discCh <- err
+			},
+		},
+		session:            crypto.NewSession(),
+		pending:            make(map[uint32]*pendingPacket),
+		waiters:            make(map[string]chan *protocol.CommandError),
+		lastPingSentAt:     make(map[uint16]time.Time),
+		stopCh:             make(chan struct{}),
+		connected:          true,
+		lastServerPacketAt: time.Now().Add(-200 * time.Millisecond),
+	}
+	// Dummy UDP socket so sendPing does not panic.
+	laddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rconn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rconn.Close()
+	udpConn, err := net.DialUDP("udp", nil, rconn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+	c.conn = udpConn
+
+	c.wg.Add(1)
+	go c.backgroundLoop()
+
+	select {
+	case err := <-discCh:
+		if !errors.Is(err, ErrKeepaliveTimeout) {
+			t.Fatalf("expected ErrKeepaliveTimeout, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for keepalive disconnect")
+	}
+	// Calling notifyDisconnect a second time must be a no-op.
+	c.notifyDisconnect(errors.New("duplicate"))
+	close(c.stopCh)
+	c.wg.Wait()
+	if len(discCh) != 0 {
+		t.Fatalf("expected OnDisconnect to be called only once, got extra %d calls", len(discCh))
 	}
 }

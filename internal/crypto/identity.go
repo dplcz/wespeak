@@ -184,14 +184,22 @@ func (id *Identity) Omega() (string, error) {
 	return EncodePublicKeyOmega(&id.PrivateKey.PublicKey)
 }
 
+// UIDFromOmega computes the TeamSpeak Unique Identifier base64(sha1(omega)) from an omega string.
+func UIDFromOmega(omega string) string {
+	if omega == "" {
+		return ""
+	}
+	sum := sha1.Sum([]byte(omega))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
 // UID computes the TeamSpeak Unique Identifier: base64(sha1(omega)).
 func (id *Identity) UID() (string, error) {
 	omega, err := id.Omega()
 	if err != nil {
 		return "", err
 	}
-	sum := sha1.Sum([]byte(omega))
-	return base64.StdEncoding.EncodeToString(sum[:]), nil
+	return UIDFromOmega(omega), nil
 }
 
 // HashcashLevel computes the TS3 security level of an omega string and keyOffset.
