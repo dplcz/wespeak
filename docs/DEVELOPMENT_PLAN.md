@@ -1,0 +1,323 @@
+# Go TeamSpeak 3 客户端开发计划
+
+> 本文档规划了 `ts3client` 项目从当前“真机登录验证通过”阶段到“无界面核心与语音功能完备”，并最终接入 [`egoist/mygo`](https://github.com/egoist/mygo) 构建跨平台桌面图形界面的完整技术路线图。
+
+---
+
+## 1. 项目目标与核心设计原则
+
+### 1.1 总体目标
+打造一个自有、跨平台（Windows / macOS / Linux）、轻量且可长期维护的 Go 语言 TeamSpeak 3 客户端：
+- **第一阶段（当前主线，无图形界面）**：完成协议层自动代码生成、Book 状态树同步、文本与频道基础交互、本地身份与书签持久化，以及基于 Opus 48kHz 的实时语音通话（含 PTT / VAD / 静音 / 闭麦 / Whisper 密语），并通过无界面 CLI 客户端完成真实服务器全流程验证。
+- **第二阶段（基本功能全部完善后）**：基于 [`github.com/egoist/mygo`](https://github.com/egoist/mygo) 设计并开发跨平台桌面图形界面，复用完整无界面核心层。
+
+### 1.2 核心设计原则
+1. **跨平台与尽量零 CGO（`CGO_ENABLED=0`）**
+   - 协议层、加解密、状态机、存储层 100% 纯 Go 实现。
+   - 语音编解码（Opus）与音频设备采集/播放优先采用零 CGO 方案（如 `wazero` / `purego` / 纯 Go 系统调用），避免强依赖本地 C 编译工具链，与 `mygo` 的纯 Go 零 CGO 桌面应用理念保持一致。
+2. **协议声明驱动（Spec-Driven）**
+   - 以 `tsdeclarations/`（来自 `ReSpeak/tsdeclarations`）作为唯一协议事实源，通过代码生成器 `cmd/tsgen` 生成枚举、错误码、权限常量、命令编解码与 Book 状态映射，减少手写样板和协议偏差。
+3. **UI 无关的核心架构（Headless Core + Service Facade）**
+   - 所有协议细节、并发状态与音频管线均收敛在核心包内，对外通过 `service/` 门面提供纯结构体（JSON 可序列化 DTO）方法和强类型事件流。
+   - 现阶段 CLI 客户端直接消费 `service/`；后期接入 `mygo` 时，只需通过 `mygo.Bind(...)` 绑定服务并通过 `mygo.NewEvent(...)` 桥接事件，核心业务零返工。
+4. **分层可测与真机闭环**
+   - 每一层均配套离线单元测试或 Mock 服务器集成测试；每个里程碑结束前必须在真实 TS3 服务器上与官方客户端交叉验证。
+
+---
+
+## 2. 当前基线（Milestone 0 — 已完成并真机验证通过）
+
+目前已跑通标准 TS3 3.x 真实服务器完整登录闭环（使用默认参数 `curve-mode=edwards` + 开启 QuickLZ 压缩直连成功，官方 TS3 客户端可见在线并正常保活）：
+
+| 模块 | 路径 | 当前能力 |
+|---|---|---|
+| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 `.ini` 身份导入、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存 |
+| 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
+| 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
+| 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器 |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机、S2C 重排/重组/解压、Selective Repeat ARQ 重传、Ping/Pong 保活、`notifyconnectioninforequest -> setconnectioninfo` 自动响应 |
+| 验证工具 | `cmd/ts3login/` | 最小真机登录与基础频道发消息 CLI 工具 |
+
+---
+
+## 3. 目标分层架构与目录规划
+
+```text
++-----------------------------------------------------------------------+
+|  表现层（UI / 入口）                                                   |
+|  - cmd/ts3cli      (M2~M5: 交互式无界面客户端，完整验证所有基本功能)    |
+|  - cmd/ts3gui      (M6+: 基于 egoist/mygo 的桌面图形界面 + 前端)       |
++-----------------------------------+-----------------------------------+
+                                    |  JSON-safe DTO + 强类型事件流
+                                    v  (后期直接 mygo.Bind / mygo.NewEvent)
++-----------------------------------------------------------------------+
+|  服务门面层  service/                                                  |
+|  ConnectionService / ChannelService / ChatService / VoiceService /    |
+|  IdentityService / BookmarkService / AudioDeviceService               |
++-----------------------------------+-----------------------------------+
+                                    v
++-----------------------------------------------------------------------+
+|  核心客户端协调层  client/                                             |
+|  会话生命周期、重连控制、return_code 请求等待、命令编排、事件分发        |
++------------------+----------------------------------+-----------------+
+                   |                                  |
+                   v                                  v
++------------------------------------+  +-------------------------------+
+|  状态镜像层  book/                 |  |  实时语音子系统  voice/        |
+|  Server / Channels / Clients /     |  |  - protocol (Voice/Whisper)   |
+|  ServerGroups / ChannelGroups      |  |  - codec    (零 CGO Opus)     |
+|  并发安全 RWMutex + 树形索引 + 快照 |  |  - audio    (零 CGO 采集/播放)|
++------------------+-----------------+  |  - pipeline (JB/混音/VAD/PTT) |
+                   |                    +---------------+---------------+
+                   v                                    |
++------------------------------------+                  |
+|  强类型协议层  protocol/           |  +-------------------------------+
+|  由 cmd/tsgen 从 tsdeclarations    |  |  本地持久化层  storage/        |
+|  自动生成 Enums/Errors/Messages    |  |  身份、书签、用户配置 (纯 Go)  |
++------------------+-----------------+  +-------------------------------+
+                   |                                    |
+                   v                                    |
++-------------------------------------------------------+---------------+
+|  可靠传输与加密层  transport/  &  internal/{crypto,packet,quicklz,cmd}|
+|  Command / CommandLow / Voice / VoiceWhisper / Ack / AckLow / Ping    |
++-----------------------------------------------------------------------+
+```
+
+### 规划目录结构
+
+```text
+ts3client/
+├── docs/
+│   └── DEVELOPMENT_PLAN.md    # 本文档
+├── tsdeclarations/            # 外部协议声明参考仓库（由 .gitignore 排除，供 tsgen 读取）
+├── cmd/
+│   ├── tsgen/                 # [M1] 从 tsdeclarations 生成 protocol/ 与 book/ 代码
+│   ├── ts3login/              # [M0] 最小握手登录调试工具（保留用于底层排查）
+│   ├── ts3cli/                # [M2~M5] 完整无界面交互终端（覆盖状态、聊天、语音、书签）
+│   └── ts3gui/                # [M6] 基于 egoist/mygo 的跨平台桌面 GUI（后期开发）
+├── internal/
+│   ├── command/               # [M0] TS3 命令行编解码与转义
+│   ├── crypto/                # [M0] EAX / P-256 / Hashcash / ECQV License / RSA Puzzle
+│   ├── packet/                # [M0] UDP 报文头与包结构
+│   └── quicklz/               # [M0] QuickLZ 1.5.0 Level 1
+├── transport/                 # [M0+M1+M4] UDP 传输、握手、ARQ、CommandLow、Voice 收发通道
+├── protocol/                  # [M1] 自动生成的枚举、错误码、权限与强类型消息
+├── book/                      # [M2] 并发安全状态树与 MessagesToBook 自动状态同步引擎
+├── storage/                   # [M3] 身份、书签、应用设置的跨平台本地持久化
+├── voice/                     # [M4] Voice/Whisper 协议、零 CGO Opus、音频 I/O、JB/混音/VAD/PTT
+├── client/                    # [M2~M5] 高层客户端 SDK（连接、操作 API、事件总线、重连）
+└── service/                   # [M5] 面向 CLI 与 mygo 的纯 DTO 服务门面层
+```
+
+---
+
+## 4. 分阶段开发路线图
+
+### Milestone 1：协议代码生成与传输层完备化（`cmd/tsgen` + `protocol/` + `transport/`）
+
+**目标**：告别手写原始命令字符串，用声明文件驱动强类型协议层，并补齐完整客户端必需的传输层机制。
+
+- **核心任务**
+  1. **实现代码生成器 `cmd/tsgen`**（纯 Go，支持 `go generate ./...` 幂等生成）：
+     - 解析 `tsdeclarations/Enums.toml` → `protocol/enums_gen.go`（14 个枚举 + 2 个 Bitflags，含 `Codec`、`CodecEncryptionMode`、`Reason`、`TextMessageTargetMode`、`ClientType`、`ChannelType` 等）。
+     - 解析 `tsdeclarations/Errors.csv` → `protocol/errors_gen.go`（196 个 TS3 错误码及实现 `error` 接口的 `*protocol.TS3Error`）。
+     - 解析 `tsdeclarations/Permissions.csv` → `protocol/permissions_gen.go`（249 个权限名常量）。
+     - 解析 `tsdeclarations/Messages.toml` → `protocol/messages_gen.go`（强类型 S2C/C2S 消息结构体、序列化与反序列化器，支持多行 `|` 列表与可选字段指针；遇到声明外未知字段默认宽容跳过并打 Debug 日志）。
+  2. **增强 `transport/` 传输层**：
+     - 补齐 `PacketTypeCommandLow (0x03)` 与 `PacketTypeAckLow (0x07)` 的独立序列号空间、重传队列、乱序重排与分片重组（`notifyconnectioninfo`、`clientgetvariables` 等命令走低优通道）。
+     - 实现 `return_code` 请求-响应关联器（`SendCommandAndWait(ctx, cmd)`）：自动注入唯一 `return_code`，异步匹配服务端 `error` 响应并解析为 `*protocol.TS3Error` 或 `nil`。
+     - 统一并完善 `GenId` 滚动（`PacketId` 从 `0xFFFF -> 0x0000`）边界处理。
+     - 固化真机验证通过的默认握手配置（保留调试选项作为高级配置）。
+- **验收标准**
+  - `go generate ./...` 可重复运行且无 diff 抖动。
+  - `protocol/` 编解码往返单测全绿，覆盖典型多行消息（`channellist`、`notifyservergrouplist`）与特殊字符转义。
+  - Mock 与真机测试下，`SendCommandAndWait` 可准确返回成功或具体 `TS3Error`（如频道密码错误、权限不足）。
+
+---
+
+### Milestone 2：Book 状态树同步与高层基础交互（`book/` + `client/` + `cmd/ts3cli` 初版）
+
+**目标**：建立与官方客户端一致的本地世界观（服务器、频道树、在线成员、组信息），并提供高层交互能力。
+
+- **核心任务**
+  1. **实现并发安全状态库 `book/`**（参照 `Book.toml` 与 `MessagesToBook.toml`）：
+     - 核心实体：`Server`、`Channel`（含 `OptionalChannelData`）、`Client`（含 `OptionalClientData`、`ConnectionClientData`、`IsTalking`/`IsWhispering` 运行时状态）、`ServerGroup`、`ChannelGroup`。
+     - 状态同步规则引擎：自动处理 `initserver`、`channellist`、`channellistfinished`、`notifychannelcreated/edited/deleted/moved`、`notifycliententerview/leftview/moved/updated`、`notifyserveredited/updated`、`notifyservergrouplist`、`notifychannelgrouplist`。
+     - 频道树构建器：正确依据 `Parent` 与 `Order`（前驱频道链表）生成与官方客户端一致的有序频道树快照。
+     - 频道订阅状态跟踪（遵循 `ts3protocol.md` §4.8 订阅规则）。
+  2. **实现高层客户端 `client/`**：
+     - 完整连接与初始化编排：`Dial` → 收集初始 `channellist` 至 `channellistfinished` → 按配置执行 `channelsubscribeall` → 派发 `Ready` 事件。
+     - 频道与视图操作：`JoinChannel(channelID, password)`、`SubscribeChannel`、`SubscribeAll`、`UnsubscribeChannel`。
+     - 文本聊天与互动：`SendServerMessage`、`SendChannelMessage`、`SendPrivateMessage`、`PokeClient`。
+     - 自身状态修改：`SetNickname`、`SetAway(bool, message)`、`SetInputMuted`、`SetOutputMuted`、`SetDescription`、`RequestTalkPower`。
+     - 强类型事件总线（非阻塞派发、支持多订阅者）：连接状态、频道树变更、成员进出/移动/状态变更、收到文本消息、被戳一戳、被踢出/断线原因。
+     - 自动重连策略（可配置开关、指数退避、重连后自动清空并重建 `Book` 状态）。
+  3. **搭建 `cmd/ts3cli` 初版**：
+     - 支持打印实时频道树及成员列表、切换频道、发送服务器/频道/私聊消息、戳一戳、改昵称/静音/离开状态。
+- **验收标准**
+  - 登录真实 TS3 服务器后，CLI 打印的频道层级、排序与成员分布与官方客户端 100% 一致。
+  - 在官方客户端中移动人员、编辑频道、发消息或戳一戳，本客户端事件与状态实时同步；反之亦然。
+
+---
+
+### Milestone 3：本地持久化与配置管理（`storage/`）
+
+**目标**：具备真实客户端的账号身份留存与书签体验，全部纯 Go、零外部数据库依赖。
+
+- **核心任务**
+  1. **跨平台标准配置目录**：基于 `os.UserConfigDir()`（Windows `%AppData%\ts3client`、macOS `~/Library/Application Support/ts3client`、Linux `~/.config/ts3client`），支持环境变量/参数覆写便携目录。
+  2. **身份管理 `storage/identity.go`**：
+     - 支持多身份增删改、默认身份标记、后台异步提升 Hashcash 安全等级（带进度回调与取消）。
+     - 双向兼容官方 TS3 `.ini` 身份导入与导出（校验 UID 一致性）。
+     - 敏感密钥文件限制最小权限（`0600`），并预留可选主密码加密扩展点。
+  3. **书签管理 `storage/bookmark.go`**：
+     - 存储服务器地址、端口、服务器密码、默认频道与频道密码、绑定身份 ID、昵称、默认 Token、自动订阅开关、备注名。
+  4. **应用配置 `storage/settings.go`**：
+     - 存储音频输入/输出设备偏好、采集模式（VAD / PTT / 持续发送）、VAD 阈值与尾音延迟、按键映射、主音量/每用户独立音量记忆、日志配置。
+- **验收标准**
+  - 重启 `cmd/ts3cli` 使用已保存书签与身份一键登录，服务端识别为同一 UID（保留既有服务器组权限）。
+  - 导入官方 TS3 导出的 `.ini` 身份文件后，计算出的 UID 与官方客户端完全一致并成功登录。
+
+---
+
+### Milestone 4：实时语音通话（`voice/` — 零 CGO 优先）
+
+**目标**：完整实现 TS3 双向实时语音通话、Opus 48kHz 编解码、音频设备采集播放、VAD/PTT、静音/闭麦及 Whisper 密语。
+
+由于“跨平台 + 零 CGO”下 **Opus 编码（含 SILK/Hybrid）** 和 **麦克风音频采集** 是全项目最大的技术风险点，本里程碑拆分为 **4 个子阶段**，先做最小 POC 验证再集成，避免后期返工：
+
+#### 4.1 语音数据包层与加密控制（`transport/` + `voice/protocol/`）
+- 按 `ts3protocol.md` §1.8.1 ~ §1.8.2 实现收发封包：
+  - `Voice` C2S：`VId(u16) + Codec(u8) + Data`
+  - `Voice` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
+  - `VoiceWhisper` C2S：
+    - 经典模式（`NP=0`）：指定目标频道列表 `ChannelIDs` 与目标用户列表 `ClientIDs`
+    - 新协议模式（`NP=1`）：`GroupWhisperType`（服务器组/频道组/频道指挥官/全服）+ `GroupWhisperTarget`（当前频道/子频道/全频道等）+ `TargetId`
+  - `VoiceWhisper` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
+- 语音加密自动切换：依据 `Server.CodecEncryptionMode`（`PerChannel` / `ForcedOff` / `ForcedOn`）和当前 `Channel.IsUnencrypted`，正确决定包头是否置位 `FlagUnencrypted (0x80)`，并与 `transport` 的 `Voice`/`VoiceWhisper` 独立 `GenId` 密钥派生联动。
+- 说话结束帧与状态联动：停止说话时发送空 `Data` 语音包（§4.6）；收到其他客户端语音包及结束包（或超时 300ms 未续包）时更新 `Book` 中成员的 `IsTalking` / `IsWhispering` 状态并派发事件。
+- 硬件/静音状态同步：通过 `clientupdate` 正确上报 `client_input_hardware`、`client_output_hardware`、`client_input_muted`、`client_output_muted`。
+
+#### 4.2 零 CGO Opus 编解码选型 POC 与实现（`voice/codec/`）
+- 抽象接口：`Encoder` / `Decoder`（48kHz PCM，20ms 帧 = 960 样本/声道；支持 `OpusVoice (Codec=4, Mono)` 与 `OpusMusic (Codec=5, Stereo)`，支持丢包隐藏 PLC 与带宽/码率随频道 `CodecQuality` 动态调整）。
+- **前置 POC 验证（必须与官方 TS3 客户端互通 SILK / Hybrid / CELT 全模式）**：
+  1. **候选 A（优先评估）：`wazero`（纯 Go WASM 运行时）加载官方 `libopus` WASM**
+     - 优势：100% 零 CGO、跨 Win/macOS/Linux 及 amd64/arm64 行为完全一致、完整支持 SILK + Hybrid + CELT 编解码及 FEC/PLC。
+     - 需实测：单帧 20ms 编解码耗时（目标 < 1ms）、多路并发解码 CPU 与内存开销。
+  2. **候选 B：`purego` 动态加载/内嵌预编译 `libopus`**
+     - 优势：`go build` 全程 `CGO_ENABLED=0`，性能与原生 C 一致。
+     - 代价：需通过 CI/Zig 维护各平台预编译库。
+  3. **候选 C：纯 Go 原生/转译库**（如 `github.com/kazzmir/opus-go` 等）
+     - 需重点验证全架构（尤其 Windows amd64 / macOS arm64）下 SILK + Hybrid 编解码稳定性；注意纯 CELT 库（如 `tphakala/go-opus`）无法解码官方客户端在 `OpusVoice` 下的 SILK 语音，故不能单独作为默认实现。
+- 保留可选 build tag（`//go:build cgo_opus`）仅作测试对照，不作为默认构建依赖。
+
+#### 4.3 跨平台零 CGO 音频设备采集与播放（`voice/audio/`）
+- 抽象接口：`DeviceManager`（枚举输入/输出设备、监听或切换默认设备）、`CaptureStream`（48kHz 麦克风采集）、`PlaybackStream`（48kHz 扬声器输出）。
+- **零 CGO 实现方案（优先 POC 验证）**：
+  1. **首选方案：`purego` + 预编译/内嵌 `miniaudio`**：单 C 文件统一封装 Windows WASAPI、macOS CoreAudio、Linux ALSA / PulseAudio / PipeWire，同时支持设备枚举、采集、播放与自动重采样；Go 侧保持 `CGO_ENABLED=0`。
+  2. **备选方案（分平台纯 Go 系统调用）**：播放侧参考 `ebitengine/oto`（纯 Go/purego），采集侧分平台封装 Windows WASAPI（COM syscall）、macOS CoreAudio（purego）、Linux PulseAudio/ALSA。
+- 实时线程约束：音频回调线程采用**无锁环形缓冲 + 预分配帧池**，严禁在回调内做锁竞争或高频堆分配，避免 GC 或阻塞导致爆音。
+
+#### 4.4 语音处理管线（`voice/pipeline/`）
+- **接收端（RX）**：
+  - 按 `ClientId` 维护独立 **Jitter Buffer（抖动缓冲）**：按 `VId`（16-bit 回绕安全）排序，自适应 20~60ms 缓冲，丢包调用 Opus PLC，空闲超时自动回收解码器。
+  - **多路混音器（Mixer）**：支持多人同时讲话混音、每用户独立音量增益、输出总音量调节、防削波软限幅（Soft Limiter）。
+- **发送端（TX）**：
+  - 支持三种发送模式：**VAD（语音激活检测，dBFS 能量阈值 + 200~400ms 尾音保持 Hangover）**、**PTT（按键说话外部开关触发）**、**持续发送**。
+  - 实时计算输入电平（Peak/RMS dBFS），通过节流事件输出给 CLI / 未来 GUI 的音量条。
+  - 静音（Input Muted）与闭麦/禁听（Output Muted）控制；发送端预留降噪（NS）/自动增益（AGC）处理接口。
+  - **Whisper 密语管理器**：配置并切换密语目标列表（频道 / 成员 / 权限组），按下密语触发时切换至 `VoiceWhisper` 发送路径。
+
+- **Milestone 4 验收标准**
+  1. 离线音频回环测试：本地 WAV 注入 → Opus 编码 → TS3 加密语音包 → 解密解包 → Jitter Buffer → 解码混音 → 导出 WAV，听感清晰无明显丢帧爆音。
+  2. 真实 TS3 服务器双向语音实测：与官方 TS3 客户端互通 `OpusVoice` 与 `OpusMusic` 频道；多人同时说话混音正常；VAD 触发、PTT 触发、静音/闭麦切换、Whisper 密语均工作正常，官方客户端蓝灯/红灯及静音图标反馈准确。
+  3. 确认在 `CGO_ENABLED=0` 下可正常编译运行。
+
+---
+
+### Milestone 5：面向 `mygo` 的服务门面层、完整 CLI 与稳定性加固（`service/` + `cmd/ts3cli`）
+
+**目标**：在启动 GUI 之前，把核心能力和对外契约打磨到“可直接挂上桌面外壳”的就绪状态。
+
+- **核心任务**
+  1. **设计与实现 `service/` 门面层（严格贴合 `egoist/mygo` 绑定习惯）**：
+     - 所有对外方法遵循 `Method(ctx, ReqDTO) (RespDTO, error)` 风格，入参和出参全部为标准 JSON 结构体（不暴露内部锁、channel 或协议原始细节），确保后期可直接 `mygo.Bind(...)` + `mygo generate` 生成 TypeScript 类型。
+     - 划分清晰服务域：`ConnectionService`、`ChannelService`、`ChatService`、`VoiceService`、`IdentityService`、`BookmarkService`、`AudioDeviceService`。
+     - 定义统一强类型事件契约（连接态、频道树增量/快照、聊天记录、说话人列表、节流后的音频电平 15~20Hz），后期一一映射为 `mygo.NewEvent(...)`。
+  2. **完善 `cmd/ts3cli`（全功能无界面客户端）**：
+     - 完全通过 `service/` 驱动，覆盖：书签管理与连接、身份管理/导入、树形频道浏览与切换、文本聊天与戳一戳、语音设备切换、VAD/PTT/Whisper 控制、连接统计（Ping / 丢包 / 码率）。
+  3. **稳定性与跨平台质量门禁**：
+     - 全量并发竞态测试：`go test -race ./...` 零告警。
+     - 长连接与异常恢复演练：连续在线挂机、模拟断网重连、服务端重启恢复、高并发频道切换与语音收发。
+     - 验证 `CGO_ENABLED=0` 跨平台交叉编译产物（`windows/amd64`、`linux/amd64`、`darwin/arm64`）。
+- **验收标准**
+  - 无 GUI 条件下，仅用 `cmd/ts3cli` 即可在真实 TS3 服务器完成日常语音开黑与文字沟通。
+  - `service/` 接口稳定冻结，无对任何 UI 框架的反向依赖。
+
+---
+
+### Milestone 6：基于 `egoist/mygo` 的桌面图形界面（基本功能全部完善后启动）
+
+**目标**：在 M1~M5 全部稳定达标后，以极薄表现层接入 [`github.com/egoist/mygo`](https://github.com/egoist/mygo)，构建现代轻量的跨平台 TeamSpeak 客户端。
+
+- **技术集成方向（届时细化 UI 方案）**
+  - 引入 `github.com/egoist/mygo`（纯 Go 零 CGO，采用系统原生 WebView2 / WKWebView / WebKitGTK 或原生 UI 模式）。
+  - 将 `service/` 各服务直接注册到 `mygo.Bind(...)`，通过 `mygo generate` 生成强类型前端调用客户端，并通过 `mygo.NewEvent(...)` 实时推送状态变更、说话指示灯和音量条电平。
+  - 利用 `mygo` 原生桌面能力实现：
+    - **系统托盘**：后台常驻、托盘菜单一键静音/闭麦/退出。
+    - **全局快捷键（Global Hotkeys）**：窗口失焦或游戏中依然可用的按键说话（PTT）、密语快捷键、一键闭麦/静音。
+- **核心视图规划**
+  - 主界面：左侧频道树与成员列表（实时蓝灯/红灯/静音/闭麦/离开状态）、右侧信息与多标签聊天区（服务器 / 频道 / 私聊）、顶部快捷工具栏。
+  - 弹窗/页面：连接与书签管理、身份管理（创建/安全等级挖矿进度/导入导出 `.ini`）、音频设置（输入输出设备、实时麦克风测试电平条、VAD 阈值滑块、PTT/密语按键绑定）。
+
+---
+
+### Milestone 7（远期扩展，按需迭代）
+
+以下功能不在当前“基本功能”前置阻塞范围内，待 GUI 成型或有明确需求时逐步补齐：
+- **文件与图标传输（TCP FileTransfer，默认端口 30033）**：用户头像、服务器/频道图标本地缓存、频道文件浏览器上传与下载。
+- **服务器管理与权限系统**：频道增删改、踢人/封禁/移动成员、服务器组与频道组编辑、Token 密钥管理、完整权限列表查看与修改。
+- **多服务器标签页**：同时维持多个 `client.Client` 实例与独立语音焦点切换。
+- **高级音频 DSP**：回声消除（AEC）、环境降噪（NS/RNNoise）、本地语音提示音（Sound Pack）。
+- **历史协议兼容**：旧版 TS3 `< 3.1` 握手实测验证与 TeaSpeak 等第三方服务端细化适配。
+
+---
+
+## 5. 关键技术风险与应对策略
+
+| 风险项 | 影响 | 应对措施 |
+|---|---|---|
+| 零 CGO 下 Opus 编解码对 SILK/Hybrid 模式支持不全或延迟过高 | 无法正常听见或发送官方 TS3 `OpusVoice` 语音 | M4 启动时第一时间做 POC，用真实 TS3 语音抓包实测 `wazero(libopus)` 与 `purego(libopus)` 的兼容性、延迟和 CPU 占用后再锁定默认实现 |
+| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | 优先封装统一的 `miniaudio`（via `purego`）；音频线程使用无锁环缓冲 + 预分配对象池，避免 GC 停顿；针对 macOS 麦克风权限、Linux PipeWire/ALSA 做专项验证 |
+| UDP 乱序、丢包与 16-bit `PacketId`/`VId` 回绕 | 长时间通话或高负载命令断流、解密失败 | 为 `Command`/`CommandLow`/`Voice`/`VoiceWhisper` 编写 `0xFFFE -> 0x0002` 回绕边界单测与丢包乱序模糊测试 |
+| 服务端版本演进导致 `Messages.toml` 未收录的新字段/新消息 | 解析崩溃或断连 | `protocol/` 解析器默认宽容忽略未知字段与未知消息并输出 Debug 日志，绝不中断主循环 |
+| `mygo` 自身处于快速迭代期 | 后期 GUI 接入产生适配成本 | M1~M5 核心代码完全不引入 `mygo` 依赖，通过 `service/` 纯 DTO 接口彻底隔离 |
+
+---
+
+## 6. 开发环境与仓库约定
+
+- **Go 工具链版本**：
+  - 模块名：`ts3client`（`go 1.27`）。
+  - 本机统一使用 **`go1.27.5`**，安装路径固定为 **`D:\GO1.27\go1.27.5`**（执行命令调用 `D:\GO1.27\go1.27.5\bin\go.exe` 或将其置于 `PATH` 最前）。
+  - Windows PowerShell 注意事项：本地全局若存在旧版 Go 或 `GO111MODULE=off`，执行构建与测试时应显式指定工具链与模块模式：
+    ```powershell
+    $env:GOROOT='D:\GO1.27\go1.27.5'
+    $env:PATH="D:\GO1.27\go1.27.5\bin;$env:PATH"
+    $env:GO111MODULE='on'
+    go version
+    go test -count=1 ./...
+    go test -race ./...
+    $env:CGO_ENABLED='0'; go build ./...
+    ```
+- **真机联调测试环境与防泄露约定（重要）**：
+  - 项目配备自建真实 TS3 服务器用于各里程碑联调验证（默认端口 `9987`），但**服务器地址、端口、密码与测试身份属于私有信息，严禁写入任何 Git 追踪的文件**（包括源码、测试代码、文档、Commit Message 或对外日志）。
+  - 真实联调参数仅存放在项目根目录的 **`.env.local`**（已被 `.gitignore` 忽略），字段结构参照公开模板 [`.env.example`](../.env.example)：
+    - `TS3_TEST_ADDR`：真实测试服务器 `host:port`
+    - `TS3_TEST_PASSWORD`：可选服务器密码
+    - `TS3_TEST_CHANNEL`：可选默认测试频道
+    - `TS3_TEST_NICK`：可选测试昵称
+  - 测试分层规范：默认 `go test ./...` 仅运行离线单测与本地 Mock 测试；需要真机联调时，通过手动读取 `.env.local` 环境变量或显式启用 `//go:build live` 标签执行，日志输出若需分享或归档应先对服务器域名/IP 脱敏。
+- **Git 仓库管理**：
+  - `.gitignore` 忽略所有可执行构建产物（如 `ts3login.exe`、`*.exe`）、IDE 目录（`.idea/`、`.vscode/`）、测试覆盖率文件以及本地私有配置（`.env`、`.env.*`、但保留模板 `.env.example`；以及 `*.ini` 等身份导出文件）。
+  - `tsdeclarations/` 本身为独立的 Git 克隆仓库，已在 `.gitignore` 中排除以避免嵌套仓库冲突；需要同步最新协议声明时在 `tsdeclarations/` 内 `git pull` 后重新执行 `go generate ./...`（生成的 `*_gen.go` 纳入主仓库版本控制）。

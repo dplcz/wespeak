@@ -1,0 +1,39 @@
+# Build artifacts & binaries
+ts3login.exe
+ts3cli.exe
+ts3gui.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/bin/
+/dist/
+/build/
+
+# Go tooling & profiling
+coverage.txt
+*.prof
+*.pprof
+go.work
+go.work.sum
+
+# Local sensitive identities / configs / audio dumps
+*.ini
+*.wav
+.env
+.env.*
+!.env.example
+local_data/
+
+# IDE & OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# External protocol spec repo (clone https://github.com/ReSpeak/tsdeclarations.git)
+# Generated *_gen.go files remain tracked in this repository.
+tsdeclarations/

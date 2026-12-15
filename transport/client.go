@@ -1,0 +1,1051 @@
+package transport
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"ts3client/internal/command"
+	"ts3client/internal/crypto"
+	"ts3client/internal/packet"
+	"ts3client/internal/quicklz"
+	"ts3client/protocol"
+)
+
+// ErrConnectionClosed is returned when an operation fails because the transport connection closed.
+var ErrConnectionClosed = errors.New("ts3: connection closed")
+
+type ackGenTracker struct {
+	initialized bool
+	lastPId     uint16
+	genID       uint32
+}
+
+func (t *ackGenTracker) estimate(pID uint16) uint32 {
+	if !t.initialized {
+		return 0
+	}
+	if t.lastPId > 60000 && pID < 5000 {
+		return t.genID + 1
+	}
+	if t.lastPId < 5000 && pID > 60000 && t.genID > 0 {
+		return t.genID - 1
+	}
+	return t.genID
+}
+
+func (t *ackGenTracker) observe(pID uint16, genID uint32) {
+	if !t.initialized {
+		t.initialized = true
+		t.lastPId = pID
+		t.genID = genID
+		return
+	}
+	cur := (uint64(t.genID) << 16) | uint64(t.lastPId)
+	seen := (uint64(genID) << 16) | uint64(pID)
+	if seen > cur {
+		t.lastPId = pID
+		t.genID = genID
+	}
+}
+
+type pendingPacket struct {
+	pType       packet.PacketType
+	pID         uint16
+	wire        []byte
+	firstSent   time.Time
+	lastSent    time.Time
+	backoff     time.Duration
+	resendCount int
+}
+
+type commandStream struct {
+	initialized bool
+	nextPId     uint16
+	genID       uint32
+	buffer      map[uint16]bufferedFragment
+
+	inFrag         bool
+	fragCompressed bool
+	fragBuf        []byte
+}
+
+type bufferedFragment struct {
+	flags uint8
+	data  []byte
+}
+
+func newCommandStream(startAt uint16, initialized bool) *commandStream {
+	return &commandStream{
+		initialized: initialized,
+		nextPId:     startAt,
+		buffer:      make(map[uint16]bufferedFragment),
+	}
+}
+
+// Client is a low-level TeamSpeak 3 UDP protocol client handling handshake,
+// encryption, fragmentation, selective-repeat ARQ, Ping/Pong, and commands.
+type Client struct {
+	cfg        Config
+	conn       *net.UDPConn
+	remoteIP   string
+	identity   *crypto.Identity
+	session    *crypto.Session
+	serverInfo ServerInfo
+
+	mu          sync.Mutex
+	clientID    uint16
+	outPId      [9]uint16
+	outGenID    [9]uint32
+	pending     map[uint32]*pendingPacket // key = (uint32(pType)<<16) | uint32(pID)
+	cmdIn       *commandStream
+	cmdLowIn    *commandStream
+	ackIn       ackGenTracker
+	ackLowIn    ackGenTracker
+	pingFlags   uint8
+	connected   bool
+	closed      bool
+	lastAckTime time.Time
+
+	// return_code request/response waiters
+	rcSeq      atomic.Uint64
+	waitMu     sync.Mutex
+	waitClosed bool
+	waiters    map[string]chan *protocol.CommandError
+
+	// Handshake coordination channels
+	handshakeCh chan *packet.S2CPacket
+	loginDoneCh chan error
+	inHandshake atomic.Bool
+
+	// Basic stats for setconnectioninfo
+	statsMu          sync.Mutex
+	connectedAt      time.Time
+	packetsSentCtrl  uint64
+	bytesSentCtrl    uint64
+	packetsSentKeep  uint64
+	bytesSentKeep    uint64
+	packetsRecvCtrl  uint64
+	bytesRecvCtrl    uint64
+	packetsRecvKeep  uint64
+	bytesRecvKeep    uint64
+	lastPingSentAt   map[uint16]time.Time
+	pingRTTMs        float64
+	lastServerPongAt time.Time
+
+	stopCh chan struct{}
+	wg     sync.WaitGroup
+}
+
+// Dial connects to a TS3 server, completes both low-level and high-level handshakes,
+// logs in with clientinit, and waits for initserver.
+func Dial(ctx context.Context, cfg Config) (*Client, error) {
+	cfg.applyDefaults()
+
+	addr := cfg.Address
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		// Append default TS3 UDP port 9987 if no port specified.
+		if !strings.Contains(addr, ":") || (strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]")) {
+			addr = net.JoinHostPort(strings.Trim(addr, "[]"), "9987")
+		}
+	}
+
+	raddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("ts3: resolve %q: %w", addr, err)
+	}
+
+	id := cfg.Identity
+	if id == nil {
+		cfg.Logger.Printf("[identity] generating P-256 identity (mining security level >= %d)...", cfg.MinSecurityLevel)
+		t0 := time.Now()
+		id, err = crypto.GenerateIdentity(cfg.MinSecurityLevel)
+		if err != nil {
+			return nil, err
+		}
+		uid, _ := id.UID()
+		lvl, _ := id.SecurityLevel()
+		cfg.Logger.Printf("[identity] ready in %s | UID=%s | level=%d | offset=%d",
+			time.Since(t0).Round(time.Millisecond), uid, lvl, id.KeyOffset)
+	} else {
+		uid, _ := id.UID()
+		lvl, _ := id.SecurityLevel()
+		cfg.Logger.Printf("[identity] loaded | UID=%s | level=%d | offset=%d", uid, lvl, id.KeyOffset)
+	}
+
+	udpConn, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		return nil, fmt.Errorf("ts3: dial UDP %s: %w", raddr, err)
+	}
+
+	c := &Client{
+		cfg:            cfg,
+		conn:           udpConn,
+		remoteIP:       raddr.IP.String(),
+		identity:       id,
+		session:        crypto.NewSession(),
+		pending:        make(map[uint32]*pendingPacket),
+		cmdIn:          newCommandStream(1, true),  // PId=0 is initivexpand(2), next is 1 (initserver)
+		cmdLowIn:       newCommandStream(0, false), // Initialize on first CommandLow packet
+		pingFlags:      packet.FlagUnencrypted,
+		waiters:        make(map[string]chan *protocol.CommandError),
+		handshakeCh:    make(chan *packet.S2CPacket, 32),
+		loginDoneCh:    make(chan error, 1),
+		lastPingSentAt: make(map[uint16]time.Time),
+		stopCh:         make(chan struct{}),
+		connectedAt:    time.Now(),
+		lastAckTime:    time.Now(),
+	}
+	// Per ts3protocol.md §1.9.1: all Packet IDs start at 1 unless otherwise specified.
+	// TypeCommand starts at 0 (clientinitiv in Init4) and TypeAck starts at 0 (Ack for initivexpand(2)).
+	c.outPId[packet.TypeVoice] = 1
+	c.outPId[packet.TypeVoiceWhisper] = 1
+	c.outPId[packet.TypeCommandLow] = 1
+	c.outPId[packet.TypePing] = 1
+	c.outPId[packet.TypePong] = 1
+	c.outPId[packet.TypeAckLow] = 1
+	c.inHandshake.Store(true)
+
+	// Start UDP reader loop
+	c.wg.Add(1)
+	go c.readLoop()
+
+	connCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
+	defer cancel()
+
+	if err := c.performHandshakeAndLogin(connCtx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// ServerInfo returns server details learned from initserver.
+func (c *Client) ServerInfo() ServerInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.serverInfo
+}
+
+// Identity returns the client's P-256 identity.
+func (c *Client) Identity() *crypto.Identity {
+	return c.identity
+}
+
+// SendCommand queues and sends a high-priority C2S command encrypted with SharedIV.
+func (c *Client) SendCommand(cmdStr string) error {
+	return c.sendCommandRaw(packet.TypeCommand, []byte(cmdStr), false)
+}
+
+// SendCommandLow queues and sends a low-priority C2S command (PacketTypeCommandLow) encrypted with SharedIV.
+func (c *Client) SendCommandLow(cmdStr string) error {
+	return c.sendCommandRaw(packet.TypeCommandLow, []byte(cmdStr), false)
+}
+
+// SendMessage encodes and sends a typed C2S protocol message using its declared channel (Command or CommandLow).
+func (c *Client) SendMessage(msg protocol.C2SMessage) error {
+	if msg == nil {
+		return errors.New("ts3: nil C2S message")
+	}
+	if msg.IsLow() {
+		return c.SendCommandLow(msg.EncodeString())
+	}
+	return c.SendCommand(msg.EncodeString())
+}
+
+// SendCommandAndWait attaches a unique return_code to cmdStr, sends it on Command,
+// and waits for the matching server `error` response. Returns *protocol.TS3Error on non-zero TS3 error codes.
+func (c *Client) SendCommandAndWait(ctx context.Context, cmdStr string) error {
+	return c.sendAndWait(ctx, packet.TypeCommand, cmdStr)
+}
+
+// SendCommandLowAndWait attaches a unique return_code to cmdStr, sends it on CommandLow,
+// and waits for the matching server `error` response.
+func (c *Client) SendCommandLowAndWait(ctx context.Context, cmdStr string) error {
+	return c.sendAndWait(ctx, packet.TypeCommandLow, cmdStr)
+}
+
+// SendMessageAndWait encodes a typed C2S message with a unique return_code, sends it,
+// and waits for the server's `error` acknowledgement.
+func (c *Client) SendMessageAndWait(ctx context.Context, msg protocol.C2SMessage) error {
+	if msg == nil {
+		return errors.New("ts3: nil C2S message")
+	}
+	pType := packet.TypeCommand
+	if msg.IsLow() {
+		pType = packet.TypeCommandLow
+	}
+	return c.sendAndWait(ctx, pType, msg.EncodeString())
+}
+
+func (c *Client) sendAndWait(ctx context.Context, pType packet.PacketType, cmdStr string) error {
+	rc := fmt.Sprintf("g%d", c.rcSeq.Add(1))
+	ch := make(chan *protocol.CommandError, 1)
+
+	c.waitMu.Lock()
+	if c.waitClosed {
+		c.waitMu.Unlock()
+		return ErrConnectionClosed
+	}
+	c.waiters[rc] = ch
+	c.waitMu.Unlock()
+
+	defer func() {
+		c.waitMu.Lock()
+		delete(c.waiters, rc)
+		c.waitMu.Unlock()
+	}()
+
+	wireCmd := command.AppendReturnCode(cmdStr, rc)
+	if err := c.sendCommandRaw(pType, []byte(wireCmd), false); err != nil {
+		return err
+	}
+
+	select {
+	case ce, ok := <-ch:
+		if !ok {
+			return ErrConnectionClosed
+		}
+		if tsErr := ce.ToError(); tsErr != nil {
+			return tsErr
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.stopCh:
+		return ErrConnectionClosed
+	}
+}
+
+func (c *Client) failAllWaiters() {
+	c.waitMu.Lock()
+	if !c.waitClosed {
+		c.waitClosed = true
+		for rc, ch := range c.waiters {
+			close(ch)
+			delete(c.waiters, rc)
+		}
+	}
+	c.waitMu.Unlock()
+}
+
+// SendTextMessage sends a chat message (targetMode: 1=Client, 2=Channel, 3=Server).
+func (c *Client) SendTextMessage(targetMode int, targetClientID uint16, msg string) error {
+	m := &protocol.SendTextMessage{
+		Target:  protocol.TextMessageTargetMode(targetMode),
+		Message: msg,
+	}
+	if protocol.TextMessageTargetMode(targetMode) == protocol.TextMessageTargetModeClient {
+		m.TargetClientId = protocol.Ptr(protocol.ClientId(targetClientID))
+	}
+	return c.SendMessage(m)
+}
+
+// Disconnect gracefully sends clientdisconnect and closes the UDP connection.
+func (c *Client) Disconnect(reasonMsg string) error {
+	c.mu.Lock()
+	alreadyClosed := c.closed
+	wasConnected := c.connected
+	c.mu.Unlock()
+
+	if !alreadyClosed && wasConnected {
+		m := &protocol.Disconnect{
+			Reason: protocol.Ptr(protocol.ReasonClientdisconnect),
+		}
+		if reasonMsg != "" {
+			m.ReasonMessage = protocol.Ptr(reasonMsg)
+		}
+		_ = c.SendMessage(m)
+		// Brief grace window for clientdisconnect to reach server before closing socket.
+		time.Sleep(150 * time.Millisecond)
+	}
+	return c.Close()
+}
+
+// Close immediately closes the client socket and background goroutines.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	c.mu.Unlock()
+
+	c.failAllWaiters()
+	close(c.stopCh)
+	err := c.conn.Close()
+	c.wg.Wait()
+	return err
+}
+
+func (c *Client) nextOutIDLocked(pType packet.PacketType) (uint16, uint32) {
+	id := c.outPId[pType]
+	gen := c.outGenID[pType]
+	c.outPId[pType]++
+	if c.outPId[pType] == 0 {
+		// Next packet will use gen+1; current packet still uses gen.
+		// Wait: ts3protocol.md §1.9.2 says when id overflows from 65535 to 0, gen increments
+		// and applies immediately to packet 0.
+		c.outGenID[pType]++
+	}
+	return id, gen
+}
+
+func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
+	_, err := c.conn.Write(wire)
+	if err == nil {
+		c.statsMu.Lock()
+		if isKeepalive {
+			c.packetsSentKeep++
+			c.bytesSentKeep += uint64(len(wire))
+		} else {
+			c.packetsSentCtrl++
+			c.bytesSentCtrl += uint64(len(wire))
+		}
+		c.statsMu.Unlock()
+	}
+	return err
+}
+
+func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake bool) error {
+	data := payload
+	compressed := false
+	if !useFake && !c.cfg.DisableOutCompress && len(payload) > packet.MaxC2SPayload {
+		comp := quicklz.Compress(payload)
+		if len(comp) < len(payload) {
+			data = comp
+			compressed = true
+		}
+	}
+
+	frags := packet.SplitCommand(data, compressed)
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return errors.New("ts3: client closed")
+	}
+	cid := c.clientID
+
+	var toSend []*pendingPacket
+	for _, f := range frags {
+		pID, genID := c.nextOutIDLocked(pType)
+		hdr := packet.C2SHeader{
+			PId:   pID,
+			CId:   cid,
+			Flags: f.Flags,
+			Type:  pType,
+		}
+		meta := hdr.Meta()
+		ct, mac, err := c.session.EncryptC2S(byte(pType), pID, genID, meta[:], f.Data, useFake)
+		if err != nil {
+			c.mu.Unlock()
+			return fmt.Errorf("ts3: encrypt %s pid=%d: %w", pType, pID, err)
+		}
+		hdr.MAC = mac
+		wire := hdr.Encode(ct)
+		now := time.Now()
+		pp := &pendingPacket{
+			pType:     pType,
+			pID:       pID,
+			wire:      wire,
+			firstSent: now,
+			lastSent:  now,
+			backoff:   300 * time.Millisecond,
+		}
+		c.pending[pendingKey(pType, pID)] = pp
+		toSend = append(toSend, pp)
+	}
+	c.mu.Unlock()
+
+	for _, pp := range toSend {
+		if c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[tx] %s pid=%d len=%d fake=%v", pp.pType, pp.pID, len(pp.wire), useFake)
+		}
+		if err := c.writeRaw(pp.wire, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) sendAck(ackType packet.PacketType, ackedPId uint16, useFake bool) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	cid := c.clientID
+	pID, genID := c.nextOutIDLocked(ackType)
+	c.mu.Unlock()
+
+	hdr := packet.C2SHeader{
+		PId:   pID,
+		CId:   cid,
+		Flags: 0,
+		Type:  ackType,
+	}
+	meta := hdr.Meta()
+	payload := packet.BuildAckPayload(ackedPId)
+	ct, mac, err := c.session.EncryptC2S(byte(ackType), pID, genID, meta[:], payload, useFake)
+	if err != nil {
+		return err
+	}
+	hdr.MAC = mac
+	wire := hdr.Encode(ct)
+	if c.cfg.DebugPackets {
+		c.cfg.Logger.Printf("[tx] %s pid=%d acking=%d cid=%d fake=%v", ackType, pID, ackedPId, cid, useFake)
+	}
+	return c.writeRaw(wire, false)
+}
+
+func (c *Client) sendPong(pingPId uint16, flags uint8) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	cid := c.clientID
+	pID, _ := c.nextOutIDLocked(packet.TypePong)
+	c.mu.Unlock()
+
+	hdr := packet.C2SHeader{
+		MAC:   c.session.SharedMac(),
+		PId:   pID,
+		CId:   cid,
+		Flags: flags,
+		Type:  packet.TypePong,
+	}
+	wire := hdr.Encode(packet.BuildAckPayload(pingPId))
+	if c.cfg.DebugPackets {
+		c.cfg.Logger.Printf("[tx] Pong pid=%d for ping=%d flags=0x%02x", pID, pingPId, flags)
+	}
+	return c.writeRaw(wire, true)
+}
+
+func (c *Client) sendPing() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	cid := c.clientID
+	flags := c.pingFlags
+	pID, _ := c.nextOutIDLocked(packet.TypePing)
+	c.mu.Unlock()
+
+	c.statsMu.Lock()
+	c.lastPingSentAt[pID] = time.Now()
+	c.statsMu.Unlock()
+
+	hdr := packet.C2SHeader{
+		MAC:   c.session.SharedMac(),
+		PId:   pID,
+		CId:   cid,
+		Flags: flags,
+		Type:  packet.TypePing,
+	}
+	wire := hdr.Encode(nil)
+	if c.cfg.DebugPackets {
+		c.cfg.Logger.Printf("[tx] Ping pid=%d flags=0x%02x", pID, flags)
+	}
+	return c.writeRaw(wire, true)
+}
+
+func pendingKey(pType packet.PacketType, pID uint16) uint32 {
+	return (uint32(pType) << 16) | uint32(pID)
+}
+
+func (c *Client) readLoop() {
+	defer c.wg.Done()
+	buf := make([]byte, 2048)
+
+	for {
+		n, err := c.conn.Read(buf)
+		if err != nil {
+			c.mu.Lock()
+			closed := c.closed
+			c.mu.Unlock()
+			if !closed {
+				c.cfg.Logger.Printf("[rx] UDP read error: %v", err)
+				c.failAllWaiters()
+				if c.cfg.OnDisconnect != nil {
+					c.cfg.OnDisconnect(err)
+				}
+			}
+			return
+		}
+
+		pkt, err := packet.ParseS2C(buf[:n])
+		if err != nil {
+			if c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[rx] ignoring malformed packet (%d B): %v", n, err)
+			}
+			continue
+		}
+
+		if c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[rx] %s pid=%d flags=0x%02x payload=%dB", pkt.Type, pkt.PId, pkt.Flags, len(pkt.Payload))
+		}
+
+		if c.inHandshake.Load() {
+			select {
+			case c.handshakeCh <- pkt:
+			default:
+				c.cfg.Logger.Printf("[rx] handshake queue full, dropping %s pid=%d", pkt.Type, pkt.PId)
+			}
+			continue
+		}
+
+		c.handlePostHandshakePacket(pkt)
+	}
+}
+
+func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
+	switch pkt.Type {
+	case packet.TypePing:
+		c.statsMu.Lock()
+		c.packetsRecvKeep++
+		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.statsMu.Unlock()
+
+		// Mirror server's Ping flags (e.g. 0x00 vs 0x80) for Pong & future client Pings.
+		c.mu.Lock()
+		c.pingFlags = pkt.Flags
+		c.mu.Unlock()
+
+		if err := c.sendPong(pkt.PId, pkt.Flags); err != nil && c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[tx] sendPong error: %v", err)
+		}
+
+	case packet.TypePong:
+		c.statsMu.Lock()
+		c.packetsRecvKeep++
+		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		if ackPId, err := packet.ParseAckPayload(pkt.Payload); err == nil {
+			if sentAt, ok := c.lastPingSentAt[ackPId]; ok {
+				c.pingRTTMs = float64(time.Since(sentAt).Microseconds()) / 1000.0
+				delete(c.lastPingSentAt, ackPId)
+			}
+			c.lastServerPongAt = time.Now()
+		}
+		c.statsMu.Unlock()
+
+	case packet.TypeAck, packet.TypeAckLow:
+		c.statsMu.Lock()
+		c.packetsRecvCtrl++
+		c.bytesRecvCtrl += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.statsMu.Unlock()
+
+		c.mu.Lock()
+		tracker := &c.ackIn
+		if pkt.Type == packet.TypeAckLow {
+			tracker = &c.ackLowIn
+		}
+		genID := tracker.estimate(pkt.PId)
+		c.mu.Unlock()
+
+		var pt []byte
+		var usedGen uint32
+		if pkt.Flags&packet.FlagUnencrypted != 0 {
+			// Real TS3 servers (e.g. 3.13.7) send unencrypted Ack/AckLow packets authenticated with SharedMac (§1.6.4).
+			if c.session.IsInitialized() && pkt.MAC != c.session.SharedMac() {
+				c.cfg.Logger.Printf("[rx] unencrypted %s pid=%d rejected: SharedMac mismatch", pkt.Type, pkt.PId)
+				return
+			}
+			pt = pkt.Payload
+			usedGen = genID
+		} else {
+			var err error
+			pt, usedGen, err = c.decryptS2CWithAdjacentGen(pkt, genID)
+			if err != nil {
+				c.cfg.Logger.Printf("[rx] decrypt %s pid=%d flags=0x%02x gen=%d failed: %v",
+					pkt.Type, pkt.PId, pkt.Flags, genID, err)
+				return
+			}
+		}
+		ackedPId, err := packet.ParseAckPayload(pt)
+		if err != nil {
+			return
+		}
+		targetType := packet.TypeCommand
+		if pkt.Type == packet.TypeAckLow {
+			targetType = packet.TypeCommandLow
+		}
+		c.mu.Lock()
+		tracker.observe(pkt.PId, usedGen)
+		delete(c.pending, pendingKey(targetType, ackedPId))
+		c.lastAckTime = time.Now()
+		c.mu.Unlock()
+		if c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[rx] %s confirmed %s pid=%d", pkt.Type, targetType, ackedPId)
+		}
+
+	case packet.TypeCommand, packet.TypeCommandLow:
+		c.statsMu.Lock()
+		c.packetsRecvCtrl++
+		c.bytesRecvCtrl += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.statsMu.Unlock()
+
+		isLow := pkt.Type == packet.TypeCommandLow
+		stream := c.cmdIn
+		ackType := packet.TypeAck
+		if isLow {
+			stream = c.cmdLowIn
+			ackType = packet.TypeAckLow
+		}
+
+		genID := c.estimateRecvGenID(stream, pkt.PId)
+		pt, _, err := c.decryptS2CWithAdjacentGen(pkt, genID)
+		if err != nil {
+			c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, genID, err)
+			return
+		}
+
+		// Always ACK validly decrypted Command/CommandLow packets immediately.
+		if err := c.sendAck(ackType, pkt.PId, false); err != nil && c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[tx] sendAck error: %v", err)
+		}
+
+		// Reorder & defragment
+		var readyCmds []string
+		c.mu.Lock()
+		if !stream.initialized {
+			stream.initialized = true
+			stream.nextPId = pkt.PId
+		}
+		diff := int32(pkt.PId) - int32(stream.nextPId)
+		// Normalize wrap-around signed distance in [-32768, 32767]
+		if diff < -32768 {
+			diff += 65536
+		} else if diff > 32767 {
+			diff -= 65536
+		}
+		if diff >= 0 {
+			if _, exists := stream.buffer[pkt.PId]; !exists {
+				stream.buffer[pkt.PId] = bufferedFragment{flags: pkt.Flags, data: pt}
+			}
+			for {
+				frag, ok := stream.buffer[stream.nextPId]
+				if !ok {
+					break
+				}
+				delete(stream.buffer, stream.nextPId)
+				stream.nextPId++
+				if stream.nextPId == 0 {
+					stream.genID++
+				}
+
+				isFrag := (frag.flags & packet.FlagFragmented) != 0
+				isComp := (frag.flags & packet.FlagCompressed) != 0
+
+				if !stream.inFrag && !isFrag {
+					rawData := frag.data
+					if isComp {
+						decomp, derr := quicklz.Decompress(rawData)
+						if derr != nil {
+							c.cfg.Logger.Printf("[rx] QuickLZ decompress failed: %v", derr)
+							continue
+						}
+						rawData = decomp
+					}
+					readyCmds = append(readyCmds, string(rawData))
+				} else if !stream.inFrag && isFrag {
+					stream.inFrag = true
+					stream.fragCompressed = isComp
+					stream.fragBuf = append(stream.fragBuf[:0], frag.data...)
+				} else {
+					stream.fragBuf = append(stream.fragBuf, frag.data...)
+					if isFrag {
+						rawData := append([]byte(nil), stream.fragBuf...)
+						wasComp := stream.fragCompressed
+						stream.inFrag = false
+						stream.fragCompressed = false
+						stream.fragBuf = stream.fragBuf[:0]
+						if wasComp {
+							decomp, derr := quicklz.Decompress(rawData)
+							if derr != nil {
+								c.cfg.Logger.Printf("[rx] fragmented QuickLZ decompress failed: %v", derr)
+								continue
+							}
+							rawData = decomp
+						}
+						readyCmds = append(readyCmds, string(rawData))
+					}
+				}
+			}
+		}
+		c.mu.Unlock()
+
+		for _, rawCmd := range readyCmds {
+			c.dispatchCommand(rawCmd, isLow)
+		}
+	}
+}
+
+func (c *Client) estimateRecvGenID(stream *commandStream, pID uint16) uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !stream.initialized {
+		return 0
+	}
+	gen := stream.genID
+	// If expected is near 65535 and received wrapped past 0:
+	if stream.nextPId > 60000 && pID < 5000 {
+		return gen + 1
+	}
+	// If expected already wrapped past 0 and received is an old late packet near 65535:
+	if stream.nextPId < 5000 && pID > 60000 && gen > 0 {
+		return gen - 1
+	}
+	return gen
+}
+
+func (c *Client) decryptS2CWithAdjacentGen(pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
+	if pt, err := c.decryptS2CAdaptive(pkt, genID); err == nil {
+		return pt, genID, nil
+	} else if pt2, err2 := c.decryptS2CAdaptive(pkt, genID+1); err2 == nil {
+		return pt2, genID + 1, nil
+	} else if genID > 0 {
+		if pt3, err3 := c.decryptS2CAdaptive(pkt, genID-1); err3 == nil {
+			return pt3, genID - 1, nil
+		}
+		return nil, genID, err
+	} else {
+		return nil, genID, err
+	}
+}
+
+func (c *Client) decryptS2CAdaptive(pkt *packet.S2CPacket, genID uint32) ([]byte, error) {
+	if c.session.IsInitialized() {
+		pt, err := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, false)
+		if err == nil {
+			return pt, nil
+		}
+	}
+	return c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, true)
+}
+
+func (c *Client) dispatchCommand(raw string, isLow bool) {
+	cmd := command.Parse(raw)
+	cmd.IsLow = isLow
+	if c.cfg.DebugPackets {
+		preview := raw
+		if len(preview) > 220 {
+			preview = preview[:220] + "...(truncated)"
+		}
+		tag := "cmd"
+		if isLow {
+			tag = "cmdlow"
+		}
+		c.cfg.Logger.Printf("[%s <-] %s", tag, preview)
+	}
+
+	switch cmd.Name {
+	case "initserver":
+		row := cmd.First()
+		aclid := uint16(row.GetInt("aclid"))
+		info := ServerInfo{
+			ClientID:         aclid,
+			AcceptedNickname: row.GetString("acn"),
+			ServerName:       row.GetString("virtualserver_name"),
+			WelcomeMessage:   row.GetString("virtualserver_welcomemessage"),
+			Platform:         row.GetString("virtualserver_platform"),
+			Version:          row.GetString("virtualserver_version"),
+			MaxClients:       int(row.GetInt("virtualserver_maxclients")),
+			VirtualServerID:  uint64(row.GetInt("virtualserver_id")),
+			ProtocolVersion:  int(row.GetInt("pv")),
+		}
+		c.mu.Lock()
+		c.clientID = aclid
+		c.serverInfo = info
+		wasConnected := c.connected
+		c.connected = true
+		c.mu.Unlock()
+
+		if !wasConnected {
+			select {
+			case c.loginDoneCh <- nil:
+			default:
+			}
+		}
+
+	case "error":
+		var ce protocol.CommandError
+		if parsed, perr := protocol.ParseCommandError(cmd); perr == nil && len(parsed) > 0 {
+			ce = parsed[0]
+		} else {
+			row := cmd.First()
+			ce.Id = protocol.ErrorCode(row.GetInt("id"))
+			ce.Message = row.GetString("msg")
+			if rc, ok := row.Get("return_code"); ok {
+				ce.ReturnCode = &rc
+			}
+			if ex, ok := row.Get("extra_msg"); ok {
+				ce.ExtraMessage = &ex
+			}
+		}
+
+		if ce.ReturnCode != nil && *ce.ReturnCode != "" {
+			rc := *ce.ReturnCode
+			c.waitMu.Lock()
+			ch, ok := c.waiters[rc]
+			if ok {
+				delete(c.waiters, rc)
+			}
+			c.waitMu.Unlock()
+			if ok {
+				ceCopy := ce
+				select {
+				case ch <- &ceCopy:
+				default:
+				}
+			}
+		}
+
+		c.mu.Lock()
+		isConnected := c.connected
+		c.mu.Unlock()
+		if !isConnected && ce.Id != protocol.ErrOk {
+			select {
+			case c.loginDoneCh <- ce.ToError():
+			default:
+			}
+		}
+
+	case "notifyconnectioninforequest":
+		// Respond as a full client with current connection metrics (ts3protocol.md §4.?).
+		go func() {
+			if err := c.sendConnectionInfo(); err != nil && c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[tx] setconnectioninfo error: %v", err)
+			}
+		}()
+	}
+
+	if c.cfg.OnCommand != nil {
+		c.cfg.OnCommand(cmd)
+	}
+}
+
+func (c *Client) sendConnectionInfo() error {
+	c.statsMu.Lock()
+	ping := c.pingRTTMs
+	pSentCtrl := c.packetsSentCtrl
+	bSentCtrl := c.bytesSentCtrl
+	pSentKeep := c.packetsSentKeep
+	bSentKeep := c.bytesSentKeep
+	pRecvCtrl := c.packetsRecvCtrl
+	bRecvCtrl := c.bytesRecvCtrl
+	pRecvKeep := c.packetsRecvKeep
+	bRecvKeep := c.bytesRecvKeep
+	c.statsMu.Unlock()
+
+	msg := &protocol.SetConnectionInfo{
+		Ping:                     protocol.DurationMillisecondsFloat(ping),
+		PingDeviation:            0,
+		PacketsSentKeepalive:     pSentKeep,
+		PacketsSentControl:       pSentCtrl,
+		BytesSentKeepalive:       bSentKeep,
+		BytesSentControl:         bSentCtrl,
+		PacketsReceivedKeepalive: pRecvKeep,
+		PacketsReceivedControl:   pRecvCtrl,
+		BytesReceivedKeepalive:   bRecvKeep,
+		BytesReceivedControl:     bRecvCtrl,
+	}
+	return c.SendMessage(msg)
+}
+
+func (c *Client) backgroundLoop() {
+	defer c.wg.Done()
+	arqTicker := time.NewTicker(100 * time.Millisecond)
+	pingTicker := time.NewTicker(1 * time.Second)
+	defer arqTicker.Stop()
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case now := <-arqTicker.C:
+			var resend [][]byte
+			var timedOut error
+
+			c.mu.Lock()
+			for _, pp := range c.pending {
+				if now.Sub(pp.firstSent) > 30*time.Second {
+					timedOut = fmt.Errorf("ts3: packet %s pid=%d unacknowledged for >30s", pp.pType, pp.pID)
+					break
+				}
+				if now.Sub(pp.lastSent) >= pp.backoff {
+					pp.lastSent = now
+					pp.resendCount++
+					if pp.backoff < 5*time.Second {
+						pp.backoff *= 2
+					}
+					resend = append(resend, pp.wire)
+				}
+			}
+			c.mu.Unlock()
+
+			if timedOut != nil {
+				c.cfg.Logger.Printf("[arq] %v", timedOut)
+				c.failAllWaiters()
+				if c.cfg.OnDisconnect != nil {
+					c.cfg.OnDisconnect(timedOut)
+				}
+				return
+			}
+			for _, w := range resend {
+				_ = c.writeRaw(w, false)
+			}
+
+		case <-pingTicker.C:
+			c.mu.Lock()
+			isConn := c.connected
+			c.mu.Unlock()
+			if isConn {
+				_ = c.sendPing()
+			}
+		}
+	}
+}
+
+// Helper for random bytes in handshake.
+func randBytes(n int) ([]byte, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func b64(data []byte) string {
+	return base64.StdEncoding.EncodeToString(data)
+}
+
+func decodeB64(s string) ([]byte, error) {
+	return base64.StdEncoding.DecodeString(s)
+}
+
+func initPacketHeader() packet.C2SHeader {
+	return packet.C2SHeader{
+		MAC:   packet.InitMAC,
+		PId:   packet.InitPacketID,
+		CId:   0,
+		Flags: packet.FlagUnencrypted,
+		Type:  packet.TypeInit,
+	}
+}
+
+// unused guard to keep binary imported if needed in helpers
+var _ = binary.BigEndian

@@ -1,0 +1,86 @@
+package transport
+
+import (
+	"log"
+	"time"
+
+	"ts3client/internal/command"
+	"ts3client/internal/crypto"
+)
+
+// ClientVersion holds a signed official TS3 version triple from tsdeclarations/Versions.csv.
+type ClientVersion struct {
+	Version        string
+	Platform       string
+	Sign           string
+	BuildTimestamp int64
+}
+
+// DefaultClientVersion is TeamSpeak 3.6.3 Windows from tsdeclarations/Versions.csv (line 1516).
+var DefaultClientVersion = ClientVersion{
+	Version:        "3.6.3 [Build: 1701166057]",
+	Platform:       "Windows",
+	Sign:           "ML3yE6pV0QGyhc8o7k1bgqDSj+5gZIQFMjBNhWJ6L0FtJwniBq8l1wivx3DzgVVCvyRbzfg8MsdV/rjl5sHNCw==",
+	BuildTimestamp: 1701166057,
+}
+
+// Config configures a TS3 UDP client connection.
+type Config struct {
+	Address         string // host:port (defaults to :9987 if port omitted)
+	Nickname        string
+	ServerPassword  string
+	DefaultChannel  string // e.g. "" or "/1" or channel path
+	ChannelPassword string
+	DefaultToken    string
+	HWID            string
+
+	Identity         *crypto.Identity
+	MinSecurityLevel int // Used when Identity is nil (default 8)
+	Version          ClientVersion
+
+	SharedSecretMode   crypto.SharedSecretMode
+	DisableOutCompress bool
+	ConnectTimeout     time.Duration
+	Logger           *log.Logger
+	DebugPackets     bool
+
+	// OnCommand is called for every incoming S2C command/notification after login starts.
+	OnCommand func(cmd *command.Command)
+	// OnDisconnect is called if the connection closes due to timeout or server kick/error.
+	OnDisconnect func(err error)
+}
+
+// ServerInfo contains metadata received in initserver upon successful login.
+type ServerInfo struct {
+	ClientID           uint16
+	AcceptedNickname   string
+	ServerName         string
+	WelcomeMessage     string
+	Platform           string
+	Version            string
+	MaxClients         int
+	VirtualServerID    uint64
+	ProtocolVersion    int
+	NeededSecurityHint string
+}
+
+func (c *Config) applyDefaults() {
+	if c.Nickname == "" {
+		c.Nickname = "GoTS3Client"
+	}
+	if c.MinSecurityLevel <= 0 {
+		c.MinSecurityLevel = 8
+	}
+	if c.Version.Version == "" {
+		c.Version = DefaultClientVersion
+	}
+	if c.ConnectTimeout <= 0 {
+		c.ConnectTimeout = 20 * time.Second
+	}
+	if c.HWID == "" {
+		c.HWID = "87056c6e1268aaf5055abf8256415e0e,408978b6d98810cc03f0aa16a4c75600"
+	}
+	if c.Logger == nil {
+		c.Logger = log.Default()
+	}
+}
