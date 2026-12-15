@@ -25,18 +25,26 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 & Milestone 1 — 已完成并真机验证通过）
 
-目前已跑通标准 TS3 3.x 真实服务器完整登录闭环（使用默认参数 `curve-mode=edwards` + 开启 QuickLZ 压缩直连成功，官方 TS3 客户端可见在线并正常保活）：
+截至提交 `4ec1fd6`，已完成 M0 握手登录基线与 M1 协议代码生成/传输层完备化，全量 7 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport`）均已通过：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
 | 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 `.ini` 身份导入、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存 |
 | 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
 | 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
-| 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器 |
-| 传输层 | `transport/` | UDP 收发循环、握手状态机、S2C 重排/重组/解压、Selective Repeat ARQ 重传、Ping/Pong 保活、`notifyconnectioninforequest -> setconnectioninfo` 自动响应 |
+| 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
+| 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（`go generate ./...` 幂等，`TestGeneratorIdempotent` 校验与已提交生成文件完全一致） |
+| 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`ackGenTracker` 处理 16-bit `GenId` 回绕、`SendCommandAndWait`/`SendMessageAndWait`（`return_code` 关联与断线唤醒） |
 | 验证工具 | `cmd/ts3login/` | 最小真机登录与基础频道发消息 CLI 工具 |
+
+### 2.1 M0/M1 真机实测结论与避坑记录（后续里程碑须知）
+1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
+2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited` 经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
+3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 解析器已对此做宽容兼容，后续新增状态同步（M2）切勿收紧为严格失败。
+4. **加密测试频道备忘**：自建测试服务器已准备名为 `"饥"` 的加密测试频道；M2/M4 启动实测前需先与用户确认其具体启用了“语音加密（`channel_codec_is_unencrypted=0`）”“频道进入密码（`channel_flag_password=1`）”还是两者皆有（若含密码，仅存放在 gitignored 的 `.env.local` 中）。
 
 ---
 
@@ -113,7 +121,7 @@ ts3client/
 
 ## 4. 分阶段开发路线图
 
-### Milestone 1：协议代码生成与传输层完备化（`cmd/tsgen` + `protocol/` + `transport/`）
+### Milestone 1：协议代码生成与传输层完备化（`cmd/tsgen` + `protocol/` + `transport/`）— ✅ 已完成（`4ec1fd6`）
 
 **目标**：告别手写原始命令字符串，用声明文件驱动强类型协议层，并补齐完整客户端必需的传输层机制。
 
@@ -128,10 +136,10 @@ ts3client/
      - 实现 `return_code` 请求-响应关联器（`SendCommandAndWait(ctx, cmd)`）：自动注入唯一 `return_code`，异步匹配服务端 `error` 响应并解析为 `*protocol.TS3Error` 或 `nil`。
      - 统一并完善 `GenId` 滚动（`PacketId` 从 `0xFFFF -> 0x0000`）边界处理。
      - 固化真机验证通过的默认握手配置（保留调试选项作为高级配置）。
-- **验收标准**
-  - `go generate ./...` 可重复运行且无 diff 抖动。
-  - `protocol/` 编解码往返单测全绿，覆盖典型多行消息（`channellist`、`notifyservergrouplist`）与特殊字符转义。
-  - Mock 与真机测试下，`SendCommandAndWait` 可准确返回成功或具体 `TS3Error`（如频道密码错误、权限不足）。
+- **验收结果（已达成）**
+  - `go generate ./...` 幂等无抖动（`cmd/tsgen/main_test.go` `TestGeneratorIdempotent` 守护）。
+  - 全量 7 个包离线测试通过（含 `GenId` `65534->65535->0->1` 回绕、`CommandLow`、`return_code` 成功/失败与断线解除阻塞、明文 `SharedMac` S2C Ack）。
+  - 真机 `go test -tags=live -v ./transport -run TestLiveM1ProtocolAndTransport` 通过（10 类真实 S2C 命令 0 解码错误、0 未确认残留包）。
 
 ---
 
@@ -305,17 +313,22 @@ ts3client/
     $env:GOROOT='D:\GO1.27\go1.27.5'
     $env:PATH="D:\GO1.27\go1.27.5\bin;$env:PATH"
     $env:GO111MODULE='on'
+    $env:CGO_ENABLED='0'
     go version
+    go vet ./...
+    go build ./...
     go test -count=1 ./...
-    go test -race ./...
-    $env:CGO_ENABLED='0'; go build ./...
+    # 真机联调（自动读取 gitignored 的 .env.local，不打印真实地址）
+    go test -tags=live -count=1 -v ./transport
     ```
+  - **已知本机环境提示**：本机 Windows 下启用 `CGO_ENABLED=1`（包括 `go test -race ./...`）当前会因本地 MinGW/CGO 运行时 DLL 与 Go `1.27.5` 不匹配报 `0xc0000139`（`STATUS_ENTRYPOINT_NOT_FOUND`）；不影响项目默认 `CGO_ENABLED=0` 的所有构建与测试，`-race` 竞态检查可在修复本地 CGO 工具链或 Linux/CI 环境中执行。
 - **真机联调测试环境与防泄露约定（重要）**：
   - 项目配备自建真实 TS3 服务器用于各里程碑联调验证（默认端口 `9987`），但**服务器地址、端口、密码与测试身份属于私有信息，严禁写入任何 Git 追踪的文件**（包括源码、测试代码、文档、Commit Message 或对外日志）。
   - 真实联调参数仅存放在项目根目录的 **`.env.local`**（已被 `.gitignore` 忽略），字段结构参照公开模板 [`.env.example`](../.env.example)：
     - `TS3_TEST_ADDR`：真实测试服务器 `host:port`
     - `TS3_TEST_PASSWORD`：可选服务器密码
     - `TS3_TEST_CHANNEL`：可选默认测试频道
+    - `TS3_TEST_CHANNEL_PASSWORD`：可选测试频道进入密码（如频道启用了密码）
     - `TS3_TEST_NICK`：可选测试昵称
   - 测试分层规范：默认 `go test ./...` 仅运行离线单测与本地 Mock 测试；需要真机联调时，通过手动读取 `.env.local` 环境变量或显式启用 `//go:build live` 标签执行，日志输出若需分享或归档应先对服务器域名/IP 脱敏。
 - **Git 仓库管理**：
