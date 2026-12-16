@@ -308,9 +308,11 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	uiMu.Unlock()
 
 	// 2. Create a bookmark for server 2 while still connected to server 1, then switch to it.
+	host2, port2 := splitHostPort(srv2.Addr())
 	bmResp, err := app.Bookmark.Create(context.Background(), service.CreateBookmarkReq{
 		Name:     "ServerTwo",
-		Host:     srv2.Addr(),
+		Host:     host2,
+		Port:     port2,
 		Nickname: "Switcher2",
 	})
 	if err != nil {
@@ -318,21 +320,18 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	}
 
 	uiMu.Lock()
-	st.ConnectBookmark(bmResp.Bookmark.ID)
+	st.ConnectBookmark(bmResp.ID)
 	uiMu.Unlock()
 
 	waitUntil("switched to srv2 cleanly", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != "" &&
 			st.ActiveSessionID != firstSessID &&
-			st.Session().BookmarkID == bmResp.Bookmark.ID
+			st.Session().BookmarkID == bmResp.ID
 	})
 
-	// 3. Switching to an unreachable address disconnects cleanly without leaving an orphaned session.
+	// 3. Switching to a failing target disconnects cleanly without leaving an orphaned session.
 	uiMu.Lock()
-	st.QuickConnect.Address = "127.0.0.1:1"
-	st.QuickConnect.Nickname = "Switcher"
-	st.QuickConnect.AutoReconnect = false
-	st.ConnectQuick()
+	st.ConnectBookmark("non-existent-bookmark")
 	uiMu.Unlock()
 
 	waitUntil("failed switch leaves disconnected state", func() bool {
@@ -342,7 +341,7 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 
 	// 4. Subsequent connection still succeeds (no ErrCodeAlreadyConnected).
 	uiMu.Lock()
-	st.ConnectBookmark(bmResp.Bookmark.ID)
+	st.ConnectBookmark(bmResp.ID)
 	uiMu.Unlock()
 
 	waitUntil("reconnect to srv2 succeeds after failed switch", func() bool {
