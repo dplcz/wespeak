@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,12 +32,13 @@ const helpText = `Commands:
   /sub [cid|all]                     Subscribe to a channel or all channels
   /unsub [cid|all]                   Unsubscribe from a channel or all channels
   /devices                           List active audio capture & playback devices
-  /voice [status|start|stop|log on|off|meter]
-                                     Inspect or control voice engine, talking logs, & level meter
+  /voice [status|start|stop|log on|off|dsp on|off|meter [on|off|<sec>|once]]
+                                     Inspect or control voice engine, DSP, logs, & live level meter
   /input <deviceId|name|default>     Switch microphone capture device (saved to settings)
   /output <deviceId|name|default>    Switch speaker/headphone device (saved to settings)
   /mode <vad|ptt|continuous>         Switch microphone capture mode (saved to settings)
-  /vad <thresholdDB> [hangoverMs]    Set VAD dBFS threshold (-120..0) & hangover ms (saved)
+  /vad [auto [sens 0..1] [hangMs] | manual <dB> [hangMs] | <dB> [hangMs]]
+                                     Configure Automatic (neural+SNR) or Manual VAD (saved)
   /ptt [on|off|<seconds>]            Toggle Push-To-Talk or transmit for <seconds> then auto-stop
   /vol [master <0..4>|user <clid|nick|uid> <0..4>|reset <clid|nick|uid>]
                                      Inspect or set master/per-user output volume (saved)
@@ -66,11 +66,15 @@ type sessionContext struct {
 	IdentityLevel    int
 	IdentitySource   string // e.g. "stored", "ephemeral", "flag", "ini-file"
 
-	voiceMu      sync.Mutex
-	voiceLog     bool
-	pttActive    bool
-	pttTimer     *time.Timer
-	whisperTimer *time.Timer
+	voiceMu        sync.Mutex
+	voiceLog       bool
+	meterActive    bool
+	meterTimer     *time.Timer
+	lastMeterDraw  time.Time
+	onMeterStopped func(reason string)
+	pttActive      bool
+	pttTimer       *time.Timer
+	whisperTimer   *time.Timer
 }
 
 func (s *sessionContext) isVoiceLogEnabled() bool {
@@ -91,11 +95,81 @@ func (s *sessionContext) setVoiceLogEnabled(v bool) {
 	s.voiceMu.Unlock()
 }
 
+func (s *sessionContext) isMeterActive() bool {
+	if s == nil {
+		return false
+	}
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	return s.meterActive
+}
+
+func (s *sessionContext) setMeterActive(active bool) {
+	if s == nil {
+		return
+	}
+	s.voiceMu.Lock()
+	if s.meterTimer != nil {
+		s.meterTimer.Stop()
+		s.meterTimer = nil
+	}
+	s.meterActive = active
+	if active {
+		s.lastMeterDraw = time.Time{}
+	}
+	s.voiceMu.Unlock()
+}
+
+func (s *sessionContext) startTimedMeter(dur time.Duration) {
+	if s == nil {
+		return
+	}
+	s.voiceMu.Lock()
+	if s.meterTimer != nil {
+		s.meterTimer.Stop()
+		s.meterTimer = nil
+	}
+	s.meterActive = true
+	s.lastMeterDraw = time.Time{}
+	s.meterTimer = time.AfterFunc(dur, func() {
+		s.voiceMu.Lock()
+		wasActive := s.meterActive
+		s.meterActive = false
+		s.meterTimer = nil
+		cb := s.onMeterStopped
+		s.voiceMu.Unlock()
+		if wasActive && cb != nil {
+			cb("Voice meter stopped (timer expired).")
+		}
+	})
+	s.voiceMu.Unlock()
+}
+
+func (s *sessionContext) shouldDrawMeter(now time.Time, interval time.Duration) bool {
+	if s == nil {
+		return false
+	}
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	if !s.meterActive {
+		return false
+	}
+	if !s.lastMeterDraw.IsZero() && now.Sub(s.lastMeterDraw) < interval {
+		return false
+	}
+	s.lastMeterDraw = now
+	return true
+}
+
 func (s *sessionContext) cancelTimers() {
 	if s == nil {
 		return
 	}
 	s.voiceMu.Lock()
+	if s.meterTimer != nil {
+		s.meterTimer.Stop()
+		s.meterTimer = nil
+	}
 	if s.pttTimer != nil {
 		s.pttTimer.Stop()
 		s.pttTimer = nil
@@ -104,6 +178,7 @@ func (s *sessionContext) cancelTimers() {
 		s.whisperTimer.Stop()
 		s.whisperTimer = nil
 	}
+	s.meterActive = false
 	s.pttActive = false
 	s.voiceMu.Unlock()
 }
@@ -461,31 +536,8 @@ func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessi
 		return false, fmt.Sprintf("CaptureMode=%s", m), nil
 
 	case "/vad":
-		args := splitArgs(rest)
-		if len(args) < 1 || len(args) > 2 {
-			return false, "", fmt.Errorf("usage: /vad <thresholdDB (-120..0)> [hangoverMs (0..5000)]")
-		}
-		thresh, err := strconv.ParseFloat(args[0], 64)
-		if err != nil || math.IsNaN(thresh) || math.IsInf(thresh, 0) || thresh < -120 || thresh > 0 {
-			return false, "", fmt.Errorf("invalid thresholdDB %q (want -120..0)", args[0])
-		}
-		hangMs := cli.VoiceStatus().VADHangoverMs
-		if len(args) == 2 {
-			v, err := strconv.Atoi(args[1])
-			if err != nil || v < 0 || v > 5000 {
-				return false, "", fmt.Errorf("invalid hangoverMs %q (want 0..5000)", args[1])
-			}
-			hangMs = v
-		}
-		cli.SetVAD(thresh, time.Duration(hangMs)*time.Millisecond)
-		if sess != nil && sess.Store != nil {
-			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
-				cfg.Audio.VADThresholdDB = thresh
-				cfg.Audio.VADHangoverMs = hangMs
-				return nil
-			})
-		}
-		return false, fmt.Sprintf("VAD threshold=%.1f dBFS, hangover=%d ms", thresh, hangMs), nil
+		out, err := handleVADCommand(cli, sess, rest)
+		return false, out, err
 
 	case "/ptt":
 		out, err := handlePTTCommand(cli, sess, rest)

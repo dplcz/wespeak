@@ -17,15 +17,29 @@ const (
 	CaptureModeContinuous CaptureMode = "continuous"
 )
 
+// VADMode selects how Voice Activity Detection determines when speech is active.
+type VADMode string
+
+const (
+	// VADModeAuto combines Opus's neural SpeechDetector with adaptive noise-floor SNR tracking
+	// (matching TeamSpeak 3's Automatic / Hybrid VAD so distant quiet microphones trigger naturally).
+	VADModeAuto VADMode = "auto"
+	// VADModeManual triggers strictly on a fixed absolute dBFS threshold (classic Volume Gate).
+	VADModeManual VADMode = "manual"
+)
+
 // AudioSettings stores input/output device preferences, capture/VAD parameters, and volume memory.
 type AudioSettings struct {
-	InputDevice    string             `json:"input_device,omitempty"`
-	OutputDevice   string             `json:"output_device,omitempty"`
-	CaptureMode    CaptureMode        `json:"capture_mode"`
-	VADThresholdDB float64            `json:"vad_threshold_db"`
-	VADHangoverMs  int                `json:"vad_hangover_ms"`
-	MasterVolume   float64            `json:"master_volume"`
-	UserVolumes    map[string]float64 `json:"user_volumes,omitempty"`
+	InputDevice      string             `json:"input_device,omitempty"`
+	OutputDevice     string             `json:"output_device,omitempty"`
+	CaptureMode      CaptureMode        `json:"capture_mode"`
+	VADMode          VADMode            `json:"vad_mode"`
+	VADSensitivity   float64            `json:"vad_sensitivity"`
+	VADThresholdDB   float64            `json:"vad_threshold_db"`
+	VADHangoverMs    int                `json:"vad_hangover_ms"`
+	SpeechDSPEnabled bool               `json:"speech_dsp_enabled"`
+	MasterVolume     float64            `json:"master_volume"`
+	UserVolumes      map[string]float64 `json:"user_volumes,omitempty"`
 }
 
 // HotkeySettings stores keybinding names for push-to-talk, mute toggles, whisper, and custom actions.
@@ -58,11 +72,14 @@ func DefaultSettings() Settings {
 	return Settings{
 		SchemaVersion: CurrentSchemaVersion,
 		Audio: AudioSettings{
-			CaptureMode:    CaptureModeVAD,
-			VADThresholdDB: -45.0,
-			VADHangoverMs:  300,
-			MasterVolume:   1.0,
-			UserVolumes:    map[string]float64{},
+			CaptureMode:      CaptureModeVAD,
+			VADMode:          VADModeAuto,
+			VADSensitivity:   0.5,
+			VADThresholdDB:   -45.0,
+			VADHangoverMs:    500,
+			SpeechDSPEnabled: false,
+			MasterVolume:     1.0,
+			UserVolumes:      map[string]float64{},
 		},
 		Hotkeys: HotkeySettings{
 			Custom: map[string]string{},
@@ -96,6 +113,19 @@ func (s *Settings) Validate() error {
 	case CaptureModeVAD, CaptureModePTT, CaptureModeContinuous:
 	default:
 		return fmt.Errorf("%w: unsupported capture_mode %q (want vad|ptt|continuous)", ErrInvalidArgument, s.Audio.CaptureMode)
+	}
+
+	s.Audio.VADMode = VADMode(strings.ToLower(strings.TrimSpace(string(s.Audio.VADMode))))
+	if s.Audio.VADMode == "" {
+		s.Audio.VADMode = VADModeAuto
+	}
+	switch s.Audio.VADMode {
+	case VADModeAuto, VADModeManual:
+	default:
+		return fmt.Errorf("%w: unsupported vad_mode %q (want auto|manual)", ErrInvalidArgument, s.Audio.VADMode)
+	}
+	if math.IsNaN(s.Audio.VADSensitivity) || math.IsInf(s.Audio.VADSensitivity, 0) || s.Audio.VADSensitivity < 0 || s.Audio.VADSensitivity > 1.0 {
+		return fmt.Errorf("%w: vad_sensitivity %.2f out of range [0.0, 1.0]", ErrInvalidArgument, s.Audio.VADSensitivity)
 	}
 
 	if math.IsNaN(s.Audio.VADThresholdDB) || math.IsInf(s.Audio.VADThresholdDB, 0) || s.Audio.VADThresholdDB < -120 || s.Audio.VADThresholdDB > 0 {

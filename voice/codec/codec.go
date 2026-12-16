@@ -18,10 +18,11 @@ const (
 
 	// DefaultQuality matches TS3's standard channel quality level (6 / 10).
 	DefaultQuality uint8 = 6
-	// DefaultComplexity balances encoding quality and CPU usage in pure Go.
-	DefaultComplexity = 5
-	// DefaultPacketLossPercent guides Opus In-Band FEC redundancy for OpusVoice.
-	DefaultPacketLossPercent = 10
+	// DefaultComplexity selects high-quality SILK/Hybrid modeling while remaining fast in pure Go.
+	DefaultComplexity = 8
+	// DefaultPacketLossPercent enables In-Band LBRR FEC on OpusVoice without triggering Opus's
+	// bandwidth downgrade (libopus decide_fec only downgrades bandwidth when packetLoss > 5).
+	DefaultPacketLossPercent = 3
 )
 
 var (

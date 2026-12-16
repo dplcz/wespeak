@@ -340,18 +340,63 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 	return plan, nil
 }
 
+const liveMeterRefreshInterval = 100 * time.Millisecond
+
+type cliOutput struct {
+	mu           sync.Mutex
+	w            io.Writer
+	meterDirty   bool
+	lastMeterLen int
+}
+
+func (o *cliOutput) PrintLine(format string, args ...any) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.meterDirty {
+		if o.lastMeterLen > 0 {
+			fmt.Fprintf(o.w, "\r%s\r", strings.Repeat(" ", o.lastMeterLen))
+		} else {
+			fmt.Fprint(o.w, "\r")
+		}
+		o.meterDirty = false
+		o.lastMeterLen = 0
+	}
+	fmt.Fprintf(o.w, format+"\n", args...)
+}
+
+func (o *cliOutput) PrintMeter(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	pad := ""
+	if o.lastMeterLen > len(line) {
+		pad = strings.Repeat(" ", o.lastMeterLen-len(line))
+	}
+	fmt.Fprintf(o.w, "\r%s%s", line, pad)
+	o.meterDirty = true
+	o.lastMeterLen = len(line)
+}
+
+func (o *cliOutput) FinishMeter(note string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.meterDirty {
+		fmt.Fprint(o.w, "\n")
+		o.meterDirty = false
+		o.lastMeterLen = 0
+	}
+	if note != "" {
+		fmt.Fprintf(o.w, "%s\n", note)
+	}
+}
+
 func runConnect(ctx context.Context, leadingConfigDir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	plan, err := resolveConnectPlan(ctx, leadingConfigDir, args, stderr)
 	if err != nil {
 		return err
 	}
 
-	var outMu sync.Mutex
-	printLine := func(format string, args ...any) {
-		outMu.Lock()
-		defer outMu.Unlock()
-		fmt.Fprintf(stdout, format+"\n", args...)
-	}
+	out := &cliOutput{w: stdout}
+	printLine := out.PrintLine
 
 	if plan.IdentityCreated && plan.IdentityProfile != nil {
 		printLine("Created default identity %q (UID=%s, level=%d) in %s",
@@ -408,6 +453,9 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 	if plan.Bookmark != nil {
 		sess.BookmarkName = plan.Bookmark.Name
 	}
+	sess.onMeterStopped = func(reason string) {
+		out.FinishMeter(reason)
+	}
 
 	evCh, unsub := cli.Subscribe(256)
 	defer unsub()
@@ -416,7 +464,7 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 	go func() {
 		defer close(evDone)
 		for ev := range evCh {
-			renderEvent(ev, cli, sess, printLine)
+			renderEvent(ev, cli, sess, out)
 		}
 	}()
 
@@ -454,13 +502,17 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
+				if sess.isMeterActive() {
+					sess.setMeterActive(false)
+					printLine("Voice meter=off")
+				}
 				continue
 			}
 			cmdCtx, cmdCancel := context.WithTimeout(ctx, 10*time.Second)
-			shouldQuit, out, err := executeLineWithSession(cmdCtx, cli, sess, line)
+			shouldQuit, resp, err := executeLineWithSession(cmdCtx, cli, sess, line)
 			cmdCancel()
-			if out != "" {
-				printLine("%s", out)
+			if resp != "" {
+				printLine("%s", resp)
 			}
 			if err != nil {
 				printLine("[error] %v", err)
@@ -473,9 +525,11 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 
 	select {
 	case <-ctx.Done():
-		printLine("Signal received, disconnecting gracefully...")
+		sess.setMeterActive(false)
+		out.FinishMeter("Signal received, disconnecting gracefully...")
 	case <-quitCh:
-		printLine("Disconnecting gracefully...")
+		sess.setMeterActive(false)
+		out.FinishMeter("Disconnecting gracefully...")
 	}
 
 	_ = cli.Disconnect("ts3cli exit")
@@ -484,7 +538,8 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 	return nil
 }
 
-func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, printf func(string, ...any)) {
+func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, out *cliOutput) {
+	printf := out.PrintLine
 	switch e := ev.(type) {
 	case client.ReadyEvent:
 		tag := "Connected"
@@ -515,8 +570,12 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, prin
 		if vs.OutputHardware {
 			outName = emptyOr(vs.OutputDevice.Name, "active")
 		}
-		fmt.Fprintf(&b, "  Audio      : in=%q out=%q | mode=%s(%.0fdB/%dms) | vol=%.2f | codec=%s(q=%d enc=%v)\n",
-			inName, outName, vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs,
+		vadDesc := fmt.Sprintf("auto/%.2f", vs.VADSensitivity)
+		if vs.VADMode != storage.VADModeAuto {
+			vadDesc = fmt.Sprintf("%.0fdB", vs.VADThresholdDB)
+		}
+		fmt.Fprintf(&b, "  Audio      : in=%q out=%q | mode=%s(%s/%dms dsp=%v) | vol=%.2f | codec=%s(q=%d enc=%v)\n",
+			inName, outName, vs.CaptureMode, vadDesc, vs.VADHangoverMs, vs.SpeechDSPEnabled,
 			vs.MasterVolume, vs.ChannelCodec, vs.ChannelQuality, vs.ChannelEncrypted)
 		fmt.Fprintf(&b, "----------------------------------------\n")
 		fmt.Fprintf(&b, "%s========================================", book.FormatChannelTree(cli.ChannelTree(), cli.OwnClientID()))
@@ -602,6 +661,18 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, prin
 				printf("[voice] [%d] %s started talking", e.ClientID, name)
 			default:
 				printf("[voice] [%d] %s stopped talking", e.ClientID, name)
+			}
+		}
+
+	case client.AudioLevelEvent:
+		if sess != nil {
+			ts := e.Timestamp()
+			if ts.IsZero() {
+				ts = time.Now()
+			}
+			if sess.shouldDrawMeter(ts, liveMeterRefreshInterval) {
+				vs := cli.VoiceStatus()
+				out.PrintMeter(formatLevelMeterForStatus(vs, e.Level))
 			}
 		}
 

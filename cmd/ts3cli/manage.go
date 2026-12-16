@@ -690,7 +690,9 @@ Subcommands:
 
 Supported keys for "settings set":
   audio.input_device, audio.output_device, audio.capture_mode (vad|ptt|continuous),
-  audio.vad_threshold_db, audio.vad_hangover_ms, audio.master_volume,
+  audio.vad_mode (auto|manual), audio.vad_sensitivity (0..1),
+  audio.vad_threshold_db, audio.vad_hangover_ms, audio.speech_dsp_enabled (true|false),
+  audio.master_volume,
   hotkeys.push_to_talk, hotkeys.toggle_input_mute, hotkeys.toggle_output_mute,
   hotkeys.whisper, hotkeys.custom.<action>,
   logging.level (error|warn|info|debug), logging.debug_packets, logging.file_path,
@@ -834,6 +836,14 @@ func applySettingKeyValue(cfg *storage.Settings, key, val string) error {
 		cfg.Audio.OutputDevice = val
 	case "audio.capture_mode":
 		cfg.Audio.CaptureMode = storage.CaptureMode(val)
+	case "audio.vad_mode":
+		cfg.Audio.VADMode = storage.VADMode(val)
+	case "audio.vad_sensitivity":
+		v, err := strconv.ParseFloat(val, 64)
+		if err != nil {
+			return fmt.Errorf("parse float %q: %w", val, err)
+		}
+		cfg.Audio.VADSensitivity = v
 	case "audio.vad_threshold_db":
 		v, err := strconv.ParseFloat(val, 64)
 		if err != nil {
@@ -846,6 +856,12 @@ func applySettingKeyValue(cfg *storage.Settings, key, val string) error {
 			return fmt.Errorf("parse int %q: %w", val, err)
 		}
 		cfg.Audio.VADHangoverMs = v
+	case "audio.speech_dsp_enabled":
+		v, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("parse bool %q: %w", val, err)
+		}
+		cfg.Audio.SpeechDSPEnabled = v
 	case "audio.master_volume":
 		v, err := strconv.ParseFloat(val, 64)
 		if err != nil {

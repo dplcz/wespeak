@@ -6,26 +6,56 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thesyncim/gopus"
+
 	"ts3client/protocol"
 	"ts3client/storage"
 	"ts3client/voice/codec"
 	vproto "ts3client/voice/protocol"
 )
 
-const minLevelDB = -120.0
+const (
+	minLevelDB = -120.0
 
-// Preprocessor is an optional TX DSP hook invoked before VAD evaluation and Opus encoding
-// (reserved for future Noise Suppression / Automatic Gain Control plugins).
+	// DefaultVADThresholdDB is the default manual VAD speech-open energy threshold in dBFS.
+	DefaultVADThresholdDB = -45.0
+	// DefaultVADSensitivity is the balanced default sensitivity (0.0..1.0) for Automatic VAD.
+	DefaultVADSensitivity = 0.5
+	// DefaultVADHangover is the default post-speech hold duration before sending EOS.
+	DefaultVADHangover = 500 * time.Millisecond
+	// DefaultVADHysteresisDB lowers the manual VAD hold threshold while already speaking so soft
+	// consonants and unstressed syllables stay continuous without mid-sentence cutouts.
+	DefaultVADHysteresisDB = 6.0
+	// DefaultVADPreRollFrames buffers 60 ms (3 * 20 ms) of audio prior to VAD onset so initial
+	// consonants are preserved instead of clipped when speech begins.
+	DefaultVADPreRollFrames = 3
+	// DefaultEncoderIdleReset keeps the Opus encoder state warm across short pauses and only
+	// resets codec history after extended silence.
+	DefaultEncoderIdleReset = 1500 * time.Millisecond
+
+	maxVADPreRollFrames   = 8
+	preRollSilenceFloorDB = -90.0
+	autoVADMinFloorDB     = -74.0
+	autoVADWarmupFrames   = 10 // ~200 ms warm-up for Opus's neural SpeechDetector
+	fadeInSamplesPerCh    = 480 // 10 ms @ 48 kHz
+	fadeOutSamplesPerCh   = codec.FrameSamplesPerChannel
+	maxNormalFrameStep    = 35 * time.Millisecond
+)
+
+// Preprocessor is an optional TX DSP hook invoked during TX processing
+// (see TwoStagePreprocessor and SpeechPreprocessor for decoupled pre-VAD HPF + post-VAD AGC).
 type Preprocessor interface {
 	Process(pcm []float32, channels int)
 }
 
-// AudioLevel reports real-time TX microphone energy in dBFS.
+// AudioLevel reports real-time TX microphone energy, estimated noise floor, and speech probability.
 type AudioLevel struct {
-	RMSDB      float64 `json:"rmsDb"`
-	PeakDB     float64 `json:"peakDb"`
-	Active     bool    `json:"active"`
-	Whispering bool    `json:"whispering"`
+	RMSDB        float64 `json:"rmsDb"`
+	PeakDB       float64 `json:"peakDb"`
+	NoiseFloorDB float64 `json:"noiseFloorDb"`
+	SpeechProb   float64 `json:"speechProb"`
+	Active       bool    `json:"active"`
+	Whispering   bool    `json:"whispering"`
 }
 
 // ComputeAudioLevel computes RMS and Peak levels in dBFS ([-120, 0]) for float32 PCM.
@@ -46,6 +76,21 @@ func ComputeAudioLevel(pcm []float32) (rmsDB, peakDB float64) {
 	return linearToDB(rms), linearToDB(peak)
 }
 
+// AutoVADDynamicThresholdDB returns the indicative SNR-based trigger level (dBFS) for UI meters
+// given the current estimated noise floor and automatic VAD sensitivity [0.0, 1.0].
+func AutoVADDynamicThresholdDB(noiseFloorDB, sensitivity float64) float64 {
+	sens := clampFloat64(sensitivity, 0.0, 1.0)
+	snrOpen := 9.0 - 6.0*sens
+	thr := noiseFloorDB + snrOpen*0.5
+	if thr < autoVADMinFloorDB {
+		thr = autoVADMinFloorDB
+	}
+	if thr > 0 {
+		thr = 0
+	}
+	return thr
+}
+
 func linearToDB(v float64) float64 {
 	if v <= 1e-6 {
 		return minLevelDB
@@ -62,14 +107,20 @@ func linearToDB(v float64) float64 {
 
 // TXConfig configures the TX voice processor.
 type TXConfig struct {
-	CaptureMode    storage.CaptureMode
-	VADThresholdDB float64
-	VADHangover    time.Duration
-	Codec          protocol.Codec
-	Quality        uint8
-	QualitySet     bool
-	Encrypted      bool
-	Preprocessor   Preprocessor
+	CaptureMode      storage.CaptureMode
+	VADMode          storage.VADMode // Empty defaults to VADModeManual if VADThresholdDB != 0, else VADModeAuto
+	VADSensitivity   float64         // Automatic VAD sensitivity in [0.0, 1.0] (default 0.5 when VADSensitivitySet is false)
+	VADSensitivitySet bool
+	VADThresholdDB   float64
+	VADHangover      time.Duration
+	VADHysteresisDB  float64       // 0 defaults to DefaultVADHysteresisDB (6 dB); < 0 disables hysteresis
+	VADPreRollFrames int           // 0 defaults to DefaultVADPreRollFrames (3 = 60 ms); < 0 disables pre-roll
+	EncoderIdleReset time.Duration // 0 defaults to DefaultEncoderIdleReset (1500 ms); < 0 resets immediately on EOS
+	Codec            protocol.Codec
+	Quality          uint8
+	QualitySet       bool
+	Encrypted        bool
+	Preprocessor     Preprocessor
 }
 
 // TXPacket is a ready-to-send encoded voice or whisper packet produced by TXProcessor.
@@ -86,20 +137,32 @@ type TXPacket struct {
 // TXResult is produced for every 20ms captured PCM frame.
 type TXResult struct {
 	Level   AudioLevel
-	Packets []TXPacket // 0, 1, or 2 packets (2 when switching directly between normal Voice and Whisper)
+	Packets []TXPacket // 0, 1, or more packets (e.g. pre-roll onset frames or Voice<->Whisper EOS switch)
 }
 
-// TXProcessor drives microphone level metering, VAD/PTT/Continuous gating, Whisper routing,
-// Opus encoding, and TS3 empty end-of-stream frame generation.
+type preRollSlot struct {
+	pcm   []float32
+	chans int
+	rmsDB float64
+}
+
+// TXProcessor drives microphone level metering, Automatic/Manual VAD, PTT/Continuous gating,
+// Whisper routing, pre-roll onset preservation, smooth fade-in/out envelopes, Opus encoding,
+// and TS3 empty end-of-stream frame generation.
 type TXProcessor struct {
 	mu sync.Mutex
 
-	mode           storage.CaptureMode
-	vadThresholdDB float64
-	vadHangover    time.Duration
-	inputMuted     bool
-	outputMuted    bool // Deafen: suppresses TX locally without mutating server client_input_muted
-	pttActive      bool
+	mode            storage.CaptureMode
+	vadMode         storage.VADMode
+	vadSensitivity  float64
+	vadThresholdDB  float64
+	vadHysteresisDB float64
+	vadHangover     time.Duration
+	preRollCap      int
+	encIdleReset    time.Duration
+	inputMuted      bool
+	outputMuted     bool // Deafen: suppresses TX locally without mutating server client_input_muted
+	pttActive       bool
 
 	whisperTarget *vproto.WhisperTarget
 	whisperActive bool
@@ -110,16 +173,36 @@ type TXProcessor struct {
 	preproc      Preprocessor
 
 	enc       codec.Encoder
+	speechDet *gopus.SpeechDetector
+	detFrames uint64
 	seq       *vproto.VoiceSequence
 	pktBuf    []byte
 	adaptBuf  []float32
-	lastVoice time.Time
+	fadeBuf   []float32
+	dspBuf    []float32
+	detBuf    []float32
+
+	hasNoiseFloor   bool
+	noiseFloorDB    float64
+	nonSpeechStreak int
+	autoOnsetStreak int
+	vadActive       bool
+	hangoverElapsed   time.Duration
+	lastFrameTime     time.Time
+	lastBurstEnd      time.Time
+	fadedOutPrev      bool
+
+	preRoll      []preRollSlot
+	preRollHead  int
+	preRollCount int
 
 	transmitting  bool
 	txWasWhisper  bool
 	txLastTarget  *vproto.WhisperTarget
 	txLastCodec   protocol.Codec
 	txLastEncrypt bool
+
+	encoderResets uint64 // Diagnostics/testing counter for deferred Opus encoder resets
 }
 
 // NewTXProcessor creates a TXProcessor initialized with cfg.
@@ -128,13 +211,48 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 	if mode == "" {
 		mode = storage.CaptureModeVAD
 	}
+	vadMode := cfg.VADMode
+	if vadMode == "" {
+		if cfg.VADThresholdDB != 0 {
+			vadMode = storage.VADModeManual
+		} else {
+			vadMode = storage.VADModeAuto
+		}
+	}
+	sens := cfg.VADSensitivity
+	if !cfg.VADSensitivitySet && sens == 0 {
+		sens = DefaultVADSensitivity
+	}
+	sens = clampFloat64(sens, 0.0, 1.0)
+
 	vadDB := cfg.VADThresholdDB
 	if vadDB == 0 {
-		vadDB = -45.0
+		vadDB = DefaultVADThresholdDB
+	}
+	hystDB := cfg.VADHysteresisDB
+	if hystDB == 0 {
+		hystDB = DefaultVADHysteresisDB
+	} else if hystDB < 0 {
+		hystDB = 0
 	}
 	hangover := cfg.VADHangover
 	if hangover < 0 {
-		hangover = 300 * time.Millisecond
+		hangover = DefaultVADHangover
+	}
+	preRollCap := cfg.VADPreRollFrames
+	if preRollCap == 0 {
+		preRollCap = DefaultVADPreRollFrames
+	} else if preRollCap < 0 {
+		preRollCap = 0
+	}
+	if preRollCap > maxVADPreRollFrames {
+		preRollCap = maxVADPreRollFrames
+	}
+	idleReset := cfg.EncoderIdleReset
+	if idleReset == 0 {
+		idleReset = DefaultEncoderIdleReset
+	} else if idleReset < 0 {
+		idleReset = 0
 	}
 	chCodec := cfg.Codec
 	if chCodec == 0 {
@@ -144,17 +262,39 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 	if !cfg.QualitySet && quality == 0 {
 		quality = codec.DefaultQuality
 	}
+
+	var preRoll []preRollSlot
+	if preRollCap > 0 {
+		preRoll = make([]preRollSlot, preRollCap)
+		for i := range preRoll {
+			preRoll[i].pcm = make([]float32, StereoFrameSamples)
+		}
+	}
+
+	det, _ := gopus.NewSpeechDetector(codec.SampleRate)
+
 	return &TXProcessor{
-		mode:           mode,
-		vadThresholdDB: vadDB,
-		vadHangover:    hangover,
-		channelCodec:   chCodec,
-		quality:        quality,
-		encrypted:      cfg.Encrypted,
-		preproc:        cfg.Preprocessor,
-		seq:            vproto.NewVoiceSequence(1),
-		pktBuf:         make([]byte, vproto.MaxC2SVoiceDataSize),
-		adaptBuf:       make([]float32, StereoFrameSamples),
+		mode:            mode,
+		vadMode:         vadMode,
+		vadSensitivity:  sens,
+		vadThresholdDB:  vadDB,
+		vadHysteresisDB: hystDB,
+		vadHangover:     hangover,
+		preRollCap:      preRollCap,
+		encIdleReset:    idleReset,
+		channelCodec:    chCodec,
+		quality:         quality,
+		encrypted:       cfg.Encrypted,
+		preproc:         cfg.Preprocessor,
+		speechDet:       det,
+		seq:             vproto.NewVoiceSequence(1),
+		pktBuf:          make([]byte, vproto.MaxC2SVoiceDataSize),
+		adaptBuf:        make([]float32, StereoFrameSamples),
+		fadeBuf:         make([]float32, StereoFrameSamples),
+		dspBuf:          make([]float32, StereoFrameSamples),
+		detBuf:          make([]float32, codec.FrameSamplesPerChannel),
+		noiseFloorDB:    -65.0,
+		preRoll:         preRoll,
 	}
 }
 
@@ -171,6 +311,9 @@ func (p *TXProcessor) SetChannelAudio(c protocol.Codec, quality uint8, encrypted
 	p.encrypted = encrypted
 
 	if codecChanged {
+		p.clearPreRollLocked()
+		p.vadActive = false
+		p.hangoverElapsed = 0
 		if p.enc != nil {
 			_ = p.enc.Close()
 			p.enc = nil
@@ -185,7 +328,12 @@ func (p *TXProcessor) SetChannelAudio(c protocol.Codec, quality uint8, encrypted
 // SetCaptureMode switches between VAD, PTT, and Continuous transmission modes.
 func (p *TXProcessor) SetCaptureMode(mode storage.CaptureMode) {
 	p.mu.Lock()
-	p.mode = mode
+	if p.mode != mode {
+		p.mode = mode
+		p.vadActive = false
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	}
 	p.mu.Unlock()
 }
 
@@ -196,7 +344,7 @@ func (p *TXProcessor) CaptureMode() storage.CaptureMode {
 	return p.mode
 }
 
-// SetVAD configures the VAD energy threshold (dBFS) and hangover duration.
+// SetVAD configures manual VAD energy threshold (dBFS) and hangover duration.
 func (p *TXProcessor) SetVAD(thresholdDB float64, hangover time.Duration) {
 	p.mu.Lock()
 	p.vadThresholdDB = thresholdDB
@@ -205,6 +353,51 @@ func (p *TXProcessor) SetVAD(thresholdDB float64, hangover time.Duration) {
 	}
 	p.vadHangover = hangover
 	p.mu.Unlock()
+}
+
+// SetVADMode switches between Automatic (neural + adaptive SNR) and Manual (fixed dBFS gate) VAD
+// and updates Automatic VAD sensitivity in [0.0, 1.0].
+func (p *TXProcessor) SetVADMode(mode storage.VADMode, sensitivity float64) {
+	if mode != storage.VADModeAuto && mode != storage.VADModeManual {
+		mode = storage.VADModeAuto
+	}
+	p.mu.Lock()
+	if p.vadMode != mode {
+		p.vadMode = mode
+		p.vadActive = false
+		p.autoOnsetStreak = 0
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	}
+	p.vadSensitivity = clampFloat64(sensitivity, 0.0, 1.0)
+	p.mu.Unlock()
+}
+
+// VADSettings returns the current VAD mode, auto sensitivity, manual threshold, and hangover.
+func (p *TXProcessor) VADSettings() (mode storage.VADMode, sensitivity float64, thresholdDB float64, hangover time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.vadMode, p.vadSensitivity, p.vadThresholdDB, p.vadHangover
+}
+
+// ResetNoiseEstimate clears the adaptive noise floor and neural speech detector state (e.g. on mic switch).
+func (p *TXProcessor) ResetNoiseEstimate() {
+	p.mu.Lock()
+	p.hasNoiseFloor = false
+	p.noiseFloorDB = -65.0
+	p.nonSpeechStreak = 0
+	p.detFrames = 0
+	if p.speechDet != nil {
+		p.speechDet.Reset()
+	}
+	p.mu.Unlock()
+}
+
+// NoiseFloorDB returns the current estimated stationary noise floor in dBFS.
+func (p *TXProcessor) NoiseFloorDB() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.noiseFloorDB
 }
 
 // SetPTT sets the Push-To-Talk active state.
@@ -218,6 +411,11 @@ func (p *TXProcessor) SetPTT(active bool) {
 func (p *TXProcessor) SetInputMuted(muted bool) {
 	p.mu.Lock()
 	p.inputMuted = muted
+	if muted {
+		p.vadActive = false
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	}
 	p.mu.Unlock()
 }
 
@@ -225,6 +423,11 @@ func (p *TXProcessor) SetInputMuted(muted bool) {
 func (p *TXProcessor) SetOutputMuted(muted bool) {
 	p.mu.Lock()
 	p.outputMuted = muted
+	if muted {
+		p.vadActive = false
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	}
 	p.mu.Unlock()
 }
 
@@ -283,8 +486,16 @@ func (p *TXProcessor) IsTransmitting() (talking, whispering bool) {
 	return p.transmitting, p.transmitting && p.txWasWhisper
 }
 
+// EncoderResets returns how many times the Opus encoder was reset (diagnostics/tests).
+func (p *TXProcessor) EncoderResets() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.encoderResets
+}
+
 // ProcessFrame evaluates one 20ms captured PCM frame (960 * inputChannels float32 samples),
-// applies gating/VAD/PTT/Whisper logic, encodes with Opus when active, and produces TXPackets.
+// running HPF -> Automatic/Manual VAD (with pre-roll & hysteresis) -> post-VAD AGC/limiting ->
+// smooth fade envelopes -> Opus encoding -> TS3 packet / EOS emission.
 func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Time) (TXResult, error) {
 	if inputChannels != 1 && inputChannels != 2 {
 		return TXResult{}, fmt.Errorf("voice/pipeline: unsupported TX input channels %d", inputChannels)
@@ -297,54 +508,87 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.preproc != nil {
+	// Stage 1: Pre-VAD cleanup (two-stage DSP runs 80Hz HPF only; custom single-stage runs Process).
+	twoStage, isTwoStage := p.preproc.(TwoStagePreprocessor)
+	if isTwoStage {
+		twoStage.ProcessPreVAD(pcm, inputChannels)
+	} else if p.preproc != nil {
 		p.preproc.Process(pcm, inputChannels)
 	}
 
+	// Stage 2: Measure clean post-HPF levels, neural speech probability, and adaptive noise floor.
 	rmsDB, peakDB := ComputeAudioLevel(pcm)
+	frameStep := p.computeFrameStepLocked(now)
+	p.lastFrameTime = now
+
+	var speechProb float64
+	if p.vadMode == storage.VADModeAuto && p.speechDet != nil {
+		mono := p.monoForDetectorLocked(pcm, inputChannels)
+		if prob, err := p.speechDet.AnalyzeFloat32(mono); err == nil {
+			speechProb = float64(prob)
+		}
+		p.detFrames++
+	}
+
+	p.updateNoiseFloorLocked(rmsDB, speechProb)
+	snrDB := rmsDB - p.noiseFloorDB
 
 	blocked := p.inputMuted || p.outputMuted || !codec.IsOpusCodec(p.channelCodec)
 
+	// Stage 3: Gating decision (Whisper / Continuous / PTT / Auto VAD / Manual VAD).
 	var wantTX bool
 	var wantWhisper bool
 	var activeTarget *vproto.WhisperTarget
+	var useVADPreRoll bool
+	var fadeOutTail bool
 
-	if !blocked {
-		if p.whisperActive && p.whisperTarget != nil {
+	if blocked {
+		p.vadActive = false
+		p.autoOnsetStreak = 0
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	} else if p.whisperActive && p.whisperTarget != nil {
+		wantTX = true
+		wantWhisper = true
+		cp := p.whisperTarget.Clone()
+		activeTarget = &cp
+		p.vadActive = false
+		p.hangoverElapsed = 0
+		p.clearPreRollLocked()
+	} else {
+		switch p.mode {
+		case storage.CaptureModeContinuous:
 			wantTX = true
-			wantWhisper = true
-			cp := p.whisperTarget.Clone()
-			activeTarget = &cp
-		} else {
-			switch p.mode {
-			case storage.CaptureModeContinuous:
-				wantTX = true
-			case storage.CaptureModePTT:
-				wantTX = p.pttActive
-			default: // CaptureModeVAD
-				if rmsDB >= p.vadThresholdDB {
-					p.lastVoice = now
-					wantTX = true
-				} else if !p.lastVoice.IsZero() && now.Sub(p.lastVoice) < p.vadHangover {
-					wantTX = true
-				}
-			}
+			p.clearPreRollLocked()
+		case storage.CaptureModePTT:
+			wantTX = p.pttActive
+			p.clearPreRollLocked()
+		default: // CaptureModeVAD
+			wantTX, useVADPreRoll, fadeOutTail = p.evalVADLocked(rmsDB, snrDB, speechProb, frameStep)
 		}
 	}
 
 	res := TXResult{
 		Level: AudioLevel{
-			RMSDB:      rmsDB,
-			PeakDB:     peakDB,
-			Active:     wantTX,
-			Whispering: wantTX && wantWhisper,
+			RMSDB:        rmsDB,
+			PeakDB:       peakDB,
+			NoiseFloorDB: p.noiseFloorDB,
+			SpeechProb:   speechProb,
+			Active:       wantTX,
+			Whispering:   wantTX && wantWhisper,
 		},
 	}
 
 	if !wantTX {
 		if p.transmitting {
 			res.Packets = append(res.Packets, p.buildEOSLocked())
-			p.endBurstLocked()
+			p.endBurstLocked(now, false)
+		}
+		if !blocked && p.mode == storage.CaptureModeVAD {
+			p.pushPreRollLocked(pcm, inputChannels, rmsDB)
+		}
+		if isTwoStage {
+			twoStage.StepIdle()
 		}
 		return res, nil
 	}
@@ -352,45 +596,73 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	// If switching cleanly between normal Voice and VoiceWhisper mid-burst, close the old stream first.
 	if p.transmitting && p.txWasWhisper != wantWhisper {
 		res.Packets = append(res.Packets, p.buildEOSLocked())
-		p.endBurstLocked()
+		p.endBurstLocked(now, true)
 	}
+
+	startingBurst := !p.transmitting
 
 	enc, err := p.ensureEncoderLocked()
 	if err != nil {
 		return res, err
 	}
 
-	encChans := enc.Channels()
-	encInput := p.adaptChannelsLocked(pcm, inputChannels, encChans)
-
-	maxData := vproto.MaxC2SVoiceDataSize
-	if wantWhisper && activeTarget != nil {
-		maxData = activeTarget.MaxDataSize()
-	}
-	if maxData <= 0 {
-		return res, vproto.ErrPayloadTooLarge
-	}
-	if maxData > len(p.pktBuf) {
-		maxData = len(p.pktBuf)
+	// Deferred encoder reset: keep codec state warm across short intra-sentence pauses,
+	// resetting only after extended silence (or when immediate reset is configured).
+	if startingBurst && !p.lastBurstEnd.IsZero() {
+		if p.encIdleReset == 0 || now.Sub(p.lastBurstEnd) >= p.encIdleReset {
+			enc.Reset()
+			p.encoderResets++
+		}
 	}
 
-	n, err := enc.EncodeFloat32(encInput, p.pktBuf[:maxData])
+	fadeInPending := startingBurst || p.fadedOutPrev
+	p.fadedOutPrev = false
+
+	// Stage 4: Flush buffered pre-roll onset frames (post-VAD AGC + fade-in on very first frame).
+	if startingBurst && useVADPreRoll && p.preRollCount > 0 {
+		preFrames := p.collectPreRollLocked()
+		for _, pf := range preFrames {
+			nSamp := codec.FrameSamplesPerChannel * pf.chans
+			framePCM := p.dspBuf[:nSamp]
+			copy(framePCM, pf.pcm[:nSamp])
+			if isTwoStage {
+				twoStage.ProcessPostVAD(framePCM, pf.chans, true, speechProb, p.noiseFloorDB)
+			}
+			if fadeInPending {
+				framePCM = p.copyWithFadeInLocked(framePCM, pf.chans)
+				fadeInPending = false
+			}
+			pkt, encErr := p.encodePacketLocked(enc, framePCM, pf.chans, wantWhisper, activeTarget)
+			if encErr != nil {
+				return res, encErr
+			}
+			res.Packets = append(res.Packets, pkt)
+		}
+		p.clearPreRollLocked()
+	}
+
+	// Stage 5: Apply post-VAD AGC & limiting + fade envelopes to current frame, then Opus encode.
+	curPCM := pcm
+	if isTwoStage {
+		curPCM = p.dspBuf[:wantSamples]
+		copy(curPCM, pcm[:wantSamples])
+		twoStage.ProcessPostVAD(curPCM, inputChannels, true, speechProb, p.noiseFloorDB)
+	}
+	switch {
+	case fadeInPending && fadeOutTail:
+		curPCM = p.copyWithFadeInLocked(curPCM, inputChannels)
+		applyHalfCosineFadeOutInPlace(curPCM, inputChannels, fadeOutSamplesPerCh)
+		p.fadedOutPrev = true
+	case fadeInPending:
+		curPCM = p.copyWithFadeInLocked(curPCM, inputChannels)
+	case fadeOutTail:
+		curPCM = p.copyWithFadeOutLocked(curPCM, inputChannels)
+		p.fadedOutPrev = true
+	}
+
+	pkt, err := p.encodePacketLocked(enc, curPCM, inputChannels, wantWhisper, activeTarget)
 	if err != nil {
-		return res, fmt.Errorf("voice/pipeline: opus encode: %w", err)
-	}
-
-	payloadCopy := make([]byte, n)
-	copy(payloadCopy, p.pktBuf[:n])
-
-	vid := p.seq.Next()
-	pkt := TXPacket{
-		VoiceID:       vid,
-		Codec:         p.channelCodec,
-		Data:          payloadCopy,
-		EndOfStream:   false,
-		Encrypted:     p.encrypted,
-		IsWhisper:     wantWhisper,
-		WhisperTarget: activeTarget,
+		return res, err
 	}
 	res.Packets = append(res.Packets, pkt)
 
@@ -406,11 +678,14 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 func (p *TXProcessor) FlushEndOfStream() *TXPacket {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.vadActive = false
+	p.hangoverElapsed = 0
+	p.clearPreRollLocked()
 	if !p.transmitting {
 		return nil
 	}
 	pkt := p.buildEOSLocked()
-	p.endBurstLocked()
+	p.endBurstLocked(time.Now(), true)
 	return &pkt
 }
 
@@ -418,12 +693,286 @@ func (p *TXProcessor) FlushEndOfStream() *TXPacket {
 func (p *TXProcessor) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.clearPreRollLocked()
 	if p.enc != nil {
 		err := p.enc.Close()
 		p.enc = nil
 		return err
 	}
 	return nil
+}
+
+func (p *TXProcessor) evalVADLocked(rmsDB, snrDB, speechProb float64, frameStep time.Duration) (wantTX, usePreRoll, fadeOutTail bool) {
+	if p.vadMode == storage.VADModeAuto && p.speechDet != nil {
+		sens := p.vadSensitivity
+		probOpen := 0.65 - 0.35*sens
+		snrOpen := 9.0 - 6.0*sens
+		probHold := probOpen * 0.55
+		snrHold := math.Max(2.0, snrOpen*0.45)
+		aboveFloor := rmsDB > autoVADMinFloorDB
+		warmed := p.detFrames >= autoVADWarmupFrames
+
+		if !p.vadActive {
+			neuralOpen := speechProb >= probOpen && snrDB >= snrOpen*0.5
+			warmupFastOpen := !warmed && snrDB >= snrOpen+3.0 && rmsDB > -65.0
+			loudSpeechFastOpen := warmed && snrDB >= snrOpen+6.0 && speechProb >= probOpen*0.55 && rmsDB > -65.0
+			if aboveFloor && (neuralOpen || warmupFastOpen || loudSpeechFastOpen) {
+				// Require 2 consecutive qualifying frames (40 ms) to reject isolated keyboard/mouse
+				// clicks; frame 1 is preserved in preRoll so zero onset audio is lost when frame 2 confirms.
+				p.autoOnsetStreak++
+				if p.autoOnsetStreak >= 2 {
+					p.autoOnsetStreak = 0
+					p.vadActive = true
+					p.hangoverElapsed = 0
+					return true, true, false
+				}
+				return false, false, false
+			}
+			p.autoOnsetStreak = 0
+			return false, false, false
+		}
+
+		// Already active: require neural speech evidence (or moderate speech probability + clear SNR)
+		// to refresh hangover so a newly turned-on loud fan/white noise (prob ~0.01) can never lock VAD open;
+		// brief unvoiced consonants (40-150ms) are smoothly bridged by the 500ms hangover window.
+		if aboveFloor && (speechProb >= probHold || (speechProb >= probHold*0.5 && snrDB >= snrHold)) {
+			p.hangoverElapsed = 0
+			return true, false, false
+		}
+		return p.advanceHangoverLocked(frameStep)
+	}
+
+	// Classic Manual Volume Gate with dual-threshold hysteresis.
+	if !p.vadActive {
+		if rmsDB >= p.vadThresholdDB {
+			p.vadActive = true
+			p.hangoverElapsed = 0
+			return true, true, false
+		}
+		return false, false, false
+	}
+
+	holdDB := p.vadThresholdDB - p.vadHysteresisDB
+	if rmsDB >= holdDB {
+		p.hangoverElapsed = 0
+		return true, false, false
+	}
+	return p.advanceHangoverLocked(frameStep)
+}
+
+func (p *TXProcessor) advanceHangoverLocked(frameStep time.Duration) (wantTX, usePreRoll, fadeOutTail bool) {
+	p.hangoverElapsed += frameStep
+	if p.hangoverElapsed < p.vadHangover {
+		fadeOut := p.vadHangover >= 2*codec.FrameDuration && p.hangoverElapsed+codec.FrameDuration >= p.vadHangover
+		return true, false, fadeOut
+	}
+	p.vadActive = false
+	p.hangoverElapsed = 0
+	return false, false, false
+}
+
+func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64) {
+	if rmsDB <= -100.0 {
+		// Ignore digital silence so hardware SILENT frames don't drag noise floor to -120 dBFS.
+		return
+	}
+	if !p.hasNoiseFloor {
+		p.noiseFloorDB = clampFloat64(rmsDB, -82.0, -40.0)
+		p.hasNoiseFloor = true
+		return
+	}
+
+	if rmsDB < p.noiseFloorDB {
+		p.noiseFloorDB += 0.25 * (rmsDB - p.noiseFloorDB)
+		p.nonSpeechStreak = 0
+	} else if !p.vadActive {
+		if p.vadMode == storage.VADModeAuto && p.speechDet != nil && p.detFrames >= autoVADWarmupFrames && speechProb < 0.20 {
+			// Require >= 5 consecutive non-speech frames (~100 ms) so isolated keyboard clicks do not
+			// raise the floor, while a newly turned-on fan or AC adapts smoothly.
+			p.nonSpeechStreak++
+			if p.nonSpeechStreak >= 5 {
+				p.noiseFloorDB += 0.025 * (rmsDB - p.noiseFloorDB)
+			}
+		} else if rmsDB < p.noiseFloorDB+8.0 && speechProb < 0.35 {
+			p.nonSpeechStreak = 0
+			p.noiseFloorDB += 0.015 * (rmsDB - p.noiseFloorDB)
+		} else {
+			p.nonSpeechStreak = 0
+		}
+	} else {
+		p.nonSpeechStreak = 0
+	}
+
+	p.noiseFloorDB = clampFloat64(p.noiseFloorDB, -85.0, -35.0)
+}
+
+func (p *TXProcessor) monoForDetectorLocked(pcm []float32, chans int) []float32 {
+	if chans == 1 {
+		return pcm[:codec.FrameSamplesPerChannel]
+	}
+	out := p.detBuf[:codec.FrameSamplesPerChannel]
+	for i := 0; i < codec.FrameSamplesPerChannel; i++ {
+		out[i] = 0.5 * (pcm[i*2] + pcm[i*2+1])
+	}
+	return out
+}
+
+func (p *TXProcessor) computeFrameStepLocked(now time.Time) time.Duration {
+	if p.lastFrameTime.IsZero() || now.IsZero() {
+		return codec.FrameDuration
+	}
+	dt := now.Sub(p.lastFrameTime)
+	if dt > maxNormalFrameStep {
+		return dt
+	}
+	return codec.FrameDuration
+}
+
+func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB float64) {
+	if p.preRollCap == 0 {
+		return
+	}
+	n := codec.FrameSamplesPerChannel * chans
+	var slotIdx int
+	if p.preRollCount < p.preRollCap {
+		slotIdx = (p.preRollHead + p.preRollCount) % p.preRollCap
+		p.preRollCount++
+	} else {
+		slotIdx = p.preRollHead
+		p.preRollHead = (p.preRollHead + 1) % p.preRollCap
+	}
+	copy(p.preRoll[slotIdx].pcm[:n], pcm[:n])
+	p.preRoll[slotIdx].chans = chans
+	p.preRoll[slotIdx].rmsDB = rmsDB
+}
+
+func (p *TXProcessor) collectPreRollLocked() []preRollSlot {
+	if p.preRollCount == 0 {
+		return nil
+	}
+	ordered := make([]preRollSlot, 0, p.preRollCount)
+	startEmitting := false
+	for i := 0; i < p.preRollCount; i++ {
+		slot := p.preRoll[(p.preRollHead+i)%p.preRollCap]
+		// Skip leading dead-zero frames (e.g. WASAPI SILENT buffers or synthetic zero silence),
+		// emitting from the earliest non-silent onset frame onward.
+		if !startEmitting && slot.rmsDB <= preRollSilenceFloorDB {
+			continue
+		}
+		startEmitting = true
+		ordered = append(ordered, slot)
+	}
+	return ordered
+}
+
+func (p *TXProcessor) clearPreRollLocked() {
+	p.preRollHead = 0
+	p.preRollCount = 0
+}
+
+func (p *TXProcessor) copyWithFadeInLocked(pcm []float32, chans int) []float32 {
+	n := codec.FrameSamplesPerChannel * chans
+	out := p.fadeBuf[:n]
+	copy(out, pcm[:n])
+	applyHalfCosineFadeInInPlace(out, chans, fadeInSamplesPerCh)
+	return out
+}
+
+func (p *TXProcessor) copyWithFadeOutLocked(pcm []float32, chans int) []float32 {
+	n := codec.FrameSamplesPerChannel * chans
+	out := p.fadeBuf[:n]
+	copy(out, pcm[:n])
+	applyHalfCosineFadeOutInPlace(out, chans, fadeOutSamplesPerCh)
+	return out
+}
+
+func applyHalfCosineFadeInInPlace(pcm []float32, chans, rampFrames int) {
+	frames := len(pcm) / chans
+	if rampFrames > frames {
+		rampFrames = frames
+	}
+	if rampFrames <= 1 {
+		return
+	}
+	inv := math.Pi / float64(rampFrames)
+	if chans == 1 {
+		for i := 0; i < rampFrames; i++ {
+			w := float32(0.5 * (1.0 - math.Cos(float64(i)*inv)))
+			pcm[i] *= w
+		}
+		return
+	}
+	for i := 0; i < rampFrames; i++ {
+		w := float32(0.5 * (1.0 - math.Cos(float64(i)*inv)))
+		idx := i * 2
+		pcm[idx] *= w
+		pcm[idx+1] *= w
+	}
+}
+
+func applyHalfCosineFadeOutInPlace(pcm []float32, chans, rampFrames int) {
+	frames := len(pcm) / chans
+	if rampFrames > frames {
+		rampFrames = frames
+	}
+	if rampFrames <= 1 {
+		return
+	}
+	start := frames - rampFrames
+	inv := math.Pi / float64(rampFrames-1)
+	if chans == 1 {
+		for i := 0; i < rampFrames; i++ {
+			w := float32(0.5 * (1.0 + math.Cos(float64(i)*inv)))
+			pcm[start+i] *= w
+		}
+		return
+	}
+	for i := 0; i < rampFrames; i++ {
+		w := float32(0.5 * (1.0 + math.Cos(float64(i)*inv)))
+		idx := (start + i) * 2
+		pcm[idx] *= w
+		pcm[idx+1] *= w
+	}
+}
+
+func (p *TXProcessor) encodePacketLocked(enc codec.Encoder, pcm []float32, inputChannels int, wantWhisper bool, activeTarget *vproto.WhisperTarget) (TXPacket, error) {
+	encChans := enc.Channels()
+	encInput := p.adaptChannelsLocked(pcm, inputChannels, encChans)
+
+	maxData := vproto.MaxC2SVoiceDataSize
+	if wantWhisper && activeTarget != nil {
+		maxData = activeTarget.MaxDataSize()
+	}
+	if maxData <= 0 {
+		return TXPacket{}, vproto.ErrPayloadTooLarge
+	}
+	if maxData > len(p.pktBuf) {
+		maxData = len(p.pktBuf)
+	}
+
+	n, err := enc.EncodeFloat32(encInput, p.pktBuf[:maxData])
+	if err != nil {
+		return TXPacket{}, fmt.Errorf("voice/pipeline: opus encode: %w", err)
+	}
+
+	payloadCopy := make([]byte, n)
+	copy(payloadCopy, p.pktBuf[:n])
+
+	var targetCopy *vproto.WhisperTarget
+	if activeTarget != nil {
+		cp := activeTarget.Clone()
+		targetCopy = &cp
+	}
+
+	return TXPacket{
+		VoiceID:       p.seq.Next(),
+		Codec:         p.channelCodec,
+		Data:          payloadCopy,
+		EndOfStream:   false,
+		Encrypted:     p.encrypted,
+		IsWhisper:     wantWhisper,
+		WhisperTarget: targetCopy,
+	}, nil
 }
 
 func (p *TXProcessor) ensureEncoderLocked() (codec.Encoder, error) {
@@ -484,11 +1033,15 @@ func (p *TXProcessor) buildEOSLocked() TXPacket {
 	}
 }
 
-func (p *TXProcessor) endBurstLocked() {
+func (p *TXProcessor) endBurstLocked(now time.Time, forceReset bool) {
 	p.transmitting = false
 	p.txWasWhisper = false
 	p.txLastTarget = nil
-	if p.enc != nil {
+	p.fadedOutPrev = false
+	p.lastBurstEnd = now
+	if forceReset && p.enc != nil {
 		p.enc.Reset()
+		p.encoderResets++
+		p.lastBurstEnd = time.Time{}
 	}
 }

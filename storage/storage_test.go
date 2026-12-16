@@ -582,7 +582,7 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load defaults: %v", err)
 	}
-	if def.Audio.CaptureMode != CaptureModeVAD || def.Audio.VADHangoverMs != 300 || def.Audio.MasterVolume != 1.0 || def.Logging.Level != "info" {
+	if def.Audio.CaptureMode != CaptureModeVAD || def.Audio.VADMode != VADModeAuto || def.Audio.VADSensitivity != 0.5 || def.Audio.VADHangoverMs != 500 || def.Audio.SpeechDSPEnabled || def.Audio.MasterVolume != 1.0 || def.Logging.Level != "info" {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
@@ -590,8 +590,11 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	def.Audio.InputDevice = "USB Mic"
 	def.Audio.OutputDevice = "Studio Headphones"
 	def.Audio.CaptureMode = CaptureModePTT
+	def.Audio.VADMode = VADModeManual
+	def.Audio.VADSensitivity = 0.75
 	def.Audio.VADThresholdDB = -38.5
 	def.Audio.VADHangoverMs = 250
+	def.Audio.SpeechDSPEnabled = true
 	def.Audio.MasterVolume = 1.25
 	def.Hotkeys.PushToTalk = "CapsLock"
 	def.Hotkeys.ToggleInputMute = "Ctrl+M"
@@ -630,8 +633,11 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	if got.Audio.InputDevice != "USB Mic" ||
 		got.Audio.OutputDevice != "Studio Headphones" ||
 		got.Audio.CaptureMode != CaptureModePTT ||
+		got.Audio.VADMode != VADModeManual ||
+		got.Audio.VADSensitivity != 0.75 ||
 		got.Audio.VADThresholdDB != -38.5 ||
 		got.Audio.VADHangoverMs != 250 ||
+		!got.Audio.SpeechDSPEnabled ||
 		got.Audio.MasterVolume != 1.25 ||
 		got.Audio.UserVolumes["uid_friend_1"] != 1.5 ||
 		len(got.Audio.UserVolumes) != 1 ||
@@ -668,7 +674,7 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load partial settings: %v", err)
 	}
-	if partial.Audio.InputDevice != "Mic2" || partial.Audio.CaptureMode != CaptureModeVAD || partial.Audio.VADHangoverMs != 300 {
+	if partial.Audio.InputDevice != "Mic2" || partial.Audio.CaptureMode != CaptureModeVAD || partial.Audio.VADMode != VADModeAuto || partial.Audio.VADSensitivity != 0.5 || partial.Audio.VADHangoverMs != 500 {
 		t.Fatalf("partial settings did not inherit defaults: %+v", partial)
 	}
 

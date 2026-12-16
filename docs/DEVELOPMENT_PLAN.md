@@ -209,7 +209,7 @@ ts3client/
 
 #### 4.2 纯 Go 零 CGO Opus 编解码实现（`voice/codec/`）
 - **最终选型（POC + Benchmark 锁定）**：采用纯 Go 实现的 **`github.com/thesyncim/gopus`（`v0.2.11`）**，全链路 `CGO_ENABLED=0`、原生支持 SILK / Hybrid / CELT 全模式及与官方 `libopus` 双向互通。
-- 抽象 `Encoder` / `Decoder` 接口并基于 `gopus` 封装：全管线统一 48kHz 交错 `float32` PCM（20ms = 960 样本/声道），支持 `OpusVoice`（Mono、`ApplicationVoIP`、`SignalVoice`，默认开启 In-Band FEC 10% 丢包预期、`Complexity=5`、关闭 DTX）与 `OpusMusic`（Stereo、`ApplicationAudio`、`SignalMusic`），按频道 `CodecQuality (0..10)` 动态调整目标码率与最大带宽（`OpusVoice`: `6~64 kbps`，`OpusMusic`: `16~128 kbps`），支持 PLC、In-Band FEC 恢复及状态化 `PCMSoftClip` 软限幅。
+- 抽象 `Encoder` / `Decoder` 接口并基于 `gopus` 封装：全管线统一 48kHz 交错 `float32` PCM（20ms = 960 样本/声道），支持 `OpusVoice`（Mono、`ApplicationVoIP`、`SignalVoice`，默认开启 In-Band FEC 3% 丢包预期、`Complexity=8`、关闭 DTX，确保 `Quality=6` 完整保留 20kHz Fullband 不降带宽）与 `OpusMusic`（Stereo、`ApplicationAudio`、`SignalMusic`），按频道 `CodecQuality (0..10)` 动态调整目标码率与最大带宽（`OpusVoice`: `8~80 kbps`，`Quality=6` 为 `40 kbps`；`OpusMusic`: `16~128 kbps`），支持 PLC、In-Band FEC 恢复及状态化 `PCMSoftClip` 软限幅。
 
 #### 4.3 跨平台零 CGO 音频设备采集与播放（`voice/audio/`）
 - 抽象平台无关接口：`DeviceManager`、`CaptureStream`、`PlaybackStream`，提供零锁 SPSC `Float32Ring` 环形缓冲、`FramePool` 帧池与纯 Go 多格式/声道/线性流式重采样器（`convert.go`），非 Windows 平台提供 `//go:build !windows` 占位实现以保证跨平台编译通过（后续可扩展 macOS / Linux 后端）。
@@ -222,8 +222,8 @@ ts3client/
 
 #### 4.4 语音处理管线与集成（`voice/pipeline/` + `voice/` + `client/` + `cmd/ts3cli/`）
 - **接收端（RX）**：按 `ClientId` 维护支持 16-bit `VId` 回绕的自适应 Jitter Buffer（20~60ms），优先利用下一帧 In-Band FEC 恢复单包丢失、不足时回退 Opus PLC，空闲超时自动回收解码器；多路立体声混音器支持每用户 UID 独立音量（`storage.AudioSettings.UserVolumes`）、主音量、防削波软限幅及对旧 Speex/CELT 编解码器的优雅告警跳过。
-- **发送端（TX）**：支持能量阈值 VAD（`VADThresholdDB` + `VADHangoverMs`）、PTT、持续发送模式，实时计算 RMS/Peak dBFS 电平并节流派发 `AudioLevelEvent`，Deafen（`OutputMuted`）本地阻断 TX 而不篡改服务端 `client_input_muted`，预留 `Preprocessor`（NS/AGC）扩展接口，完整支持 `NP=0`/`NP=1` Whisper 路由与正常/密语切换自动补发 EOS。
-- **`client/` & `cmd/ts3cli` 集成**：接入 `storage.AudioSettings`，支持 `-no-audio` / `-input-device` / `-output-device`、`ts3cli devices` 及 `/devices` `/voice` `/input` `/output` `/mode` `/vad` `/ptt` `/vol` `/whisper` 全套 REPL 语音交互命令。
+- **发送端（TX）**：支持 **Automatic VAD**（默认启用，融合 `gopus.SpeechDetector` 48kHz 神经网络语音概率 + 自适应底噪 SNR + 2 帧抗敲击确认）与 **Manual Volume Gate**（双阈值 6dB 滞回）双模式，配合 60ms Pre-roll 前导防吃字头、10ms 淡入 / 20ms 尾帧淡出、500ms 帧计数 hangover 与 1.5s 延迟 `enc.Reset()`；支持 PTT、持续发送模式，实时计算 RMS/Peak/NoiseFloor/SpeechProb 并节流派发 `AudioLevelEvent`，Deafen（`OutputMuted`）本地阻断 TX 而不篡改服务端 `client_input_muted`；提供可选两段式 `SpeechPreprocessor`（80Hz 高通 + 慢速温和 AGC，默认关闭以保持原声自然动态，按需 `/voice dsp on` 开启并持久化），完整支持 `NP=0`/`NP=1` Whisper 路由与正常/密语切换自动补发 EOS。
+- **`client/` & `cmd/ts3cli` 集成**：接入 `storage.AudioSettings`，支持 `-no-audio` / `-input-device` / `-output-device`、`ts3cli devices` 及 `/devices` `/voice`（含实时 `\r` 刷新 `/voice meter` 与 `/voice dsp`）`/input` `/output` `/mode` `/vad`（支持 `auto`/`manual`）`/ptt` `/vol` `/whisper` 全套 REPL 语音交互命令。
 
 - **Milestone 4 验收结果（已达成）**
   1. 全量 16 个包离线测试通过（`CGO_ENABLED=0`）：覆盖 Voice/`NP=0`/`NP=1` Whisper、加密自动切换、`0xFFFE -> 0x0002` 16-bit `PId`/`GenId` 与 `VId` 回绕、`gopus` `OpusVoice`/`OpusMusic` 编解码与 FEC/PLC、双说话人加密回环 WAV 端到端验证，以及无声卡环境下的环形缓冲/格式转换/重采样单测；`windows/amd64`、`linux/amd64`、`darwin/arm64` 交叉编译全部通过。

@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/thesyncim/gopus"
+
 	"ts3client/protocol"
 	vproto "ts3client/voice/protocol"
 )
@@ -177,14 +179,14 @@ func TestQualityDynamicAdjustmentAndUnsupportedCodecs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEncoder default: %v", err)
 	}
-	if enc.Quality() != DefaultQuality || enc.Bitrate() != 32000 {
+	if enc.Quality() != DefaultQuality || enc.Bitrate() != 40000 {
 		t.Fatalf("unexpected default quality=%d bitrate=%d", enc.Quality(), enc.Bitrate())
 	}
 
 	if err := enc.SetQuality(10); err != nil {
 		t.Fatalf("SetQuality(10): %v", err)
 	}
-	if enc.Quality() != 10 || enc.Bitrate() != 64000 {
+	if enc.Quality() != 10 || enc.Bitrate() != 80000 {
 		t.Fatalf("after SetQuality(10): q=%d br=%d", enc.Quality(), enc.Bitrate())
 	}
 	// Clamping > 10
@@ -218,5 +220,59 @@ func TestQualityDynamicAdjustmentAndUnsupportedCodecs(t *testing.T) {
 		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s > 1.0001 || s < -1.0001 {
 			t.Fatalf("SoftClip sample[%d]=%f out of range", i, s)
 		}
+	}
+}
+
+func TestOpusVoiceQuality6PreservesFullbandWithFEC(t *testing.T) {
+	enc, err := NewEncoder(protocol.CodecOpusVoice, EncoderOptions{
+		Quality:    6,
+		QualitySet: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
+	defer enc.Close()
+
+	// Broadband speech-like signal containing both low harmonics and high-frequency sibilant energy (14 kHz).
+	frames := make([][]float32, 12)
+	sampleIdx := 0
+	for f := range frames {
+		buf := make([]float32, FrameSamplesPerChannel)
+		for i := 0; i < FrameSamplesPerChannel; i++ {
+			tm := float64(sampleIdx) / float64(SampleRate)
+			sampleIdx++
+			buf[i] = float32(0.30*math.Sin(2*math.Pi*240*tm) +
+				0.20*math.Sin(2*math.Pi*1200*tm) +
+				0.12*math.Sin(2*math.Pi*5000*tm) +
+				0.08*math.Sin(2*math.Pi*14000*tm))
+		}
+		frames[f] = buf
+	}
+
+	buf := make([]byte, vproto.MaxC2SVoiceDataSize)
+	sawFullband := false
+	sawFEC := false
+	for i, pcm := range frames {
+		n, err := enc.EncodeFloat32(pcm, buf)
+		if err != nil {
+			t.Fatalf("encode frame %d: %v", i, err)
+		}
+		pkt := buf[:n]
+		bw, ok := PacketBandwidth(pkt)
+		if !ok {
+			t.Fatalf("frame %d empty packet", i)
+		}
+		if bw == gopus.BandwidthFullband {
+			sawFullband = true
+		}
+		if PacketHasFEC(pkt) {
+			sawFEC = true
+		}
+	}
+	if !sawFullband {
+		t.Fatal("expected OpusVoice quality=6 to preserve Fullband (20 kHz) without FEC bandwidth downgrade")
+	}
+	if !sawFEC {
+		t.Fatal("expected OpusVoice quality=6 to emit in-band LBRR FEC frames")
 	}
 }

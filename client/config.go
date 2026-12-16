@@ -22,6 +22,8 @@ type VoiceConfig struct {
 	DisableCapture bool
 	// DisablePlayback disables opening a speaker playback stream even when Enabled is true.
 	DisablePlayback bool
+	// DisableSpeechDSP disables the built-in TX HPF + AGC + gentle noise attenuation preprocessor.
+	DisableSpeechDSP bool
 	// AudioSettings supplies initial device preferences, VAD/PTT mode, and volume overrides.
 	AudioSettings *storage.AudioSettings
 	// DeviceManager optionally overrides the platform audio backend (useful for offline tests).

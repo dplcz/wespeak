@@ -546,3 +546,491 @@ func TestMixerIdleReclaimOutputMutedAndLegacyCodecSkip(t *testing.T) {
 		t.Fatalf("expected 0 active streams while OutputMuted, got %d", act)
 	}
 }
+
+func makeMonoSineFrame(freqHz, rmsDB float64, startSample int) []float32 {
+	// For a pure sine wave, peak = rms * sqrt(2).
+	peak := math.Pow(10.0, rmsDB/20.0) * math.Sqrt2
+	buf := make([]float32, codec.FrameSamplesPerChannel)
+	for i := range buf {
+		tm := float64(startSample+i) / float64(codec.SampleRate)
+		buf[i] = float32(peak * math.Sin(2*math.Pi*freqHz*tm))
+	}
+	return buf
+}
+
+func TestTXVADHysteresisPreRollFadeAndDeferredReset(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tx := NewTXProcessor(TXConfig{
+		CaptureMode:      storage.CaptureModeVAD,
+		VADThresholdDB:   -45.0,
+		VADHysteresisDB:  6.0, // Hold threshold = -51 dBFS
+		VADHangover:      100 * time.Millisecond,
+		VADPreRollFrames: 3,
+		EncoderIdleReset: 1500 * time.Millisecond,
+		Codec:            protocol.CodecOpusVoice,
+		Quality:          6,
+		QualitySet:       true,
+		Encrypted:        true,
+	})
+	defer tx.Close()
+
+	sampleIdx := 0
+	nextTick := func(step int) time.Time {
+		return t0.Add(time.Duration(step) * codec.FrameDuration)
+	}
+
+	// 1. Feed 3 soft speech-onset frames below open threshold (-45 dBFS) -> buffered as pre-roll, not yet sent.
+	onsetLevels := []float64{-54.0, -50.0, -47.0}
+	for i, db := range onsetLevels {
+		f := makeMonoSineFrame(350, db, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		res, err := tx.ProcessFrame(f, 1, nextTick(i))
+		if err != nil || len(res.Packets) != 0 || res.Level.Active {
+			t.Fatalf("onset frame %d (%.1fdB): expected buffered idle, got pkts=%d active=%v err=%v",
+				i, db, len(res.Packets), res.Level.Active, err)
+		}
+	}
+
+	// 2. Vowel crosses -45 dBFS -> must flush all 3 pre-roll frames + current frame = 4 packets in strict VId order.
+	vowel := makeMonoSineFrame(350, -28.0, sampleIdx)
+	sampleIdx += codec.FrameSamplesPerChannel
+	res, err := tx.ProcessFrame(vowel, 1, nextTick(3))
+	if err != nil || len(res.Packets) != 4 {
+		t.Fatalf("expected 4 packets (3 pre-roll + 1 current), got %d err=%v", len(res.Packets), err)
+	}
+	for i := 1; i < len(res.Packets); i++ {
+		if res.Packets[i].VoiceID != res.Packets[i-1].VoiceID+1 || res.Packets[i].EndOfStream {
+			t.Fatalf("unexpected pre-roll packet sequence at %d: %+v", i, res.Packets)
+		}
+	}
+
+	// 3. Soft syllables at -49 dBFS (below -45 open, above -51 hold) for 200ms (> 100ms hangover) must stay continuously active!
+	tick := 4
+	for i := 0; i < 10; i++ {
+		soft := makeMonoSineFrame(350, -49.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		res, err = tx.ProcessFrame(soft, 1, nextTick(tick))
+		tick++
+		if err != nil || len(res.Packets) != 1 || res.Packets[0].EndOfStream || !res.Level.Active {
+			t.Fatalf("hysteresis frame %d (-49dB): expected continuous TX, got pkts=%+v active=%v err=%v",
+				i, res.Packets, res.Level.Active, err)
+		}
+	}
+
+	// 4. Drop to -65 dBFS floor for 100ms hangover (5 * 20ms): frames 1..4 stay active (frame 4 fades out), frame 5 emits EOS.
+	dec, err := codec.NewDecoder(protocol.CodecOpusVoice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	// Warm up decoder with a loud frame so decoded tail fade-out reflects actual signal attenuation.
+	resWarm, err := tx.ProcessFrame(makeMonoSineFrame(350, -22.0, sampleIdx), 1, nextTick(tick))
+	sampleIdx += codec.FrameSamplesPerChannel
+	tick++
+	if err != nil || len(resWarm.Packets) != 1 {
+		t.Fatalf("warmup frame failed: %v", err)
+	}
+	decBuf := make([]float32, codec.FrameSamplesPerChannel)
+	_, _ = dec.DecodeFloat32(resWarm.Packets[0].Data, decBuf)
+
+	var tailDecoded []float32
+	for i := 0; i < 4; i++ {
+		// Use low-level floor (-60 dBFS, below -51 hold)
+		bg := makeMonoSineFrame(350, -60.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		res, err = tx.ProcessFrame(bg, 1, nextTick(tick))
+		tick++
+		if err != nil || len(res.Packets) != 1 || res.Packets[0].EndOfStream {
+			t.Fatalf("hangover frame %d: expected active audio frame, got %+v err=%v", i, res.Packets, err)
+		}
+		_, _ = dec.DecodeFloat32(res.Packets[0].Data, decBuf)
+		if i == 3 {
+			tailDecoded = append([]float32(nil), decBuf...)
+		}
+	}
+	// Verify tail frame ends smoothly near zero.
+	lastTailRMS, _ := ComputeAudioLevel(tailDecoded[len(tailDecoded)-160:])
+	if lastTailRMS > -55.0 {
+		t.Fatalf("expected faded-out tail end to be quiet (<= -55 dBFS), got %.2f dBFS", lastTailRMS)
+	}
+
+	// 5th silent frame hits 100ms hangover -> emits EOS without immediately resetting Opus encoder!
+	eosAt := nextTick(tick)
+	tick++
+	res, err = tx.ProcessFrame(makeMonoSineFrame(350, -65.0, sampleIdx), 1, eosAt)
+	sampleIdx += codec.FrameSamplesPerChannel
+	if err != nil || len(res.Packets) != 1 || !res.Packets[0].EndOfStream {
+		t.Fatalf("expected EOS on hangover expiry, got %+v err=%v", res.Packets, err)
+	}
+	if tx.EncoderResets() != 0 {
+		t.Fatalf("expected deferred encoder reset (0 resets right after short EOS), got %d", tx.EncoderResets())
+	}
+
+	// 5. Resume speaking after 400ms (< 1500ms) -> encoder stays warm (still 0 resets).
+	res, err = tx.ProcessFrame(makeMonoSineFrame(350, -26.0, sampleIdx), 1, eosAt.Add(400*time.Millisecond))
+	sampleIdx += codec.FrameSamplesPerChannel
+	if err != nil || len(res.Packets) == 0 || tx.EncoderResets() != 0 {
+		t.Fatalf("short pause resume should NOT reset encoder: pkts=%d resets=%d err=%v", len(res.Packets), tx.EncoderResets(), err)
+	}
+
+	// End burst again, then pause 2000ms (>= 1500ms) and resume -> encoder resets once.
+	_, _ = tx.ProcessFrame(makeMonoSineFrame(350, -65.0, sampleIdx), 1, eosAt.Add(600*time.Millisecond))
+	sampleIdx += codec.FrameSamplesPerChannel
+	res, err = tx.ProcessFrame(makeMonoSineFrame(350, -26.0, sampleIdx), 1, eosAt.Add(2600*time.Millisecond))
+	sampleIdx += codec.FrameSamplesPerChannel
+	if err != nil || len(res.Packets) == 0 || tx.EncoderResets() != 1 {
+		t.Fatalf("long pause resume should trigger 1 deferred encoder reset: pkts=%d resets=%d err=%v", len(res.Packets), tx.EncoderResets(), err)
+	}
+
+	// 6. Muting must clear buffered pre-roll so pre-mute audio cannot leak upon unmute.
+	_ = tx.FlushEndOfStream()
+	_, _ = tx.ProcessFrame(makeMonoSineFrame(350, -50.0, sampleIdx), 1, eosAt.Add(2620*time.Millisecond))
+	tx.SetInputMuted(true)
+	tx.SetInputMuted(false)
+	res, err = tx.ProcessFrame(makeMonoSineFrame(350, -25.0, sampleIdx), 1, eosAt.Add(2640*time.Millisecond))
+	if err != nil || len(res.Packets) != 1 {
+		t.Fatalf("expected pre-roll cleared across mute (1 packet only), got %d err=%v", len(res.Packets), err)
+	}
+}
+
+func TestSpeechPreprocessorHPFAGCAndNoiseFloorSafety(t *testing.T) {
+	dsp := NewSpeechPreprocessor(DefaultSpeechDSPConfig())
+
+	// 1. HPF removes DC bias + 25 Hz rumble while passing 400 Hz speech cleanly.
+	sampleIdx := 0
+	var rumbleOutRMS float64
+	for f := 0; f < 10; f++ {
+		buf := make([]float32, codec.FrameSamplesPerChannel)
+		for i := range buf {
+			tm := float64(sampleIdx) / float64(codec.SampleRate)
+			sampleIdx++
+			buf[i] = float32(0.15 + 0.20*math.Sin(2*math.Pi*25*tm))
+		}
+		dsp.Process(buf, 1)
+		rumbleOutRMS, _ = ComputeAudioLevel(buf)
+	}
+	if rumbleOutRMS > -28.0 {
+		t.Fatalf("expected DC + 25Hz rumble attenuated well below -28 dBFS, got %.2f dBFS", rumbleOutRMS)
+	}
+
+	// 2. Stationary background noise (-58 dBFS) must NOT be amplified above its raw level.
+	dsp.Reset()
+	var noiseOutDB float64
+	for f := 0; f < 20; f++ {
+		buf := makeMonoSineFrame(600, -58.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.Process(buf, 1)
+		noiseOutDB, _ = ComputeAudioLevel(buf)
+	}
+	if noiseOutDB > -57.5 {
+		t.Fatalf("expected stationary noise (-58 dBFS) not amplified, got %.2f dBFS", noiseOutDB)
+	}
+
+	// 3. Quiet speech (-36 dBFS) above noise floor should be slowly, smoothly lifted toward -24 dBFS.
+	var speechOutDB float64
+	for f := 0; f < 80; f++ {
+		buf := makeMonoSineFrame(440, -36.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.Process(buf, 1)
+		speechOutDB, _ = ComputeAudioLevel(buf)
+	}
+	if speechOutDB < -29.0 || speechOutDB > -21.0 {
+		t.Fatalf("expected quiet speech (-36 dBFS) gently boosted near -24 dBFS, got %.2f dBFS (gain=%.2f dB)",
+			speechOutDB, dsp.CurrentGainDB())
+	}
+
+	// 4. Optional pause attenuation (when explicitly configured > 0) keeps post-speech noise below raw floor.
+	dspAttenCfg := DefaultSpeechDSPConfig()
+	dspAttenCfg.MaxNoiseAttenDB = 10.0
+	dspAtten := NewSpeechPreprocessor(dspAttenCfg)
+	for f := 0; f < 10; f++ {
+		buf := makeMonoSineFrame(600, -58.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dspAtten.Process(buf, 1)
+	}
+	for f := 0; f < 40; f++ {
+		buf := makeMonoSineFrame(440, -34.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dspAtten.Process(buf, 1)
+	}
+	var postSpeechNoiseDB float64
+	for f := 0; f < 5; f++ {
+		buf := makeMonoSineFrame(600, -58.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dspAtten.Process(buf, 1)
+		postSpeechNoiseDB, _ = ComputeAudioLevel(buf)
+	}
+	if postSpeechNoiseDB > -58.0 {
+		t.Fatalf("post-speech background noise with pause attenuation must stay <= -58 dBFS, got %.2f dBFS", postSpeechNoiseDB)
+	}
+
+	// 5. Sudden loud clipping spike must be safely bounded inside [-1.0, 1.0].
+	spike := make([]float32, codec.FrameSamplesPerChannel)
+	for i := range spike {
+		tm := float64(sampleIdx+i) / float64(codec.SampleRate)
+		spike[i] = float32(1.8 * math.Sin(2*math.Pi*500*tm))
+	}
+	dsp.Process(spike, 1)
+	for i, s := range spike {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s > 1.0001 || s < -1.0001 {
+			t.Fatalf("spike sample[%d]=%f out of safe bounds", i, s)
+		}
+	}
+
+	// 6. Disabling DSP passes samples through bit-identically.
+	dsp.SetEnabled(false)
+	raw := makeMonoSineFrame(440, -30.0, 0)
+	want := append([]float32(nil), raw...)
+	dsp.Process(raw, 1)
+	for i := range raw {
+		if raw[i] != want[i] {
+			t.Fatalf("disabled DSP mutated sample[%d]: got %f want %f", i, raw[i], want[i])
+		}
+	}
+}
+
+func makeWhiteNoiseFrame(rmsDB float64, seed uint64) ([]float32, uint64) {
+	rmsTarget := math.Pow(10.0, rmsDB/20.0)
+	buf := make([]float32, codec.FrameSamplesPerChannel)
+	var sumSq float64
+	s := seed
+	if s == 0 {
+		s = 0x9e3779b97f4a7c15
+	}
+	for i := range buf {
+		// Deterministic xorshift64*
+		s ^= s >> 12
+		s ^= s << 25
+		s ^= s >> 27
+		u := float64((s*2685821657736338717)>>11) / float64(1<<53)
+		v := u*2.0 - 1.0
+		buf[i] = float32(v)
+		sumSq += v * v
+	}
+	scale := float32(rmsTarget / math.Sqrt(sumSq/float64(len(buf))))
+	for i := range buf {
+		buf[i] *= scale
+	}
+	return buf, s
+}
+
+func makeDistantSpeechFrame(rmsDB float64, startSample int) []float32 {
+	// Voiced formant-rich speech-like waveform (fundamental ~165 Hz + vowel formants) scaled to rmsDB.
+	rmsTarget := math.Pow(10.0, rmsDB/20.0)
+	buf := make([]float32, codec.FrameSamplesPerChannel)
+	var sumSq float64
+	for i := range buf {
+		tm := float64(startSample+i) / float64(codec.SampleRate)
+		f0 := 165.0 + 12.0*math.Sin(2*math.Pi*3.5*tm)
+		env := 0.7 + 0.3*math.Sin(2*math.Pi*4.0*tm)
+		v := env * (0.45*math.Sin(2*math.Pi*f0*tm) +
+			0.35*math.Sin(2*math.Pi*2*f0*tm) +
+			0.25*math.Sin(2*math.Pi*3*f0*tm) +
+			0.18*math.Sin(2*math.Pi*5*f0*tm) +
+			0.12*math.Sin(2*math.Pi*8*f0*tm) +
+			0.08*math.Sin(2*math.Pi*14*f0*tm))
+		buf[i] = float32(v)
+		sumSq += v * v
+	}
+	scale := float32(rmsTarget / math.Sqrt(sumSq/float64(len(buf))))
+	for i := range buf {
+		buf[i] *= scale
+	}
+	return buf
+}
+
+func TestTXAutomaticVADDistantSpeechVsNoiseAndClicks(t *testing.T) {
+	dsp := NewSpeechPreprocessor(DefaultSpeechDSPConfig())
+	tx := NewTXProcessor(TXConfig{
+		CaptureMode:       storage.CaptureModeVAD,
+		VADMode:           storage.VADModeAuto,
+		VADSensitivity:    0.5,
+		VADSensitivitySet: true,
+		VADHangover:       160 * time.Millisecond,
+		Codec:             protocol.CodecOpusVoice,
+		Quality:           6,
+		QualitySet:        true,
+		Preprocessor:      dsp,
+	})
+	defer tx.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tick := 0
+	seed := uint64(42)
+	sampleIdx := 0
+
+	// 1. Warm up neural detector & noise floor with 25 frames (500ms) of stationary -66 dBFS room noise.
+	for i := 0; i < 25; i++ {
+		var f []float32
+		f, seed = makeWhiteNoiseFrame(-66.0, seed)
+		res, err := tx.ProcessFrame(f, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+		tick++
+		if err != nil {
+			t.Fatalf("noise warmup frame %d: %v", i, err)
+		}
+		if len(res.Packets) != 0 {
+			t.Fatalf("stationary room noise frame %d unexpectedly triggered Auto VAD (prob=%.3f rms=%.1f nf=%.1f)",
+				i, res.Level.SpeechProb, res.Level.RMSDB, res.Level.NoiseFloorDB)
+		}
+	}
+
+	// 2. Speak at distant quiet level (-55 dBFS, 10 dB BELOW the classic -45 dBFS threshold!) -> must trigger!
+	txPackets := 0
+	var maxProb float64
+	for i := 0; i < 25; i++ {
+		sp := makeDistantSpeechFrame(-55.0, sampleIdx)
+		var bg []float32
+		bg, seed = makeWhiteNoiseFrame(-68.0, seed)
+		for j := range sp {
+			sp[j] += bg[j]
+		}
+		sampleIdx += codec.FrameSamplesPerChannel
+		res, err := tx.ProcessFrame(sp, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+		tick++
+		if err != nil {
+			t.Fatalf("distant speech frame %d: %v", i, err)
+		}
+		if res.Level.SpeechProb > maxProb {
+			maxProb = res.Level.SpeechProb
+		}
+		for _, p := range res.Packets {
+			if !p.EndOfStream {
+				txPackets++
+			}
+		}
+	}
+	if txPackets < 15 {
+		t.Fatalf("expected Auto VAD to activate smoothly on distant -55 dBFS speech, got only %d audio packets (maxProb=%.3f nf=%.1f)",
+			txPackets, maxProb, tx.NoiseFloorDB())
+	}
+	if dsp.CurrentGainDB() < 2.0 {
+		t.Fatalf("expected slow post-VAD AGC to gently lift distant -55 dBFS speech, got gain=%.2f dB", dsp.CurrentGainDB())
+	}
+
+	// 3. Return to quiet room noise -> must close cleanly with EOS after hangover.
+	sawEOS := false
+	for i := 0; i < 15; i++ {
+		var f []float32
+		f, seed = makeWhiteNoiseFrame(-66.0, seed)
+		res, err := tx.ProcessFrame(f, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+		tick++
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range res.Packets {
+			if p.EndOfStream {
+				sawEOS = true
+			}
+		}
+	}
+	if !sawEOS {
+		t.Fatal("expected Auto VAD to emit EOS after returning to room noise")
+	}
+
+	// 4. Isolated single-frame keyboard click impulse surrounded by room noise -> must NOT trigger Auto VAD.
+	click, nextSeed := makeWhiteNoiseFrame(-66.0, seed)
+	seed = nextSeed
+	click[200] = 0.25
+	click[201] = -0.20
+	click[202] = 0.12
+	resClick, err := tx.ProcessFrame(click, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+	tick++
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resClick.Packets) != 0 {
+		t.Fatalf("isolated click impulse should not trigger Auto VAD (prob=%.3f rms=%.1f)", resClick.Level.SpeechProb, resClick.Level.RMSDB)
+	}
+	for i := 0; i < 4; i++ {
+		var post []float32
+		post, seed = makeWhiteNoiseFrame(-66.0, seed)
+		resPost, err := tx.ProcessFrame(post, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+		tick++
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resPost.Packets) != 0 {
+			t.Fatalf("post-click room noise frame %d triggered Auto VAD (prob=%.3f)", i, resPost.Level.SpeechProb)
+		}
+	}
+
+	// 5. Sudden loud stationary white noise (-38 dBFS, +28 dB jump, 7 dB louder than classic -45 dBFS)
+	//    turning on: Opus's recurrent GRU takes ~1-1.5s to classify a sudden +28 dB step as stationary,
+	//    after which Auto VAD must close cleanly (never lock open) and track noiseFloorDB upward.
+	for i := 0; i < 160; i++ {
+		var fan []float32
+		fan, seed = makeWhiteNoiseFrame(-38.0, seed)
+		res, err := tx.ProcessFrame(fan, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
+		tick++
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i >= 110 && len(res.Packets) != 0 {
+			t.Fatalf("settled loud stationary white noise frame %d locked Auto VAD open (prob=%.3f rms=%.1f nf=%.1f)",
+				i, res.Level.SpeechProb, res.Level.RMSDB, res.Level.NoiseFloorDB)
+		}
+	}
+	if tx.NoiseFloorDB() < -55.0 {
+		t.Fatalf("expected adaptive noise floor to track loud fan upward (> -55 dBFS), got %.1f dBFS", tx.NoiseFloorDB())
+	}
+
+	// 6. Steady loud noisy room (-38 dBFS white noise from start) stays silent once warmed up.
+	txNoisy := NewTXProcessor(TXConfig{
+		CaptureMode:       storage.CaptureModeVAD,
+		VADMode:           storage.VADModeAuto,
+		VADSensitivity:    0.5,
+		VADSensitivitySet: true,
+		VADHangover:       160 * time.Millisecond,
+		Codec:             protocol.CodecOpusVoice,
+		Quality:           6,
+		QualitySet:        true,
+	})
+	defer txNoisy.Close()
+	for i := 0; i < 40; i++ {
+		var fan []float32
+		fan, seed = makeWhiteNoiseFrame(-38.0, seed)
+		res, err := txNoisy.ProcessFrame(fan, 1, t0.Add(time.Duration(i)*codec.FrameDuration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i >= 15 && len(res.Packets) != 0 {
+			t.Fatalf("steady loud -38 dBFS room noise frame %d triggered Auto VAD (prob=%.3f nf=%.1f)",
+				i, res.Level.SpeechProb, res.Level.NoiseFloorDB)
+		}
+	}
+}
+
+func TestTXTwoStageDSPNoOnsetSuppression(t *testing.T) {
+	// With two-stage DSP (HPF pre-VAD, AGC/suppression post-VAD), a -44 dBFS speech onset over
+	// a -51 dBFS floor (+7 dB SNR) must NOT be attenuated below a -45 dBFS manual threshold before VAD.
+	dsp := NewSpeechPreprocessor(DefaultSpeechDSPConfig())
+	tx := NewTXProcessor(TXConfig{
+		CaptureMode:    storage.CaptureModeVAD,
+		VADMode:        storage.VADModeManual,
+		VADThresholdDB: -45.0,
+		VADHangover:    100 * time.Millisecond,
+		Codec:          protocol.CodecOpusVoice,
+		Quality:        6,
+		QualitySet:     true,
+		Preprocessor:   dsp,
+	})
+	defer tx.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	seed := uint64(99)
+	for i := 0; i < 10; i++ {
+		var bg []float32
+		bg, seed = makeWhiteNoiseFrame(-51.0, seed)
+		_, _ = tx.ProcessFrame(bg, 1, t0.Add(time.Duration(i)*codec.FrameDuration))
+	}
+
+	onset := makeMonoSineFrame(400, -44.0, 0)
+	res, err := tx.ProcessFrame(onset, 1, t0.Add(10*codec.FrameDuration))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Level.Active || len(res.Packets) == 0 {
+		t.Fatalf("expected -44 dBFS onset to trigger -45 dBFS manual VAD without pre-VAD attenuation, got rms=%.2f active=%v pkts=%d",
+			res.Level.RMSDB, res.Level.Active, len(res.Packets))
+	}
+}

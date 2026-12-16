@@ -26,8 +26,9 @@ func (c *Client) newVoiceEngine() *voice.Engine {
 	return voice.NewEngine(voice.EngineConfig{
 		Settings:       settings,
 		DeviceManager:  c.cfg.Voice.DeviceManager,
-		EnableCapture:  voice.Bool(enableCap),
-		EnablePlayback: voice.Bool(enablePlay),
+		EnableCapture:    voice.Bool(enableCap),
+		EnablePlayback:   voice.Bool(enablePlay),
+		DisableSpeechDSP: c.cfg.Voice.DisableSpeechDSP,
 		UIDResolver: func(clid protocol.ClientId) string {
 			if cl, ok := c.book.Client(clid); ok && cl.Uid != nil {
 				return string(*cl.Uid)
@@ -197,9 +198,19 @@ func (c *Client) SetCaptureMode(mode storage.CaptureMode) {
 	c.voice.SetCaptureMode(mode)
 }
 
-// SetVAD configures VAD threshold in dBFS and hangover duration.
+// SetVAD configures manual VAD threshold in dBFS and hangover duration.
 func (c *Client) SetVAD(thresholdDB float64, hangover time.Duration) {
 	c.voice.SetVAD(thresholdDB, hangover)
+}
+
+// SetVADMode switches between Automatic (neural + adaptive SNR) and Manual (fixed dBFS gate) VAD.
+func (c *Client) SetVADMode(mode storage.VADMode, sensitivity float64) {
+	c.voice.SetVADMode(mode, sensitivity)
+}
+
+// SetSpeechDSP enables or disables the built-in TX HPF/AGC speech preprocessor.
+func (c *Client) SetSpeechDSP(enabled bool) {
+	c.voice.SetSpeechDSP(enabled)
 }
 
 // SetPTT toggles Push-To-Talk state (turning off flushes an explicit TS3 end-of-stream packet).

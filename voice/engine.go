@@ -27,9 +27,10 @@ type Sender interface {
 type EngineConfig struct {
 	Settings       storage.AudioSettings
 	DeviceManager  audio.DeviceManager // Nil uses audio.NewDeviceManager() lazily
-	EnableCapture  *bool               // Nil defaults to true
-	EnablePlayback *bool               // Nil defaults to true
-	UIDResolver    func(protocol.ClientId) string
+	EnableCapture    *bool // Nil defaults to true
+	EnablePlayback   *bool // Nil defaults to true
+	DisableSpeechDSP bool  // When true, disables default TX HPF + AGC + soft noise attenuation
+	UIDResolver      func(protocol.ClientId) string
 	TalkTimeout    time.Duration // Default 300ms
 	LevelInterval  time.Duration // Throttled AudioLevel event cadence (default 50ms = 20Hz)
 	Logger         *log.Logger
@@ -48,8 +49,12 @@ type EngineStatus struct {
 	InputDevice       audio.DeviceInfo      `json:"inputDevice"`
 	OutputDevice      audio.DeviceInfo      `json:"outputDevice"`
 	CaptureMode       storage.CaptureMode   `json:"captureMode"`
+	VADMode           storage.VADMode       `json:"vadMode"`
+	VADSensitivity    float64               `json:"vadSensitivity"`
 	VADThresholdDB    float64               `json:"vadThresholdDb"`
 	VADHangoverMs     int                   `json:"vadHangoverMs"`
+	NoiseFloorDB      float64               `json:"noiseFloorDb"`
+	SpeechDSPEnabled  bool                  `json:"speechDspEnabled"`
 	InputMuted        bool                  `json:"inputMuted"`
 	OutputMuted       bool                  `json:"outputMuted"`
 	MasterVolume      float64               `json:"masterVolume"`
@@ -71,6 +76,7 @@ type EngineStatus struct {
 type Engine struct {
 	cfg     EngineConfig
 	logger  *log.Logger
+	dsp     *pipeline.SpeechPreprocessor
 	tx      *pipeline.TXProcessor
 	mixer   *pipeline.Mixer
 	tracker *vproto.TalkTracker
@@ -126,6 +132,12 @@ func NewEngine(cfg EngineConfig) *Engine {
 	if settings.CaptureMode == "" {
 		settings = storage.DefaultSettings().Audio
 	}
+	if settings.VADMode == "" {
+		settings.VADMode = storage.VADModeAuto
+		if settings.VADSensitivity == 0 {
+			settings.VADSensitivity = pipeline.DefaultVADSensitivity
+		}
+	}
 	if settings.MasterVolume == 0 && cfg.Settings.CaptureMode == "" {
 		settings.MasterVolume = 1.0
 	}
@@ -145,14 +157,22 @@ func NewEngine(cfg EngineConfig) *Engine {
 		enablePlay = *cfg.EnablePlayback
 	}
 
+	dspCfg := pipeline.DefaultSpeechDSPConfig()
+	dspCfg.Enabled = settings.SpeechDSPEnabled && !cfg.DisableSpeechDSP
+	dsp := pipeline.NewSpeechPreprocessor(dspCfg)
+
 	hangover := time.Duration(settings.VADHangoverMs) * time.Millisecond
 	tx := pipeline.NewTXProcessor(pipeline.TXConfig{
-		CaptureMode:    settings.CaptureMode,
-		VADThresholdDB: settings.VADThresholdDB,
-		VADHangover:    hangover,
-		Codec:          protocol.CodecOpusVoice,
-		Quality:        codec.DefaultQuality,
-		QualitySet:     true,
+		CaptureMode:       settings.CaptureMode,
+		VADMode:           settings.VADMode,
+		VADSensitivity:    settings.VADSensitivity,
+		VADSensitivitySet: true,
+		VADThresholdDB:    settings.VADThresholdDB,
+		VADHangover:       hangover,
+		Codec:             protocol.CodecOpusVoice,
+		Quality:           codec.DefaultQuality,
+		QualitySet:        true,
+		Preprocessor:      dsp,
 	})
 	mixer := pipeline.NewMixer(pipeline.MixerConfig{
 		MasterVolume: settings.MasterVolume,
@@ -167,6 +187,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 	return &Engine{
 		cfg:             cfg,
 		logger:          logger,
+		dsp:             dsp,
 		tx:              tx,
 		mixer:           mixer,
 		tracker:         vproto.NewTalkTracker(cfg.TalkTimeout),
@@ -485,6 +506,11 @@ func (e *Engine) SetVAD(thresholdDB float64, hangover time.Duration) {
 	e.tx.SetVAD(thresholdDB, hangover)
 }
 
+// SetVADMode switches between Automatic (neural + adaptive SNR) and Manual (fixed dBFS gate) VAD.
+func (e *Engine) SetVADMode(mode storage.VADMode, sensitivity float64) {
+	e.tx.SetVADMode(mode, sensitivity)
+}
+
 func (e *Engine) SetPTT(active bool) {
 	e.tx.SetPTT(active)
 	if !active {
@@ -548,10 +574,27 @@ func (e *Engine) SetPreprocessor(pp pipeline.Preprocessor) {
 	e.tx.SetPreprocessor(pp)
 }
 
+// SetSpeechDSP enables or disables the built-in TX high-pass filter and adaptive AGC/noise suppressor.
+func (e *Engine) SetSpeechDSP(enabled bool) {
+	if e.dsp != nil {
+		e.dsp.SetEnabled(enabled)
+		e.tx.SetPreprocessor(e.dsp)
+	}
+}
+
+// SpeechDSPEnabled reports whether the built-in TX speech preprocessor is currently active.
+func (e *Engine) SpeechDSPEnabled() bool {
+	return e.dsp != nil && e.dsp.Enabled()
+}
+
 // ApplyAudioSettings applies a storage.AudioSettings snapshot live.
 func (e *Engine) ApplyAudioSettings(cfg storage.AudioSettings) error {
 	e.SetCaptureMode(cfg.CaptureMode)
+	if cfg.VADMode != "" {
+		e.SetVADMode(cfg.VADMode, cfg.VADSensitivity)
+	}
 	e.SetVAD(cfg.VADThresholdDB, time.Duration(cfg.VADHangoverMs)*time.Millisecond)
+	e.SetSpeechDSP(cfg.SpeechDSPEnabled && !e.cfg.DisableSpeechDSP)
 	e.SetMasterVolume(cfg.MasterVolume)
 	e.mixer.SetUserVolumes(cfg.UserVolumes)
 
@@ -610,6 +653,9 @@ func (e *Engine) Status() EngineStatus {
 
 	talking, whispering := e.tx.IsTransmitting()
 	wActive, wTarget := e.tx.WhisperState()
+	vadMode, vadSens, txVadDB, txHang := e.tx.VADSettings()
+	_ = vadDB
+	_ = vadHang
 
 	return EngineStatus{
 		Running:           running,
@@ -618,8 +664,12 @@ func (e *Engine) Status() EngineStatus {
 		InputDevice:       inDev,
 		OutputDevice:      outDev,
 		CaptureMode:       e.tx.CaptureMode(),
-		VADThresholdDB:    vadDB,
-		VADHangoverMs:     int(vadHang / time.Millisecond),
+		VADMode:           vadMode,
+		VADSensitivity:    vadSens,
+		VADThresholdDB:    txVadDB,
+		VADHangoverMs:     int(txHang / time.Millisecond),
+		NoiseFloorDB:      e.tx.NoiseFloorDB(),
+		SpeechDSPEnabled:  e.SpeechDSPEnabled(),
 		InputMuted:        inMuted,
 		OutputMuted:       outMuted,
 		MasterVolume:      e.mixer.MasterVolume(),
@@ -678,6 +728,11 @@ func (e *Engine) openCaptureInternal(deviceID string, chans int, allowDefaultFal
 	e.captureChans = chans
 	e.inputHW = true
 	e.capMu.Unlock()
+
+	if e.dsp != nil {
+		e.dsp.Reset()
+	}
+	e.tx.ResetNoiseEstimate()
 
 	e.emitDeviceEvent(audio.DeviceKindCapture, stream.Device(), nil)
 	go e.captureLoop(capCtx, stream, doneCh)

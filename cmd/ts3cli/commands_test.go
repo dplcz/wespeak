@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ts3client/book"
 	"ts3client/client"
 	"ts3client/protocol"
 	"ts3client/storage"
+	"ts3client/voice/pipeline"
 )
 
 func TestSplitAndCutArgs(t *testing.T) {
@@ -359,12 +361,22 @@ func TestREPLVoiceCommandsAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected CaptureModePTT, got %s", cli.VoiceStatus().CaptureMode)
 	}
 
-	// /vad -38.5 250 -> persisted
+	// /vad -38.5 250 -> switches to manual mode and persists
 	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vad -38.5 250"); err != nil || !strings.Contains(out, "-38.5") {
 		t.Fatalf("/vad failed: out=%q err=%v", out, err)
 	}
-	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.VADThresholdDB != -38.5 || stCfg.Audio.VADHangoverMs != 250 || stCfg.Audio.CaptureMode != storage.CaptureModePTT {
+	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.VADMode != storage.VADModeManual || stCfg.Audio.VADThresholdDB != -38.5 || stCfg.Audio.VADHangoverMs != 250 || stCfg.Audio.CaptureMode != storage.CaptureModePTT {
 		t.Fatalf("settings persistence mismatch: %+v err=%v", stCfg.Audio, err)
+	}
+	// /vad auto 75 600 -> switches to auto mode (0.75 sensitivity, 600ms hangover) and persists
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vad auto 75 600"); err != nil || !strings.Contains(out, "auto") || !strings.Contains(out, "0.75") {
+		t.Fatalf("/vad auto failed: out=%q err=%v", out, err)
+	}
+	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.VADMode != storage.VADModeAuto || stCfg.Audio.VADSensitivity != 0.75 || stCfg.Audio.VADHangoverMs != 600 {
+		t.Fatalf("auto vad persistence mismatch: %+v err=%v", stCfg.Audio, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vad"); err != nil || !strings.Contains(out, "mode=auto") {
+		t.Fatalf("/vad status failed: out=%q err=%v", out, err)
 	}
 
 	// /ptt on & /ptt off
@@ -409,15 +421,124 @@ func TestREPLVoiceCommandsAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("/whisper clear failed: %v", err)
 	}
 
-	// /voice status, /voice log on, /voice meter
-	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice status"); err != nil || !strings.Contains(out, "Voice Status") {
+	// /voice status, /voice dsp on/off (persisted), /voice log on, /voice meter
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice status"); err != nil || !strings.Contains(out, "Voice Status") || !strings.Contains(out, "DSP=false") {
 		t.Fatalf("/voice status failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice dsp on"); err != nil || !cli.VoiceStatus().SpeechDSPEnabled || !strings.Contains(out, "DSP=on") {
+		t.Fatalf("/voice dsp on failed: out=%q err=%v", out, err)
+	}
+	if stCfg, err := st.Settings.Load(); err != nil || !stCfg.Audio.SpeechDSPEnabled {
+		t.Fatalf("expected SpeechDSPEnabled=true persisted, got %+v err=%v", stCfg.Audio, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice dsp off"); err != nil || cli.VoiceStatus().SpeechDSPEnabled || !strings.Contains(out, "DSP=off") {
+		t.Fatalf("/voice dsp off failed: out=%q err=%v", out, err)
+	}
+	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.SpeechDSPEnabled {
+		t.Fatalf("expected SpeechDSPEnabled=false persisted, got %+v err=%v", stCfg.Audio, err)
 	}
 	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice log on"); err != nil || !sess.isVoiceLogEnabled() || !strings.Contains(out, "true") {
 		t.Fatalf("/voice log on failed: out=%q err=%v", out, err)
 	}
-	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice meter"); err != nil || !strings.Contains(out, "dBFS") {
-		t.Fatalf("/voice meter failed: out=%q err=%v", out, err)
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice meter once"); err != nil || !strings.Contains(out, "rms=") || !strings.Contains(out, "prob=") || sess.isMeterActive() {
+		t.Fatalf("/voice meter once (auto) failed: out=%q active=%v err=%v", out, sess.isMeterActive(), err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice meter"); err != nil || !strings.Contains(out, "rms=") || !sess.isMeterActive() {
+		t.Fatalf("/voice meter toggle on failed: out=%q active=%v err=%v", out, sess.isMeterActive(), err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice meter"); err != nil || !strings.Contains(out, "meter=off") || sess.isMeterActive() {
+		t.Fatalf("/voice meter toggle off failed: out=%q active=%v err=%v", out, sess.isMeterActive(), err)
 	}
 	sess.cancelTimers()
+}
+
+func TestLiveVoiceMeterRenderingAndEventInterleaving(t *testing.T) {
+	cli, err := client.New(client.Config{
+		Address:  "meter.example.invalid:9987",
+		Nickname: "MeterBot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	cli.SetVADMode(storage.VADModeManual, 0.5)
+	cli.SetVAD(-45.0, 500*time.Millisecond)
+
+	var buf bytes.Buffer
+	out := &cliOutput{w: &buf}
+	sess := &sessionContext{}
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	// When meter is off, AudioLevelEvent must produce zero output.
+	renderEvent(client.AudioLevelEvent{
+		BaseEvent: client.BaseEvent{At: t0},
+		Level:     pipeline.AudioLevel{RMSDB: -30.0, PeakDB: -22.0, Active: true},
+	}, cli, sess, out)
+	if buf.Len() != 0 {
+		t.Fatalf("expected no output while meter is off, got %q", buf.String())
+	}
+
+	// Turn live meter ON and verify throttled in-place '\r' rendering with VAD '|' marker.
+	sess.setMeterActive(true)
+	renderEvent(client.AudioLevelEvent{
+		BaseEvent: client.BaseEvent{At: t0},
+		Level:     pipeline.AudioLevel{RMSDB: -32.0, PeakDB: -24.0, Active: true},
+	}, cli, sess, out)
+	// Within 100ms throttle window -> skipped.
+	renderEvent(client.AudioLevelEvent{
+		BaseEvent: client.BaseEvent{At: t0.Add(40 * time.Millisecond)},
+		Level:     pipeline.AudioLevel{RMSDB: -20.0, PeakDB: -15.0, Active: true},
+	}, cli, sess, out)
+	if strings.Contains(buf.String(), "-20.0") {
+		t.Fatalf("expected second event within 100ms throttle window to be skipped, got %q", buf.String())
+	}
+
+	// Past 100ms -> refreshed in-place with '\r'.
+	renderEvent(client.AudioLevelEvent{
+		BaseEvent: client.BaseEvent{At: t0.Add(120 * time.Millisecond)},
+		Level:     pipeline.AudioLevel{RMSDB: -25.0, PeakDB: -18.0, Active: true, Whispering: true},
+	}, cli, sess, out)
+	rendered := buf.String()
+	if !strings.Contains(rendered, "\r[") || !strings.Contains(rendered, "|") || !strings.Contains(rendered, "thr=-45.0") || !strings.Contains(rendered, "(WHISP)") {
+		t.Fatalf("unexpected live meter output: %q", rendered)
+	}
+
+	// Interleaved async text message must clear the meter line cleanly and end with newline.
+	renderEvent(client.TextMessageEvent{
+		BaseEvent:   client.BaseEvent{At: t0.Add(150 * time.Millisecond)},
+		TargetMode:  protocol.TextMessageTargetModeChannel,
+		InvokerID:   3,
+		InvokerName: "Bob",
+		Message:     "hello",
+	}, cli, sess, out)
+	if !strings.Contains(buf.String(), "[CHANNEL] Bob(3): hello\n") {
+		t.Fatalf("interleaved message missing or garbled: %q", buf.String())
+	}
+
+	// Switch to Auto VAD mode and verify live meter prints noise floor (nf=) and neural probability (prob=).
+	cli.SetVADMode(storage.VADModeAuto, 0.6)
+	renderEvent(client.AudioLevelEvent{
+		BaseEvent: client.BaseEvent{At: t0.Add(300 * time.Millisecond)},
+		Level:     pipeline.AudioLevel{RMSDB: -54.0, PeakDB: -46.0, NoiseFloorDB: -66.5, SpeechProb: 0.84, Active: true},
+	}, cli, sess, out)
+	if !strings.Contains(buf.String(), "nf=-66.5") || !strings.Contains(buf.String(), "prob=0.84") {
+		t.Fatalf("expected auto meter nf/prob output, got %q", buf.String())
+	}
+
+	// Timed meter stops cleanly and invokes callback.
+	stoppedCh := make(chan string, 1)
+	sess.onMeterStopped = func(reason string) {
+		out.FinishMeter(reason)
+		stoppedCh <- reason
+	}
+	sess.startTimedMeter(30 * time.Millisecond)
+	select {
+	case reason := <-stoppedCh:
+		if !strings.Contains(reason, "stopped") || sess.isMeterActive() {
+			t.Fatalf("unexpected timed stop state: reason=%q active=%v", reason, sess.isMeterActive())
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed meter did not stop as expected")
+	}
 }

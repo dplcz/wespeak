@@ -16,17 +16,17 @@ type QualityProfile struct {
 }
 
 var opusVoiceProfiles = [11]QualityProfile{
-	{Quality: 0, Bitrate: 6000, MaxBandwidth: gopus.BandwidthNarrowband},
-	{Quality: 1, Bitrate: 10000, MaxBandwidth: gopus.BandwidthMediumband},
-	{Quality: 2, Bitrate: 14000, MaxBandwidth: gopus.BandwidthWideband},
-	{Quality: 3, Bitrate: 18000, MaxBandwidth: gopus.BandwidthWideband},
-	{Quality: 4, Bitrate: 22000, MaxBandwidth: gopus.BandwidthSuperwideband},
-	{Quality: 5, Bitrate: 26000, MaxBandwidth: gopus.BandwidthSuperwideband},
-	{Quality: 6, Bitrate: 32000, MaxBandwidth: gopus.BandwidthFullband},
-	{Quality: 7, Bitrate: 38000, MaxBandwidth: gopus.BandwidthFullband},
-	{Quality: 8, Bitrate: 44000, MaxBandwidth: gopus.BandwidthFullband},
-	{Quality: 9, Bitrate: 52000, MaxBandwidth: gopus.BandwidthFullband},
-	{Quality: 10, Bitrate: 64000, MaxBandwidth: gopus.BandwidthFullband},
+	{Quality: 0, Bitrate: 8000, MaxBandwidth: gopus.BandwidthNarrowband},
+	{Quality: 1, Bitrate: 12000, MaxBandwidth: gopus.BandwidthMediumband},
+	{Quality: 2, Bitrate: 16000, MaxBandwidth: gopus.BandwidthWideband},
+	{Quality: 3, Bitrate: 22000, MaxBandwidth: gopus.BandwidthWideband},
+	{Quality: 4, Bitrate: 28000, MaxBandwidth: gopus.BandwidthSuperwideband},
+	{Quality: 5, Bitrate: 34000, MaxBandwidth: gopus.BandwidthSuperwideband},
+	{Quality: 6, Bitrate: 40000, MaxBandwidth: gopus.BandwidthFullband},
+	{Quality: 7, Bitrate: 48000, MaxBandwidth: gopus.BandwidthFullband},
+	{Quality: 8, Bitrate: 56000, MaxBandwidth: gopus.BandwidthFullband},
+	{Quality: 9, Bitrate: 64000, MaxBandwidth: gopus.BandwidthFullband},
+	{Quality: 10, Bitrate: 80000, MaxBandwidth: gopus.BandwidthFullband},
 }
 
 var opusMusicProfiles = [11]QualityProfile{
@@ -65,6 +65,14 @@ func PacketHasFEC(data []byte) bool {
 		return false
 	}
 	return gopus.PacketHasLBRR(data)
+}
+
+// PacketBandwidth decodes the Opus TOC bandwidth signaled by data.
+func PacketBandwidth(data []byte) (gopus.Bandwidth, bool) {
+	if len(data) == 0 {
+		return 0, false
+	}
+	return gopus.ParseTOC(data[0]).Bandwidth, true
 }
 
 // SoftClipFloat32 applies Opus's stateful soft-clipping limiter in-place to interleaved float32 PCM.

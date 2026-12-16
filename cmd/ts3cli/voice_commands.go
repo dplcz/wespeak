@@ -11,7 +11,9 @@ import (
 	"ts3client/client"
 	"ts3client/protocol"
 	"ts3client/storage"
+	"ts3client/voice"
 	"ts3client/voice/audio"
+	"ts3client/voice/pipeline"
 	vproto "ts3client/voice/protocol"
 )
 
@@ -63,10 +65,15 @@ func handleVoiceCommand(ctx context.Context, cli *client.Client, sess *sessionCo
 			vs.InputHardware, vs.InputMuted, emptyOr(vs.InputDevice.Name, "none"), vs.CaptureOverruns)
 		fmt.Fprintf(&b, "  Output       : hw=%v deafen=%v dev=%q vol=%.2f (underflows=%d)\n",
 			vs.OutputHardware, vs.OutputMuted, emptyOr(vs.OutputDevice.Name, "none"), vs.MasterVolume, vs.PlaybackUnderflow)
-		fmt.Fprintf(&b, "  CaptureMode  : %s (VAD threshold=%.1f dBFS, hangover=%d ms)\n",
-			vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs)
+		if vs.VADMode == storage.VADModeAuto {
+			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=auto sens=%.2f nf=%.1f dBFS, hangover=%d ms, DSP=%v)\n",
+				vs.CaptureMode, vs.VADSensitivity, vs.NoiseFloorDB, vs.VADHangoverMs, vs.SpeechDSPEnabled)
+		} else {
+			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=manual thr=%.1f dBFS, hangover=%d ms, DSP=%v)\n",
+				vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs, vs.SpeechDSPEnabled)
+		}
 		fmt.Fprintf(&b, "  Whisper      : active=%v target=%s\n", vs.WhisperActive, formatWhisperTarget(vs.WhisperTarget))
-		fmt.Fprintf(&b, "  InputLevel   : %s\n", formatLevelMeter(vs.LastLevel.RMSDB, vs.LastLevel.PeakDB, vs.LastLevel.Active))
+		fmt.Fprintf(&b, "  InputLevel   : %s\n", formatLevelMeterForStatus(vs, vs.LastLevel))
 		fmt.Fprintf(&b, "  Speech UDP   : tx=%d pkts (%d B) | rx=%d pkts (%d B)\n",
 			ts.PacketsSentSpeech, ts.BytesSentSpeech, ts.PacketsRecvSpeech, ts.BytesRecvSpeech)
 		fmt.Fprintf(&b, "  RX Pipeline  : decoders=%d talkers=%d played=%d lost=%d fec=%d plc=%d err=%d",
@@ -104,36 +111,294 @@ func handleVoiceCommand(ctx context.Context, cli *client.Client, sess *sessionCo
 		}
 		return fmt.Sprintf("Voice talking logs=%v", next), nil
 
+	case "dsp":
+		cur := cli.VoiceStatus().SpeechDSPEnabled
+		next, err := parseOnOff(arg, cur)
+		if err != nil {
+			return "", fmt.Errorf("usage: /voice dsp [on|off]")
+		}
+		cli.SetSpeechDSP(next)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.SpeechDSPEnabled = next
+				return nil
+			})
+		}
+		if next {
+			return "Voice TX Speech DSP=on (80Hz HPF + gentle slow AGC, saved)", nil
+		}
+		return "Voice TX Speech DSP=off (natural raw microphone PCM, saved)", nil
+
 	case "meter":
-		vs := cli.VoiceStatus()
-		return formatLevelMeter(vs.LastLevel.RMSDB, vs.LastLevel.PeakDB, vs.LastLevel.Active), nil
+		return handleVoiceMeterCommand(cli, sess, arg)
 
 	default:
-		return "", fmt.Errorf("usage: /voice [status | start | stop | log [on|off] | meter]")
+		return "", fmt.Errorf("usage: /voice [status | start | stop | log [on|off] | dsp [on|off] | meter [on|off|<seconds>|once]]")
 	}
 }
 
+func handleVoiceMeterCommand(cli *client.Client, sess *sessionContext, arg string) (string, error) {
+	tok := strings.TrimSpace(arg)
+	vs := cli.VoiceStatus()
+	snap := formatLevelMeterForStatus(vs, vs.LastLevel)
+	markerHint := fmt.Sprintf("'|' = VAD %.1f dBFS", vs.VADThresholdDB)
+	if vs.VADMode == storage.VADModeAuto {
+		markerHint = fmt.Sprintf("auto sens=%.2f, '|' = dynamic SNR floor", vs.VADSensitivity)
+	}
+
+	switch strings.ToLower(tok) {
+	case "once", "snap", "snapshot":
+		return snap, nil
+	case "off", "stop", "0", "false", "no":
+		if sess != nil {
+			sess.setMeterActive(false)
+		}
+		return "Voice meter=off", nil
+	case "on", "start", "1", "true", "yes":
+		if sess != nil {
+			sess.setMeterActive(true)
+		}
+		return fmt.Sprintf("Voice meter=on (live refresh; press Enter or /voice meter off to stop; %s)\n%s", markerHint, snap), nil
+	case "":
+		// Toggle live meter on/off.
+		if sess != nil && sess.isMeterActive() {
+			sess.setMeterActive(false)
+			return "Voice meter=off", nil
+		}
+		if sess != nil {
+			sess.setMeterActive(true)
+		}
+		return fmt.Sprintf("Voice meter=on (live refresh; press Enter or /voice meter off to stop; %s)\n%s", markerHint, snap), nil
+	default:
+		// Timed live meter: e.g. "/voice meter 10"
+		if secs, err := strconv.ParseFloat(tok, 64); err == nil && secs > 0 && secs <= 300 {
+			if sess != nil {
+				sess.startTimedMeter(time.Duration(secs * float64(time.Second)))
+			}
+			return fmt.Sprintf("Voice meter=on for %.1fs (press Enter or /voice meter off to stop; %s)\n%s", secs, markerHint, snap), nil
+		}
+		return "", fmt.Errorf("usage: /voice meter [on | off | <seconds> | once]")
+	}
+}
+
+func handleVADCommand(cli *client.Client, sess *sessionContext, rest string) (string, error) {
+	args := splitArgs(rest)
+	vs := cli.VoiceStatus()
+	if len(args) == 0 || strings.EqualFold(args[0], "status") {
+		if vs.VADMode == storage.VADModeAuto {
+			return fmt.Sprintf("VAD mode=auto (sensitivity=%.2f, noiseFloor=%.1f dBFS, hangover=%d ms; manual fallback=%.1f dBFS)",
+				vs.VADSensitivity, vs.NoiseFloorDB, vs.VADHangoverMs, vs.VADThresholdDB), nil
+		}
+		return fmt.Sprintf("VAD mode=manual (threshold=%.1f dBFS, hangover=%d ms; auto sensitivity=%.2f)",
+			vs.VADThresholdDB, vs.VADHangoverMs, vs.VADSensitivity), nil
+	}
+
+	parseHangover := func(tok string) (int, error) {
+		v, err := strconv.Atoi(tok)
+		if err != nil || v < 0 || v > 5000 {
+			return 0, fmt.Errorf("invalid hangoverMs %q (want 0..5000)", tok)
+		}
+		return v, nil
+	}
+	parseSensitivity := func(tok string) (float64, error) {
+		raw := strings.TrimSuffix(strings.TrimSpace(tok), "%")
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return 0, fmt.Errorf("invalid sensitivity %q (want 0.0..1.0 or 0..100%%)", tok)
+		}
+		if v > 1.0 && v <= 100.0 {
+			v /= 100.0
+		}
+		if v > 1.0 {
+			return 0, fmt.Errorf("invalid sensitivity %q (want 0.0..1.0 or 0..100%%)", tok)
+		}
+		return v, nil
+	}
+
+	sub := strings.ToLower(args[0])
+	switch sub {
+	case "auto", "automatic", "hybrid":
+		if len(args) > 3 {
+			return "", fmt.Errorf("usage: /vad auto [sensitivity (0..1 or 0..100%%)] [hangoverMs (0..5000)]")
+		}
+		sens := vs.VADSensitivity
+		hangMs := vs.VADHangoverMs
+		if len(args) >= 2 {
+			v, err := parseSensitivity(args[1])
+			if err != nil {
+				return "", err
+			}
+			sens = v
+		}
+		if len(args) == 3 {
+			h, err := parseHangover(args[2])
+			if err != nil {
+				return "", err
+			}
+			hangMs = h
+		}
+		cli.SetVADMode(storage.VADModeAuto, sens)
+		cli.SetVAD(vs.VADThresholdDB, time.Duration(hangMs)*time.Millisecond)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.VADMode = storage.VADModeAuto
+				cfg.Audio.VADSensitivity = sens
+				cfg.Audio.VADHangoverMs = hangMs
+				return nil
+			})
+		}
+		return fmt.Sprintf("VAD mode=auto (sensitivity=%.2f, hangover=%d ms)", sens, hangMs), nil
+
+	case "manual", "gate":
+		if len(args) < 2 || len(args) > 3 {
+			return "", fmt.Errorf("usage: /vad manual <thresholdDB (-120..0)> [hangoverMs (0..5000)]")
+		}
+		thresh, err := strconv.ParseFloat(args[1], 64)
+		if err != nil || math.IsNaN(thresh) || math.IsInf(thresh, 0) || thresh < -120 || thresh > 0 {
+			return "", fmt.Errorf("invalid thresholdDB %q (want -120..0)", args[1])
+		}
+		hangMs := vs.VADHangoverMs
+		if len(args) == 3 {
+			h, err := parseHangover(args[2])
+			if err != nil {
+				return "", err
+			}
+			hangMs = h
+		}
+		cli.SetVADMode(storage.VADModeManual, vs.VADSensitivity)
+		cli.SetVAD(thresh, time.Duration(hangMs)*time.Millisecond)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.VADMode = storage.VADModeManual
+				cfg.Audio.VADThresholdDB = thresh
+				cfg.Audio.VADHangoverMs = hangMs
+				return nil
+			})
+		}
+		return fmt.Sprintf("VAD mode=manual (threshold=%.1f dBFS, hangover=%d ms)", thresh, hangMs), nil
+
+	default:
+		// Shorthand: "/vad <thresholdDB> [hangoverMs]" switches to manual threshold gate.
+		if len(args) > 2 {
+			return "", fmt.Errorf("usage: /vad [auto [sens 0..1] [hangMs] | manual <dB> [hangMs] | <dB> [hangMs]]")
+		}
+		thresh, err := strconv.ParseFloat(args[0], 64)
+		if err != nil || math.IsNaN(thresh) || math.IsInf(thresh, 0) || thresh < -120 || thresh > 0 {
+			return "", fmt.Errorf("invalid thresholdDB %q (want -120..0, or use /vad auto)", args[0])
+		}
+		hangMs := vs.VADHangoverMs
+		if len(args) == 2 {
+			h, err := parseHangover(args[1])
+			if err != nil {
+				return "", err
+			}
+			hangMs = h
+		}
+		cli.SetVADMode(storage.VADModeManual, vs.VADSensitivity)
+		cli.SetVAD(thresh, time.Duration(hangMs)*time.Millisecond)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.VADMode = storage.VADModeManual
+				cfg.Audio.VADThresholdDB = thresh
+				cfg.Audio.VADHangoverMs = hangMs
+				return nil
+			})
+		}
+		return fmt.Sprintf("VAD mode=manual (threshold=%.1f dBFS, hangover=%d ms)", thresh, hangMs), nil
+	}
+}
+
+func formatLevelMeterForStatus(vs voice.EngineStatus, lvl pipeline.AudioLevel) string {
+	if vs.VADMode == storage.VADModeAuto {
+		nf := lvl.NoiseFloorDB
+		if nf == 0 {
+			nf = vs.NoiseFloorDB
+		}
+		if nf == 0 {
+			nf = -65.0
+		}
+		dynThr := pipeline.AutoVADDynamicThresholdDB(nf, vs.VADSensitivity)
+		return formatAutoLevelMeter(lvl.RMSDB, nf, dynThr, lvl.SpeechProb, lvl.Active, lvl.Whispering)
+	}
+	return formatLevelMeterWithThreshold(lvl.RMSDB, lvl.PeakDB, vs.VADThresholdDB, lvl.Active, lvl.Whispering)
+}
+
 func formatLevelMeter(rmsDB, peakDB float64, active bool) string {
-	// Map [-60, 0] dBFS to 0..24 bar cells
-	clamped := rmsDB
-	if clamped < -60 {
-		clamped = -60
+	return formatLevelMeterWithThreshold(rmsDB, peakDB, math.NaN(), active, false)
+}
+
+func formatLevelBar(rmsDB, markerDB float64) string {
+	const (
+		width   = 24
+		floorDB = -72.0
+	)
+	dbToCell := func(db float64) int {
+		if db < floorDB {
+			db = floorDB
+		}
+		if db > 0 {
+			db = 0
+		}
+		c := int(math.Round(((db - floorDB) / (-floorDB)) * float64(width)))
+		if c < 0 {
+			c = 0
+		}
+		if c > width {
+			c = width
+		}
+		return c
 	}
-	if clamped > 0 {
-		clamped = 0
+
+	bars := dbToCell(rmsDB)
+	thrIdx := -1
+	if !math.IsNaN(markerDB) && !math.IsInf(markerDB, 0) {
+		thrIdx = dbToCell(markerDB)
+		if thrIdx >= width {
+			thrIdx = width - 1
+		}
 	}
-	bars := int(math.Round(((clamped + 60.0) / 60.0) * 24.0))
-	if bars < 0 {
-		bars = 0
+
+	var cells [width]byte
+	for i := 0; i < width; i++ {
+		if i < bars {
+			cells[i] = '#'
+		} else {
+			cells[i] = ' '
+		}
 	}
-	if bars > 24 {
-		bars = 24
+	if thrIdx >= 0 {
+		cells[thrIdx] = '|'
 	}
+	return string(cells[:])
+}
+
+func formatAutoLevelMeter(rmsDB, noiseFloorDB, dynThrDB, speechProb float64, active, whispering bool) string {
 	state := "idle"
-	if active {
+	switch {
+	case active && whispering:
+		state = "WHISP"
+	case active:
 		state = "TX"
 	}
-	return fmt.Sprintf("[%-24s] rms=%5.1f dBFS peak=%5.1f dBFS (%s)", strings.Repeat("#", bars), rmsDB, peakDB, state)
+	return fmt.Sprintf("[%s] rms=%6.1f nf=%5.1f prob=%.2f (%s)",
+		formatLevelBar(rmsDB, dynThrDB), rmsDB, noiseFloorDB, speechProb, state)
+}
+
+func formatLevelMeterWithThreshold(rmsDB, peakDB, vadThresholdDB float64, active, whispering bool) string {
+	state := "idle"
+	switch {
+	case active && whispering:
+		state = "WHISP"
+	case active:
+		state = "TX"
+	}
+	bar := formatLevelBar(rmsDB, vadThresholdDB)
+	if !math.IsNaN(vadThresholdDB) && !math.IsInf(vadThresholdDB, 0) {
+		return fmt.Sprintf("[%s] rms=%6.1f dBFS peak=%6.1f dBFS thr=%5.1f (%s)",
+			bar, rmsDB, peakDB, vadThresholdDB, state)
+	}
+	return fmt.Sprintf("[%s] rms=%6.1f dBFS peak=%6.1f dBFS (%s)",
+		bar, rmsDB, peakDB, state)
 }
 
 func handlePTTCommand(cli *client.Client, sess *sessionContext, rest string) (string, error) {
