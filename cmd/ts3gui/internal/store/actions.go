@@ -249,6 +249,24 @@ func (s *AppStore) CloseSessionTab(sessionID string) {
 	}()
 }
 
+func (s *AppStore) findMatchingDisconnectedTab(req service.ConnectReq) string {
+	for _, id := range s.SessionOrder {
+		old := s.Sessions[id]
+		if old == nil || old.State != service.ConnectionStateDisconnected {
+			continue
+		}
+		if req.BookmarkIDOrName != "" &&
+			(old.BookmarkID == req.BookmarkIDOrName || old.BookmarkName == req.BookmarkIDOrName) {
+			return id
+		}
+		if req.BookmarkIDOrName == "" && req.Address != "" &&
+			old.BookmarkID == "" && old.Address == req.Address {
+			return id
+		}
+	}
+	return ""
+}
+
 func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string) {
 	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
@@ -257,8 +275,20 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 		s.MicTest.Running = false
 	}
 	prevSessID := s.ActiveSessionID
+	if replaceTabID == "" {
+		replaceTabID = s.findMatchingDisconnectedTab(req)
+	}
+	s.PendingReplaceTabID = replaceTabID
 	s.DefaultSession.Connecting = true
 	s.DefaultSession.State = service.ConnectionStateConnecting
+	if replaceTabID != "" {
+		if target, ok := s.Sessions[replaceTabID]; ok && target != nil {
+			target.Connecting = true
+			target.State = service.ConnectionStateConnecting
+			target.StatusBanner = ""
+			s.ActiveSessionID = replaceTabID
+		}
+	}
 	s.notifyTrayDirty()
 
 	go func() {
@@ -279,6 +309,10 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 				s.DispatchUI(func() {
 					s.DefaultSession.Connecting = false
 					s.DefaultSession.State = service.ConnectionStateDisconnected
+					if s.PendingReplaceTabID != "" {
+						s.markSessionDisconnected(s.PendingReplaceTabID)
+						s.PendingReplaceTabID = ""
+					}
 					msg := theme.FriendlyError(discErr)
 					if fromQuick {
 						s.QuickConnect.Error = msg
@@ -289,13 +323,13 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 				return
 			}
 			s.DispatchUI(func() {
-				if prevSessID != "" {
+				if prevSessID != "" && prevSessID != replaceTabID {
 					s.markSessionDisconnected(prevSessID)
 					if s.ActiveSessionID == prevSessID {
 						s.ActiveSessionID = ""
 					}
 				}
-				if stResp.SessionID != "" && stResp.SessionID != prevSessID {
+				if stResp.SessionID != "" && stResp.SessionID != prevSessID && stResp.SessionID != replaceTabID {
 					s.markSessionDisconnected(stResp.SessionID)
 					if s.ActiveSessionID == stResp.SessionID {
 						s.ActiveSessionID = ""
@@ -313,12 +347,18 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			s.DefaultSession.Connecting = false
 			s.DefaultSession.State = service.ConnectionStateDisconnected
 			if err != nil {
+				if s.PendingReplaceTabID != "" {
+					s.markSessionDisconnected(s.PendingReplaceTabID)
+					s.PendingReplaceTabID = ""
+				}
 				if s.ActiveSessionID != "" {
 					if cur := s.Session(); cur != nil && cur.Connecting {
 						cur.Connecting = false
 						cur.State = service.ConnectionStateDisconnected
 					}
-					s.ActiveSessionID = ""
+					if replaceTabID == "" {
+						s.ActiveSessionID = ""
+					}
 				}
 				msg := theme.FriendlyError(err)
 				if fromQuick {
@@ -331,33 +371,16 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			s.QuickConnectModalOpen = false
 			s.QuickConnect.Error = ""
 			// Ensure any previously active session tab stays retained in disconnected state.
-			if prevSessID != "" && prevSessID != resp.SessionID {
+			if prevSessID != "" && prevSessID != resp.SessionID && prevSessID != replaceTabID {
 				s.markSessionDisconnected(prevSessID)
 			}
 			sess := s.SessionByID(resp.SessionID)
+			s.PendingReplaceTabID = ""
 			// If reconnecting to a server that already has a retained disconnected tab, reuse its tab slot.
-			reuseID := replaceTabID
-			if reuseID == "" {
-				for _, id := range s.SessionOrder {
-					if id == resp.SessionID {
-						continue
-					}
-					old := s.Sessions[id]
-					if old == nil || old.State != service.ConnectionStateDisconnected {
-						continue
-					}
-					if resp.BookmarkID != "" && old.BookmarkID == resp.BookmarkID {
-						reuseID = id
-						break
-					}
-					if resp.BookmarkID == "" && req.Address != "" && old.Address == req.Address {
-						reuseID = id
-						break
-					}
+			if replaceTabID != "" && replaceTabID != resp.SessionID {
+				if _, stillOld := s.Sessions[replaceTabID]; stillOld {
+					s.replaceSessionTabID(replaceTabID, resp.SessionID)
 				}
-			}
-			if reuseID != "" && reuseID != resp.SessionID {
-				s.replaceSessionTabID(reuseID, resp.SessionID)
 			}
 			reqCopy := req
 			sess.ConnectReq = &reqCopy

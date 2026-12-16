@@ -340,14 +340,19 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 		t.Fatalf("expected retained disconnected tab %q to be selectable", firstSessID)
 	}
 	st.ReconnectSessionTab(firstSessID)
+	if tabs := st.SessionTabs(); len(tabs) != 2 || tabs[0].SessionID != firstSessID || !tabs[0].Connecting {
+		uiMu.Unlock()
+		t.Fatalf("expected ReconnectSessionTab to reuse existing tab %q in-place while connecting, got %d tabs", firstSessID, len(tabs))
+	}
 	uiMu.Unlock()
 
 	waitUntil("reconnected srv1 tab in place while retaining srv2 tab as disconnected", func() bool {
 		if !st.IsConnected() || st.ActiveSessionID == "" || st.ActiveSessionID == secondSessID {
 			return false
 		}
+		tabs := st.SessionTabs()
 		srv2Tab, ok := st.Sessions[secondSessID]
-		return ok && srv2Tab.State == service.ConnectionStateDisconnected && len(st.SessionTabs()) == 2
+		return ok && srv2Tab.State == service.ConnectionStateDisconnected && len(tabs) == 2 && tabs[0].SessionID == st.ActiveSessionID
 	})
 
 	// 4. Switching to a failing target disconnects cleanly while still retaining existing tabs.
