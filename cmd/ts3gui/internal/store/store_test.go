@@ -245,3 +245,107 @@ func TestFriendlyErrorPlainLanguage(t *testing.T) {
 		t.Errorf("unexpected canceled copy: %q", got)
 	}
 }
+
+func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
+	srv1 := ts3mock.Start(t)
+	defer srv1.Close()
+	srv2 := ts3mock.Start(t)
+	defer srv2.Close()
+
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:          t.TempDir(),
+		DeviceManager:      mockAudio,
+		AudioLevelInterval: 20 * time.Millisecond,
+		ServerStatsTTL:     -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	var uiMu sync.Mutex
+	st := NewAppStore(app)
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	st.Bootstrap()
+
+	bridge := NewEventBridge(st)
+	bridge.Start()
+	defer bridge.Stop()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			uiMu.Lock()
+			ok := cond()
+			uiMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s", desc)
+	}
+
+	// 1. Connect to server 1 via QuickConnect.
+	uiMu.Lock()
+	st.QuickConnect.Address = srv1.Addr()
+	st.QuickConnect.Nickname = "Switcher"
+	st.QuickConnect.AutoReconnect = false
+	st.ConnectQuick()
+	uiMu.Unlock()
+
+	waitUntil("connected to srv1", func() bool {
+		return st.IsConnected() && st.ActiveSessionID != ""
+	})
+	uiMu.Lock()
+	firstSessID := st.ActiveSessionID
+	uiMu.Unlock()
+
+	// 2. Create a bookmark for server 2 while still connected to server 1, then switch to it.
+	bmResp, err := app.Bookmark.Create(context.Background(), service.CreateBookmarkReq{
+		Name:     "ServerTwo",
+		Host:     srv2.Addr(),
+		Nickname: "Switcher2",
+	})
+	if err != nil {
+		t.Fatalf("create bookmark: %v", err)
+	}
+
+	uiMu.Lock()
+	st.ConnectBookmark(bmResp.Bookmark.ID)
+	uiMu.Unlock()
+
+	waitUntil("switched to srv2 cleanly", func() bool {
+		return st.IsConnected() && st.ActiveSessionID != "" &&
+			st.ActiveSessionID != firstSessID &&
+			st.Session().BookmarkID == bmResp.Bookmark.ID
+	})
+
+	// 3. Switching to an unreachable address disconnects cleanly without leaving an orphaned session.
+	uiMu.Lock()
+	st.QuickConnect.Address = "127.0.0.1:1"
+	st.QuickConnect.Nickname = "Switcher"
+	st.QuickConnect.AutoReconnect = false
+	st.ConnectQuick()
+	uiMu.Unlock()
+
+	waitUntil("failed switch leaves disconnected state", func() bool {
+		return !st.IsSessionActive() && !st.Session().Connecting && st.ActiveSessionID == "" &&
+			len(st.PendingToasts) > 0 && st.PendingToasts[len(st.PendingToasts)-1].Title == "连接失败"
+	})
+
+	// 4. Subsequent connection still succeeds (no ErrCodeAlreadyConnected).
+	uiMu.Lock()
+	st.ConnectBookmark(bmResp.Bookmark.ID)
+	uiMu.Unlock()
+
+	waitUntil("reconnect to srv2 succeeds after failed switch", func() bool {
+		return st.IsConnected() && st.ActiveSessionID != ""
+	})
+}

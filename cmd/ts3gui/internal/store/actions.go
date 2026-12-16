@@ -149,30 +149,74 @@ func (s *AppStore) ConnectBookmark(idOrName string) {
 }
 
 func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
-	sess := s.Session()
-	if sess.Connecting {
+	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
 	}
 	if s.MicTest.Running {
 		s.MicTest.Running = false
 	}
-	sess.Connecting = true
-	sess.State = service.ConnectionStateConnecting
+	prevSessID := s.ActiveSessionID
+	s.DefaultSession.Connecting = true
+	s.DefaultSession.State = service.ConnectionStateConnecting
 	s.notifyTrayDirty()
 
 	go func() {
-		// If currently connected to another server, disconnect cleanly first.
-		if s.IsSessionActive() {
-			_, _ = s.App.Connection.Disconnect(context.Background(), service.DisconnectReq{Reason: "switching server"})
+		// Check backend session state directly (avoiding UI-thread state mutation/races)
+		// and disconnect any existing session cleanly before connecting to the new server.
+		stateCtx, stateCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		stResp, stErr := s.App.Connection.GetState(stateCtx, service.GetStateReq{})
+		stateCancel()
+		if stErr == nil && stResp.State != service.ConnectionStateDisconnected {
+			discCtx, discCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, discErr := s.App.Connection.Disconnect(discCtx, service.DisconnectReq{
+				SessionID: stResp.SessionID,
+				Reason:    "switching server",
+			})
+			discCancel()
+			if discErr != nil {
+				s.DispatchUI(func() {
+					s.DefaultSession.Connecting = false
+					s.DefaultSession.State = service.ConnectionStateDisconnected
+					msg := theme.FriendlyError(discErr)
+					if fromQuick {
+						s.QuickConnect.Error = msg
+					}
+					s.PushToast(ToastNotice{Title: "断开当前服务器失败", Description: msg, Type: "error"})
+					s.notifyTrayDirty()
+				})
+				return
+			}
+			s.DispatchUI(func() {
+				if prevSessID != "" {
+					delete(s.Sessions, prevSessID)
+					if s.ActiveSessionID == prevSessID {
+						s.ActiveSessionID = ""
+					}
+				}
+				if stResp.SessionID != "" && stResp.SessionID != prevSessID {
+					delete(s.Sessions, stResp.SessionID)
+					if s.ActiveSessionID == stResp.SessionID {
+						s.ActiveSessionID = ""
+					}
+				}
+				s.stopStatsPolling()
+				s.notifyTrayDirty()
+			})
 		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		resp, err := s.App.Connection.Connect(ctx, req)
 		s.DispatchUI(func() {
+			s.DefaultSession.Connecting = false
+			s.DefaultSession.State = service.ConnectionStateDisconnected
 			if err != nil {
-				s.Session().Connecting = false
-				if !s.IsSessionActive() {
-					s.Session().State = service.ConnectionStateDisconnected
+				if s.ActiveSessionID != "" {
+					if cur := s.Session(); cur != nil && cur.Connecting {
+						cur.Connecting = false
+						cur.State = service.ConnectionStateDisconnected
+					}
+					s.ActiveSessionID = ""
 				}
 				msg := theme.FriendlyError(err)
 				if fromQuick {
@@ -184,6 +228,9 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
 			}
 			s.QuickConnectModalOpen = false
 			s.QuickConnect.Error = ""
+			if prevSessID != "" && prevSessID != resp.SessionID {
+				delete(s.Sessions, prevSessID)
+			}
 			sess := s.SessionByID(resp.SessionID)
 			s.ActiveSessionID = resp.SessionID
 			sess.State = service.ConnectionStateConnected
