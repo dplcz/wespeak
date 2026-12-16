@@ -11,7 +11,7 @@ import (
 // WorkspaceView renders either the Disconnected Welcome / Quick-Start Hub or the Connected
 // 3-column adaptive workspace (Channel Tree + Chat Stage + Collapsible Inspector).
 func WorkspaceView(c *ui.Context, st *store.AppStore) {
-	if !st.IsSessionActive() {
+	if !st.IsSessionActive() && !st.HasSelectedSession() {
 		welcomeHubView(c, st)
 		return
 	}

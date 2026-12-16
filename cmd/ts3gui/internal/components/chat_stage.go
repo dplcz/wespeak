@@ -19,7 +19,7 @@ func ChatStage(c *ui.Context, st *store.AppStore) {
 	sess := st.Session()
 
 	ui.Column(c).Fill().MinWidth(0).Background(p.Base).Children(func() {
-		// Reconnecting banner (if applicable)
+		// Reconnecting or retained disconnected tab banner (if applicable)
 		if sess.StatusBanner != "" {
 			ui.Row(c).Padding(7, 14).Gap(8).AlignItems(ui.Center).Background(p.AwaySoft).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.Away.Alpha(0.4)).Children(func() {
@@ -27,6 +27,18 @@ func ChatStage(c *ui.Context, st *store.AppStore) {
 				ui.Text(c, sess.StatusBanner).FontSize(12.5).TextColor(p.Away).Grow(1)
 				if ui.Button(c, "取消重连").Height(24).Clicked() {
 					st.Disconnect()
+				}
+			})
+		} else if sess.SessionID != "" && sess.State == service.ConnectionStateDisconnected && !sess.Connecting {
+			ui.Row(c).Padding(7, 14).Gap(8).AlignItems(ui.Center).Background(p.Elevated).
+				BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.IdleDot).Shrink(0)
+				ui.Text(c, "与「"+sess.DisplayTitle()+"」的连接已断开，当前仅保留历史记录").FontSize(12.5).TextColor(p.TextSecondary).Grow(1).SingleLine()
+				if ui.Button(c, "重新连接").Height(24).Clicked() {
+					st.ReconnectSessionTab(sess.SessionID)
+				}
+				if ui.Button(c, "关闭标签").Height(24).Clicked() {
+					st.CloseSessionTab(sess.SessionID)
 				}
 			})
 		}
@@ -98,7 +110,9 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 			loss = max(sess.LatestStats.Local.PingLossRate, sess.LatestStats.VoiceRX.PacketLossRate)
 		}
 		dotColor := p.Talking
-		if pingMs >= 180 || loss >= 0.05 {
+		if !st.IsConnected() {
+			dotColor = p.IdleDot
+		} else if pingMs >= 180 || loss >= 0.05 {
 			dotColor = p.Danger
 		} else if pingMs >= 90 || loss >= 0.015 {
 			dotColor = p.Away
