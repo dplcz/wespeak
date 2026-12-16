@@ -8,10 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"ts3client/book"
-	"ts3client/client"
-	"ts3client/protocol"
-	"ts3client/storage"
+	"ts3client/service"
 )
 
 const helpText = `Commands:
@@ -44,29 +41,17 @@ const helpText = `Commands:
                                      Inspect or set master/per-user output volume (saved)
   /whisper, /w <client|channel|group ... | on|off|<seconds>|clear|status>
                                      Configure and trigger Whisper targets (NP=0 direct / NP=1 group)
+  /stats, /net [self|server|client <id|name>]
+                                     Show Ping, packet loss, bandwidth (1s/1m), and RX voice telemetry
   /bookmark save <name>              Save current connection settings as a local bookmark
-  /info [server|channel <id|name>|client <id|name>|identity]
-                                     Inspect detailed server/channel/client/identity state
+  /info [server|channel <id|name>|client <id|name>|identity|stats]
+                                     Inspect detailed server/channel/client/identity/stats state
   /help, /h                          Show this help
   /quit, /q                          Disconnect and exit`
 
-// sessionContext holds local storage and connection metadata for REPL commands.
-type sessionContext struct {
-	Store            *storage.Store
-	BookmarkName     string
-	Address          string
-	Nickname         string
-	ServerPassword   string
-	DefaultChannel   string
-	ChannelPassword  string
-	DefaultToken     string
-	AutoSubscribeAll bool
-	IdentityProfile  *storage.IdentityProfile // nil when ephemeral or one-off raw/file identity
-	IdentityUID      string
-	IdentityLevel    int
-	IdentitySource   string // e.g. "stored", "ephemeral", "flag", "ini-file"
-
-	voiceMu        sync.Mutex
+// replState holds purely presentation-level CLI timers and toggles (live meter, timed PTT/Whisper, voice logs).
+type replState struct {
+	mu             sync.Mutex
 	voiceLog       bool
 	meterActive    bool
 	meterTimer     *time.Timer
@@ -77,38 +62,38 @@ type sessionContext struct {
 	whisperTimer   *time.Timer
 }
 
-func (s *sessionContext) isVoiceLogEnabled() bool {
+func (s *replState) isVoiceLogEnabled() bool {
 	if s == nil {
 		return false
 	}
-	s.voiceMu.Lock()
-	defer s.voiceMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.voiceLog
 }
 
-func (s *sessionContext) setVoiceLogEnabled(v bool) {
+func (s *replState) setVoiceLogEnabled(v bool) {
 	if s == nil {
 		return
 	}
-	s.voiceMu.Lock()
+	s.mu.Lock()
 	s.voiceLog = v
-	s.voiceMu.Unlock()
+	s.mu.Unlock()
 }
 
-func (s *sessionContext) isMeterActive() bool {
+func (s *replState) isMeterActive() bool {
 	if s == nil {
 		return false
 	}
-	s.voiceMu.Lock()
-	defer s.voiceMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.meterActive
 }
 
-func (s *sessionContext) setMeterActive(active bool) {
+func (s *replState) setMeterActive(active bool) {
 	if s == nil {
 		return
 	}
-	s.voiceMu.Lock()
+	s.mu.Lock()
 	if s.meterTimer != nil {
 		s.meterTimer.Stop()
 		s.meterTimer = nil
@@ -117,14 +102,14 @@ func (s *sessionContext) setMeterActive(active bool) {
 	if active {
 		s.lastMeterDraw = time.Time{}
 	}
-	s.voiceMu.Unlock()
+	s.mu.Unlock()
 }
 
-func (s *sessionContext) startTimedMeter(dur time.Duration) {
+func (s *replState) startTimedMeter(dur time.Duration) {
 	if s == nil {
 		return
 	}
-	s.voiceMu.Lock()
+	s.mu.Lock()
 	if s.meterTimer != nil {
 		s.meterTimer.Stop()
 		s.meterTimer = nil
@@ -132,25 +117,25 @@ func (s *sessionContext) startTimedMeter(dur time.Duration) {
 	s.meterActive = true
 	s.lastMeterDraw = time.Time{}
 	s.meterTimer = time.AfterFunc(dur, func() {
-		s.voiceMu.Lock()
+		s.mu.Lock()
 		wasActive := s.meterActive
 		s.meterActive = false
 		s.meterTimer = nil
 		cb := s.onMeterStopped
-		s.voiceMu.Unlock()
+		s.mu.Unlock()
 		if wasActive && cb != nil {
 			cb("Voice meter stopped (timer expired).")
 		}
 	})
-	s.voiceMu.Unlock()
+	s.mu.Unlock()
 }
 
-func (s *sessionContext) shouldDrawMeter(now time.Time, interval time.Duration) bool {
+func (s *replState) shouldDrawMeter(now time.Time, interval time.Duration) bool {
 	if s == nil {
 		return false
 	}
-	s.voiceMu.Lock()
-	defer s.voiceMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.meterActive {
 		return false
 	}
@@ -161,11 +146,11 @@ func (s *sessionContext) shouldDrawMeter(now time.Time, interval time.Duration) 
 	return true
 }
 
-func (s *sessionContext) cancelTimers() {
+func (s *replState) cancelTimers() {
 	if s == nil {
 		return
 	}
-	s.voiceMu.Lock()
+	s.mu.Lock()
 	if s.meterTimer != nil {
 		s.meterTimer.Stop()
 		s.meterTimer = nil
@@ -180,7 +165,7 @@ func (s *sessionContext) cancelTimers() {
 	}
 	s.meterActive = false
 	s.pttActive = false
-	s.voiceMu.Unlock()
+	s.mu.Unlock()
 }
 
 // splitArgs splits a command line into arguments supporting single/double quotes.
@@ -237,32 +222,6 @@ func cutFirstArg(s string) (first, rest string) {
 	return s[:idx], strings.TrimSpace(s[idx+1:])
 }
 
-func resolveChannel(b *book.Book, token string) (*book.Channel, error) {
-	if id, err := strconv.ParseUint(token, 10, 64); err == nil {
-		if ch, ok := b.Channel(protocol.ChannelId(id)); ok {
-			return ch, nil
-		}
-		return nil, fmt.Errorf("channel #%d not found", id)
-	}
-	if ch, ok := b.ChannelByName(token); ok {
-		return ch, nil
-	}
-	return nil, fmt.Errorf("channel %q not found", token)
-}
-
-func resolveClient(b *book.Book, token string) (*book.Client, error) {
-	if id, err := strconv.ParseUint(token, 10, 16); err == nil {
-		if cl, ok := b.Client(protocol.ClientId(id)); ok {
-			return cl, nil
-		}
-		return nil, fmt.Errorf("client #%d not found", id)
-	}
-	if cl, ok := b.ClientByName(token); ok {
-		return cl, nil
-	}
-	return nil, fmt.Errorf("client %q not found", token)
-}
-
 func parseOnOff(token string, current bool) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(token)) {
 	case "":
@@ -276,17 +235,30 @@ func parseOnOff(token string, current bool) (bool, error) {
 	}
 }
 
-func executeLine(ctx context.Context, cli *client.Client, line string) (shouldQuit bool, output string, err error) {
-	return executeLineWithSession(ctx, cli, nil, line)
+func parseOptionalOnOff(token string) (*bool, error) {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return nil, nil
+	}
+	v, err := parseOnOff(tok, false)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
-func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessionContext, line string) (shouldQuit bool, output string, err error) {
+func executeLine(ctx context.Context, app *service.App, line string) (shouldQuit bool, output string, err error) {
+	return executeLineWithState(ctx, app, nil, line)
+}
+
+func executeLineWithState(ctx context.Context, app *service.App, state *replState, line string) (shouldQuit bool, output string, err error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return false, "", nil
 	}
 	if !strings.HasPrefix(line, "/") {
-		return false, "", cli.SendChannelMessage(ctx, line)
+		_, err = app.Chat.SendChannelMessage(ctx, service.SendChannelMessageReq{Message: line})
+		return false, "", err
 	}
 
 	cmdWord, rest := cutFirstArg(line)
@@ -298,185 +270,188 @@ func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessi
 		return true, "", nil
 
 	case "/tree", "/t":
-		return false, strings.TrimRight(book.FormatChannelTree(cli.ChannelTree(), cli.OwnClientID()), "\n"), nil
+		snap, err := app.Channel.GetTree(ctx, service.GetChannelTreeReq{})
+		if err != nil {
+			return false, "", err
+		}
+		return false, strings.TrimRight(formatChannelTree(snap.Tree, snap.OwnClientID), "\n"), nil
 
 	case "/join", "/j":
 		args := splitArgs(rest)
 		if len(args) == 0 {
 			return false, "", fmt.Errorf("usage: /join <channelId|channelName> [password]")
 		}
-		pw := ""
+		req := service.JoinChannelReq{}
 		if len(args) >= 2 {
-			pw = args[1]
+			req.Password = args[1]
 		}
 		if id, perr := strconv.ParseUint(args[0], 10, 64); perr == nil {
-			if err := cli.JoinChannel(ctx, protocol.ChannelId(id), pw); err != nil {
-				return false, "", err
-			}
-			enc, _ := cli.Book().IsChannelVoiceEncrypted(protocol.ChannelId(id))
-			return false, fmt.Sprintf("Joined %s (voiceEncrypted=%v)", channelLabel(cli.Book(), protocol.ChannelId(id)), enc), nil
+			req.ChannelID = id
+		} else {
+			req.ChannelName = args[0]
 		}
-		ch, err := cli.JoinChannelByName(ctx, args[0], pw)
+		resp, err := app.Channel.Join(ctx, req)
 		if err != nil {
 			return false, "", err
 		}
-		enc, _ := cli.Book().IsChannelVoiceEncrypted(ch.Id)
-		return false, fmt.Sprintf("Joined #%d(%s) (voiceEncrypted=%v)", ch.Id, ch.Name, enc), nil
+		label := fmt.Sprintf("#%d", resp.Channel.ID)
+		if resp.Channel.Name != "" {
+			label = fmt.Sprintf("#%d(%s)", resp.Channel.ID, resp.Channel.Name)
+		}
+		return false, fmt.Sprintf("Joined %s (voiceEncrypted=%v)", label, resp.Channel.VoiceEncrypted), nil
 
 	case "/say":
 		if rest == "" {
 			return false, "", fmt.Errorf("usage: /say <message>")
 		}
-		return false, "", cli.SendChannelMessage(ctx, rest)
+		_, err = app.Chat.SendChannelMessage(ctx, service.SendChannelMessageReq{Message: rest})
+		return false, "", err
 
 	case "/server", "/s":
 		if rest == "" {
 			return false, "", fmt.Errorf("usage: /server <message>")
 		}
-		return false, "", cli.SendServerMessage(ctx, rest)
+		_, err = app.Chat.SendServerMessage(ctx, service.SendServerMessageReq{Message: rest})
+		return false, "", err
 
 	case "/pm":
 		targetTok, msg := cutFirstArg(rest)
 		if targetTok == "" || msg == "" {
 			return false, "", fmt.Errorf("usage: /pm <clid|nick> <message>")
 		}
-		cl, err := resolveClient(cli.Book(), targetTok)
-		if err != nil {
-			return false, "", err
+		req := service.SendPrivateMessageReq{Message: msg}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
 		}
-		return false, "", cli.SendPrivateMessage(ctx, cl.Id, msg)
+		_, err = app.Chat.SendPrivateMessage(ctx, req)
+		return false, "", err
 
 	case "/poke":
 		targetTok, msg := cutFirstArg(rest)
 		if targetTok == "" {
 			return false, "", fmt.Errorf("usage: /poke <clid|nick> <message>")
 		}
-		cl, err := resolveClient(cli.Book(), targetTok)
-		if err != nil {
-			return false, "", err
+		req := service.PokeClientReq{Message: msg}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
 		}
-		return false, "", cli.PokeClient(ctx, cl.Id, msg)
+		_, err = app.Chat.PokeClient(ctx, req)
+		return false, "", err
 
 	case "/nick":
 		if rest == "" {
 			return false, "", fmt.Errorf("usage: /nick <newNickname>")
 		}
-		return false, "", cli.SetNickname(ctx, rest)
+		nick := rest
+		_, err = app.Connection.UpdateProfile(ctx, service.UpdateProfileReq{Nickname: &nick})
+		return false, "", err
 
 	case "/away":
-		return false, "", cli.SetAway(ctx, true, rest)
+		_, err = app.Connection.SetAway(ctx, service.SetAwayReq{Away: true, Message: rest})
+		return false, "", err
 
 	case "/back":
-		return false, "", cli.SetAway(ctx, false, "")
+		_, err = app.Connection.SetAway(ctx, service.SetAwayReq{Away: false})
+		return false, "", err
 
 	case "/mute":
-		cur := false
-		if me, ok := cli.Book().OwnClient(); ok {
-			cur = me.InputMuted
+		muted, perr := parseOptionalOnOff(rest)
+		if perr != nil {
+			return false, "", perr
 		}
-		next, err := parseOnOff(rest, cur)
+		vs, err := app.Voice.SetInputMuted(ctx, service.SetMuteReq{Muted: muted})
 		if err != nil {
 			return false, "", err
 		}
-		if err := cli.SetInputMuted(ctx, next); err != nil {
-			return false, "", err
-		}
-		return false, fmt.Sprintf("InputMuted=%v", next), nil
+		return false, fmt.Sprintf("InputMuted=%v", vs.InputMuted), nil
 
 	case "/deafen":
-		cur := false
-		if me, ok := cli.Book().OwnClient(); ok {
-			cur = me.OutputMuted
+		muted, perr := parseOptionalOnOff(rest)
+		if perr != nil {
+			return false, "", perr
 		}
-		next, err := parseOnOff(rest, cur)
+		vs, err := app.Voice.SetOutputMuted(ctx, service.SetMuteReq{Muted: muted})
 		if err != nil {
 			return false, "", err
 		}
-		if err := cli.SetOutputMuted(ctx, next); err != nil {
-			return false, "", err
-		}
-		return false, fmt.Sprintf("OutputMuted=%v", next), nil
+		return false, fmt.Sprintf("OutputMuted=%v", vs.OutputMuted), nil
 
 	case "/desc":
-		return false, "", cli.SetDescription(ctx, rest)
+		desc := rest
+		_, err = app.Connection.UpdateProfile(ctx, service.UpdateProfileReq{Description: &desc})
+		return false, "", err
 
 	case "/talk":
-		return false, "", cli.RequestTalkPower(ctx, true, rest)
+		_, err = app.Connection.RequestTalkPower(ctx, service.RequestTalkPowerReq{Request: true, Message: rest})
+		return false, "", err
 
 	case "/untalk":
-		return false, "", cli.RequestTalkPower(ctx, false, "")
+		_, err = app.Connection.RequestTalkPower(ctx, service.RequestTalkPowerReq{Request: false})
+		return false, "", err
 
 	case "/sub":
+		req := service.SubscribeChannelReq{}
 		if rest == "" || strings.EqualFold(rest, "all") {
-			return false, "Subscribed to all channels", cli.SubscribeAll(ctx)
+			req.All = true
+		} else if id, perr := strconv.ParseUint(rest, 10, 64); perr == nil {
+			req.ChannelID = id
+		} else {
+			req.ChannelName = rest
 		}
-		ch, err := resolveChannel(cli.Book(), rest)
+		resp, err := app.Channel.Subscribe(ctx, req)
 		if err != nil {
 			return false, "", err
 		}
-		return false, fmt.Sprintf("Subscribed to #%d(%s)", ch.Id, ch.Name), cli.SubscribeChannel(ctx, ch.Id)
+		if resp.All {
+			return false, "Subscribed to all channels", nil
+		}
+		return false, fmt.Sprintf("Subscribed to #%d(%s)", resp.ChannelID, resp.ChannelName), nil
 
 	case "/unsub":
-		if strings.EqualFold(rest, "all") {
-			return false, "Unsubscribed from all channels", cli.UnsubscribeAll(ctx)
-		}
 		if rest == "" {
 			return false, "", fmt.Errorf("usage: /unsub <cid|name|all>")
 		}
-		ch, err := resolveChannel(cli.Book(), rest)
+		req := service.UnsubscribeChannelReq{}
+		if strings.EqualFold(rest, "all") {
+			req.All = true
+		} else if id, perr := strconv.ParseUint(rest, 10, 64); perr == nil {
+			req.ChannelID = id
+		} else {
+			req.ChannelName = rest
+		}
+		resp, err := app.Channel.Unsubscribe(ctx, req)
 		if err != nil {
 			return false, "", err
 		}
-		return false, fmt.Sprintf("Unsubscribed from #%d(%s)", ch.Id, ch.Name), cli.UnsubscribeChannel(ctx, ch.Id)
+		if resp.All {
+			return false, "Unsubscribed from all channels", nil
+		}
+		return false, fmt.Sprintf("Unsubscribed from #%d(%s)", resp.ChannelID, resp.ChannelName), nil
 
 	case "/bookmark", "/bm":
 		action, name := cutFirstArg(rest)
 		if !strings.EqualFold(action, "save") || name == "" {
 			return false, "", fmt.Errorf("usage: /bookmark save <name>")
 		}
-		if sess == nil || sess.Store == nil {
-			return false, "", fmt.Errorf("local storage is unavailable in this session")
-		}
-		host, port, err := storage.ParseHostPort(sess.Address, storage.DefaultPort)
-		if err != nil {
-			return false, "", err
-		}
-		curNick := sess.Nickname
-		curChan := sess.DefaultChannel
-		if me, ok := cli.Book().OwnClient(); ok {
-			if me.Name != "" {
-				curNick = me.Name
-			}
-			if ch, ok := cli.Book().Channel(me.Channel); ok && ch.Id != 0 {
-				curChan = fmt.Sprintf("/%d", ch.Id)
-			}
-		}
-		identID := ""
-		if sess.IdentityProfile != nil {
-			identID = sess.IdentityProfile.ID
-		}
-		saved, err := sess.Store.Bookmarks.Create(storage.Bookmark{
-			Name:             name,
-			Host:             host,
-			Port:             port,
-			ServerPassword:   sess.ServerPassword,
-			DefaultChannel:   curChan,
-			ChannelPassword:  sess.ChannelPassword,
-			IdentityID:       identID,
-			Nickname:         curNick,
-			DefaultToken:     sess.DefaultToken,
-			AutoSubscribeAll: sess.AutoSubscribeAll,
-		})
+		saved, err := app.Bookmark.SaveCurrentSession(ctx, service.SaveCurrentSessionBookmarkReq{Name: name})
 		if err != nil {
 			return false, "", err
 		}
 		return false, fmt.Sprintf("Saved bookmark %q (id=%s)", saved.Name, saved.ID), nil
 
 	case "/devices":
-		return false, formatVoiceDevices(cli), nil
+		resp, err := app.AudioDevice.ListDevices(ctx, service.ListAudioDevicesReq{})
+		if err != nil {
+			return false, "", err
+		}
+		return false, formatDeviceListResp(resp, true), nil
 
 	case "/voice":
-		out, err := handleVoiceCommand(ctx, cli, sess, rest)
+		out, err := handleVoiceCommand(ctx, app, state, rest)
 		return false, out, err
 
 	case "/input":
@@ -484,199 +459,190 @@ func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessi
 		if dev == "" {
 			return false, "", fmt.Errorf("usage: /input <deviceId|name|default>")
 		}
-		if strings.EqualFold(dev, "default") {
-			dev = ""
-		}
-		if err := cli.SetInputDevice(dev); err != nil {
+		resp, err := app.AudioDevice.SetInputDevice(ctx, service.SetAudioDeviceReq{DeviceID: dev})
+		if err != nil {
 			return false, "", err
 		}
-		if sess != nil && sess.Store != nil {
-			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
-				cfg.Audio.InputDevice = dev
-				return nil
-			})
-		}
-		vs := cli.VoiceStatus()
-		return false, fmt.Sprintf("Input device -> %q (hw=%v)", emptyOr(vs.InputDevice.Name, "default"), vs.InputHardware), nil
+		return false, fmt.Sprintf("Input device -> %q (hw=%v)", emptyOr(resp.Device.Name, "default"), resp.Hardware), nil
 
 	case "/output":
 		dev := strings.TrimSpace(rest)
 		if dev == "" {
 			return false, "", fmt.Errorf("usage: /output <deviceId|name|default>")
 		}
-		if strings.EqualFold(dev, "default") {
-			dev = ""
-		}
-		if err := cli.SetOutputDevice(dev); err != nil {
+		resp, err := app.AudioDevice.SetOutputDevice(ctx, service.SetAudioDeviceReq{DeviceID: dev})
+		if err != nil {
 			return false, "", err
 		}
-		if sess != nil && sess.Store != nil {
-			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
-				cfg.Audio.OutputDevice = dev
-				return nil
-			})
-		}
-		vs := cli.VoiceStatus()
-		return false, fmt.Sprintf("Output device -> %q (hw=%v)", emptyOr(vs.OutputDevice.Name, "default"), vs.OutputHardware), nil
+		return false, fmt.Sprintf("Output device -> %q (hw=%v)", emptyOr(resp.Device.Name, "default"), resp.Hardware), nil
 
 	case "/mode":
-		m := storage.CaptureMode(strings.ToLower(strings.TrimSpace(rest)))
+		m := strings.ToLower(strings.TrimSpace(rest))
 		switch m {
-		case storage.CaptureModeVAD, storage.CaptureModePTT, storage.CaptureModeContinuous:
+		case service.CaptureModeVAD, service.CaptureModePTT, service.CaptureModeContinuous:
 		default:
 			return false, "", fmt.Errorf("usage: /mode <vad|ptt|continuous>")
 		}
-		cli.SetCaptureMode(m)
-		if sess != nil && sess.Store != nil {
-			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
-				cfg.Audio.CaptureMode = m
-				return nil
-			})
+		vs, err := app.Voice.SetCaptureMode(ctx, service.SetCaptureModeReq{Mode: m})
+		if err != nil {
+			return false, "", err
 		}
-		return false, fmt.Sprintf("CaptureMode=%s", m), nil
+		return false, fmt.Sprintf("CaptureMode=%s", vs.CaptureMode), nil
 
 	case "/vad":
-		out, err := handleVADCommand(cli, sess, rest)
+		out, err := handleVADCommand(ctx, app, rest)
 		return false, out, err
 
 	case "/ptt":
-		out, err := handlePTTCommand(cli, sess, rest)
+		out, err := handlePTTCommand(ctx, app, state, rest)
 		return false, out, err
 
 	case "/vol", "/volume":
-		out, err := handleVolumeCommand(cli, sess, rest)
+		out, err := handleVolumeCommand(ctx, app, rest)
 		return false, out, err
 
 	case "/whisper", "/w":
-		out, err := handleWhisperCommand(cli, sess, rest)
+		out, err := handleWhisperCommand(ctx, app, state, rest)
+		return false, out, err
+
+	case "/stats", "/net":
+		out, err := handleStatsCommand(ctx, app, rest)
 		return false, out, err
 
 	case "/info":
-		return false, formatInfo(ctx, cli, sess, rest), nil
+		out, err := formatInfo(ctx, app, rest)
+		return false, out, err
 
 	default:
 		return false, "", fmt.Errorf("unknown command %q (type /help)", cmdWord)
 	}
 }
 
-func formatInfo(ctx context.Context, cli *client.Client, sess *sessionContext, rest string) string {
+func formatInfo(ctx context.Context, app *service.App, rest string) (string, error) {
 	kind, target := cutFirstArg(rest)
 	switch strings.ToLower(kind) {
 	case "", "server":
-		_ = cli.RequestServerVariables(ctx)
-		srv := cli.Server()
-		var b strings.Builder
-		fmt.Fprintf(&b, "Server: %s (id=%d)\n", srv.Name, srv.Id)
-		fmt.Fprintf(&b, "  Version      : %s (%s)\n", srv.Version, srv.Platform)
-		fmt.Fprintf(&b, "  UID          : %s\n", srv.Uid())
-		fmt.Fprintf(&b, "  VoiceEncMode : %s\n", srv.CodecEncryptionMode)
-		fmt.Fprintf(&b, "  MaxClients   : %d | Channels: %d | VisibleClients: %d | Ping: %s",
-			srv.MaxClients, len(cli.Book().Channels()), len(cli.Book().Clients()), cli.PingRTT())
-		if srv.OptionalData != nil {
-			fmt.Fprintf(&b, "\n  Uptime       : %s | Online: %d | SecLevel: %d",
-				srv.OptionalData.Uptime, srv.OptionalData.ClientCount, srv.OptionalData.NeededIdentitySecurityLevel)
+		info, err := app.Connection.GetServerInfo(ctx, service.GetServerInfoReq{Refresh: true})
+		if err != nil {
+			return "", err
 		}
-		return b.String()
+		srv := info.Server
+		var b strings.Builder
+		fmt.Fprintf(&b, "Server: %s (id=%d)\n", srv.Name, srv.ID)
+		fmt.Fprintf(&b, "  Version      : %s (%s)\n", srv.Version, srv.Platform)
+		fmt.Fprintf(&b, "  UID          : %s\n", srv.UID)
+		fmt.Fprintf(&b, "  VoiceEncMode : %s\n", srv.VoiceEncryptionMode)
+		fmt.Fprintf(&b, "  MaxClients   : %d | Channels: %d | VisibleClients: %d | Ping: %.1fms",
+			srv.MaxClients, srv.ChannelCount, srv.VisibleClientCount, srv.PingMs)
+		if srv.UptimeMs != nil && srv.OnlineClients != nil && srv.NeededSecurityLevel != nil {
+			fmt.Fprintf(&b, "\n  Uptime       : %s | Online: %d | SecLevel: %d",
+				formatMillisDuration(*srv.UptimeMs), *srv.OnlineClients, *srv.NeededSecurityLevel)
+		}
+		if st, serr := app.Connection.GetStats(ctx, service.GetConnectionStatsReq{}); serr == nil {
+			fmt.Fprintf(&b, "\n  Traffic (1s) : TX %s | RX %s | PingDev: %.1fms",
+				formatBytesPerSec(st.Local.BandwidthSent1sTotal),
+				formatBytesPerSec(st.Local.BandwidthRecv1sTotal),
+				st.Local.PingDeviationMs)
+		}
+		return b.String(), nil
 
 	case "channel", "ch":
-		var ch *book.Channel
-		var err error
-		if target == "" {
-			me, ok := cli.Book().OwnClient()
-			if !ok {
-				return "Not in a channel"
-			}
-			ch, _ = cli.Book().Channel(me.Channel)
-		} else {
-			ch, err = resolveChannel(cli.Book(), target)
-			if err != nil {
-				return err.Error()
+		req := service.GetChannelReq{RefreshDescription: true}
+		if target != "" {
+			if id, perr := strconv.ParseUint(target, 10, 64); perr == nil {
+				req.ChannelID = id
+			} else {
+				req.ChannelName = target
 			}
 		}
-		if ch == nil {
-			return "Channel not found"
+		detail, err := app.Channel.GetChannel(ctx, req)
+		if err != nil {
+			return "", err
 		}
-		_ = cli.RequestChannelDescription(ctx, ch.Id)
-		if fresh, ok := cli.Book().Channel(ch.Id); ok {
-			ch = fresh
-		}
-		enc, _ := cli.Book().IsChannelVoiceEncrypted(ch.Id)
+		ch := detail.Channel
 		var b strings.Builder
-		fmt.Fprintf(&b, "Channel #%d: %s (parent=#%d, order=#%d)\n", ch.Id, ch.Name, ch.Parent, ch.Order)
+		fmt.Fprintf(&b, "Channel #%d: %s (parent=#%d, order=#%d)\n", ch.ID, ch.Name, ch.ParentID, ch.Order)
 		fmt.Fprintf(&b, "  Type           : %s | Subscribed: %v\n", ch.ChannelType, ch.Subscribed)
-		fmt.Fprintf(&b, "  Codec          : %s", ch.Codec)
-		if ch.CodecQuality != nil {
-			fmt.Fprintf(&b, " (quality=%d)", *ch.CodecQuality)
-		}
-		fmt.Fprintf(&b, "\n  VoiceEncrypted : %v", enc)
+		fmt.Fprintf(&b, "  Codec          : %s (quality=%d)\n", ch.Codec, ch.CodecQuality)
+		fmt.Fprintf(&b, "  VoiceEncrypted : %v", ch.VoiceEncrypted)
 		if ch.IsUnencrypted != nil {
 			fmt.Fprintf(&b, " (channel_codec_is_unencrypted=%v)", *ch.IsUnencrypted)
 		}
-		if ch.HasPassword != nil {
-			fmt.Fprintf(&b, " | HasPassword: %v", *ch.HasPassword)
+		fmt.Fprintf(&b, " | HasPassword: %v", ch.HasPassword)
+		if ch.Topic != "" {
+			fmt.Fprintf(&b, "\n  Topic          : %s", ch.Topic)
 		}
-		if ch.Topic != nil && *ch.Topic != "" {
-			fmt.Fprintf(&b, "\n  Topic          : %s", *ch.Topic)
+		if ch.Description != "" {
+			fmt.Fprintf(&b, "\n  Description    : %s", ch.Description)
 		}
-		if ch.OptionalData != nil && ch.OptionalData.Description != "" {
-			fmt.Fprintf(&b, "\n  Description    : %s", ch.OptionalData.Description)
-		}
-		return b.String()
+		return b.String(), nil
 
 	case "client", "cl":
-		var cl *book.Client
-		var err error
-		if target == "" {
-			cl, _ = cli.Book().OwnClient()
-		} else {
-			cl, err = resolveClient(cli.Book(), target)
-			if err != nil {
-				return err.Error()
+		req := service.GetClientReq{RefreshVariables: true, RefreshConnectionInfo: true}
+		if target != "" {
+			if id, perr := strconv.ParseUint(target, 10, 16); perr == nil {
+				req.ClientID = uint16(id)
+			} else {
+				req.ClientName = target
 			}
 		}
-		if cl == nil {
-			return "Client not found"
+		detail, err := app.Channel.GetClient(ctx, req)
+		if err != nil {
+			return "", err
 		}
-		_ = cli.RequestClientVariables(ctx, cl.Id)
-		if fresh, ok := cli.Book().Client(cl.Id); ok {
-			cl = fresh
-		}
+		cl := detail.Client
 		var b strings.Builder
-		fmt.Fprintf(&b, "Client [%d]: %s (dbid=%d, channel=%s)\n", cl.Id, cl.Name, cl.DatabaseId, channelLabel(cli.Book(), cl.Channel))
-		if cl.Uid != nil {
-			fmt.Fprintf(&b, "  UID          : %s\n", *cl.Uid)
+		fmt.Fprintf(&b, "Client [%d]: %s (dbid=%d, channel=#%d(%s))\n", cl.ID, cl.Name, cl.DatabaseID, cl.ChannelID, detail.ChannelName)
+		if cl.UID != "" {
+			fmt.Fprintf(&b, "  UID          : %s\n", cl.UID)
 		}
 		fmt.Fprintf(&b, "  TalkPower    : %d | Muted: in=%v out=%v | Away: %v\n",
-			cl.TalkPower, cl.InputMuted, cl.OutputMuted, cl.IsAway())
-		fmt.Fprintf(&b, "  ServerGroups : %v | ChannelGroup: %d", cl.ServerGroups.Slice(), cl.ChannelGroup)
+			cl.TalkPower, cl.InputMuted, cl.OutputMuted, cl.IsAway)
+		fmt.Fprintf(&b, "  ServerGroups : %v | ChannelGroup: %d", cl.ServerGroups, cl.ChannelGroupID)
 		if cl.Description != "" {
 			fmt.Fprintf(&b, "\n  Description  : %s", cl.Description)
 		}
-		if cl.OptionalData != nil {
+		if cl.Version != "" {
 			fmt.Fprintf(&b, "\n  Version      : %s (%s) | TotalConns: %d",
-				cl.OptionalData.Version, cl.OptionalData.Platform, cl.OptionalData.ConnectionsTotal)
+				cl.Version, cl.Platform, cl.ConnectionsTotal)
 		}
-		return b.String()
+		if detail.ConnectionStats != nil {
+			cs := detail.ConnectionStats
+			pingStr := "n/a"
+			if cs.PingMs != nil {
+				pingStr = fmt.Sprintf("%.1fms", *cs.PingMs)
+			}
+			fmt.Fprintf(&b, "\n  Connection   : Ping=%s | C2S Loss=%.2f%% | Idle=%s",
+				pingStr, cs.C2SPacketlossTotal*100, formatMillisDuration(cs.IdleMs))
+		}
+		return b.String(), nil
 
 	case "identity", "id":
-		if sess == nil {
-			return "Identity metadata unavailable"
+		st, err := app.Connection.GetState(ctx, service.GetStateReq{})
+		if err != nil {
+			return "", err
+		}
+		if st.Identity == nil {
+			return "Identity metadata unavailable", nil
 		}
 		var b strings.Builder
-		if sess.IdentityProfile != nil {
+		if st.Identity.Profile != nil {
 			fmt.Fprintf(&b, "Identity: %s (id=%s, default=%v, source=%s)\n",
-				sess.IdentityProfile.Name, sess.IdentityProfile.ID, sess.IdentityProfile.IsDefault, sess.IdentitySource)
+				st.Identity.Profile.Name, st.Identity.Profile.ID, st.Identity.Profile.IsDefault, st.Identity.Source)
 		} else {
-			fmt.Fprintf(&b, "Identity: (%s)\n", emptyOr(sess.IdentitySource, "unknown"))
+			fmt.Fprintf(&b, "Identity: (%s)\n", emptyOr(st.Identity.Source, "unknown"))
 		}
-		fmt.Fprintf(&b, "  UID           : %s\n", sess.IdentityUID)
-		fmt.Fprintf(&b, "  SecurityLevel : %d", sess.IdentityLevel)
-		if sess.Store != nil {
-			fmt.Fprintf(&b, "\n  ConfigDir     : %s", sess.Store.Dir())
+		fmt.Fprintf(&b, "  UID           : %s\n", st.Identity.UID)
+		fmt.Fprintf(&b, "  SecurityLevel : %d", st.Identity.SecurityLevel)
+		if st.ConfigDir != "" {
+			fmt.Fprintf(&b, "\n  ConfigDir     : %s", st.ConfigDir)
 		}
-		return b.String()
+		return b.String(), nil
+
+	case "stats", "net":
+		return handleStatsCommand(ctx, app, target)
 
 	default:
-		return "usage: /info [server | channel <id|name> | client <id|name> | identity]"
+		return "usage: /info [server | channel <id|name> | client <id|name> | identity | stats]", nil
 	}
 }

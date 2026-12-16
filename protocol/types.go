@@ -122,6 +122,48 @@ func (e *TS3Error) Unwrap() error {
 	return e.Code
 }
 
+// FloodRetryAfter extracts a suggested retry backoff from ErrClientIsFlooding (524) extra_msg
+// payloads such as "you may retry in 2 seconds" or "retry in 500 ms".
+func (e *TS3Error) FloodRetryAfter() (time.Duration, bool) {
+	if e == nil || e.Code != ErrClientIsFlooding {
+		return 0, false
+	}
+	return parseFloodRetryHint(e.ExtraMessage + " " + e.Message)
+}
+
+func parseFloodRetryHint(text string) (time.Duration, bool) {
+	lower := strings.ToLower(text)
+	idx := strings.Index(lower, "retry in ")
+	if idx < 0 {
+		return 0, false
+	}
+	rest := strings.TrimSpace(lower[idx+len("retry in "):])
+	if rest == "" {
+		return 0, false
+	}
+	// Parse leading integer or decimal number.
+	end := 0
+	for end < len(rest) && ((rest[end] >= '0' && rest[end] <= '9') || rest[end] == '.') {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(rest[:end], 64)
+	if err != nil || val <= 0 {
+		return 0, false
+	}
+	unit := strings.TrimSpace(rest[end:])
+	switch {
+	case strings.HasPrefix(unit, "ms"), strings.HasPrefix(unit, "millisecond"):
+		return time.Duration(val * float64(time.Millisecond)), true
+	case strings.HasPrefix(unit, "s"), strings.HasPrefix(unit, "sec"), unit == "":
+		return time.Duration(val * float64(time.Second)), true
+	default:
+		return time.Duration(val * float64(time.Second)), true
+	}
+}
+
 // ToError converts a CommandError message into a *TS3Error, returning nil when Id == ErrOk.
 func (m *CommandError) ToError() *TS3Error {
 	if m == nil || m.Id == ErrOk {

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,11 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"ts3client/book"
-	"ts3client/client"
-	"ts3client/internal/crypto"
-	"ts3client/protocol"
-	"ts3client/storage"
+	"ts3client/service"
 )
 
 func main() {
@@ -48,7 +43,7 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintln(stdout, rootUsage)
 			return nil
 		case "devices", "audio-devices":
-			return runDevicesCommand(stdout)
+			return runDevicesCommand(ctx, cfgDir, rest[1:], stdout, stderr)
 		case "identity", "id":
 			return runIdentityCommand(ctx, cfgDir, rest[1:], stdout, stderr)
 		case "bookmark", "bm":
@@ -62,31 +57,13 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	return runConnect(ctx, cfgDir, rest, stdin, stdout, stderr)
 }
 
-type connectPlan struct {
-	Store            *storage.Store
-	Bookmark         *storage.Bookmark
-	IdentityProfile  *storage.IdentityProfile
-	IdentityCreated  bool
-	IdentitySource   string
-	Identity         *crypto.Identity
-	IdentityUID      string
-	IdentityLevel    int
-	Address          string
-	Nickname         string
-	ServerPassword   string
-	DefaultChannel   string
-	ChannelPassword  string
-	DefaultToken     string
-	MinSecurityLevel int
-	AutoSubscribeAll bool
-	AutoReconnect    bool
-	Timeout          time.Duration
-	Debug            bool
-	NoAudio          bool
-	AudioSettings    storage.AudioSettings
+type parsedConnectArgs struct {
+	ConfigDir string
+	Req       service.ConnectReq
+	Timeout   time.Duration
 }
 
-func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []string, stderr io.Writer) (*connectPlan, error) {
+func parseConnectArgs(leadingConfigDir string, args []string, stderr io.Writer) (*parsedConnectArgs, error) {
 	fs := flag.NewFlagSet("ts3cli", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -102,7 +79,7 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 	ts3IdentityFile := fs.String("identity-file", "", "One-off TS3 exported identity .ini file path")
 	ephemeral := fs.Bool("ephemeral", false, "Use a temporary in-memory identity without touching local storage")
 	addr := fs.String("addr", "", "TS3 server address (host:port, default port 9987)")
-	nick := fs.String("nick", "", "Nickname to use on the server (default GoTS3CLI)")
+	nick := fs.String("nick", "", "Nickname to use on the server (default GoTS3Client)")
 	password := fs.String("password", "", "Server password (optional)")
 	channel := fs.String("channel", "", "Default channel path or /<id> (optional)")
 	channelPass := fs.String("channel-password", "", "Default channel password (optional)")
@@ -126,218 +103,120 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 		visited[f.Name] = true
 	})
 
-	// Reject conflicting explicit identity sources.
-	explicitIdSources := 0
+	explicitSources := 0
 	if *ephemeral {
-		explicitIdSources++
+		explicitSources++
 	}
 	if strings.TrimSpace(*ts3Identity) != "" {
-		explicitIdSources++
+		explicitSources++
 	}
 	if strings.TrimSpace(*ts3IdentityFile) != "" {
-		explicitIdSources++
+		explicitSources++
 	}
 	if strings.TrimSpace(*identityIDRef) != "" {
-		explicitIdSources++
+		explicitSources++
 	}
-	if explicitIdSources > 1 {
+	if explicitSources > 1 {
 		return nil, errors.New("flags -ephemeral, -identity-id, -identity, and -identity-file are mutually exclusive")
 	}
 
-	st, err := storage.Open(storage.Options{Dir: *configDir})
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := st.Settings.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load settings: %w", err)
-	}
-
-	plan := &connectPlan{
-		Store:            st,
-		MinSecurityLevel: cfg.DefaultMinSecurityLevel,
-		AutoSubscribeAll: true,
-		AutoReconnect:    *autoReconnect,
-		Timeout:          *timeout,
-		Debug:            cfg.Logging.DebugPackets,
+	req := service.ConnectReq{
+		BookmarkIDOrName: strings.TrimSpace(*bookmarkRef),
+		IdentityIDOrName: strings.TrimSpace(*identityIDRef),
+		IdentityString:   strings.TrimSpace(*ts3Identity),
+		IdentityFilePath: strings.TrimSpace(*ts3IdentityFile),
+		Ephemeral:        *ephemeral,
+		MinSecurityLevel: *secLevel,
+		TimeoutMs:        timeout.Milliseconds(),
 		NoAudio:          *noAudio,
-		AudioSettings:    cfg.Audio,
-	}
-	if plan.MinSecurityLevel <= 0 {
-		plan.MinSecurityLevel = storage.DefaultMinSecurityLevel
 	}
 
-	// 1. Apply bookmark defaults if requested.
-	var boundIdentityRef string
-	if strings.TrimSpace(*bookmarkRef) != "" {
-		bm, err := st.Bookmarks.Find(*bookmarkRef)
-		if err != nil {
-			return nil, fmt.Errorf("load bookmark %q: %w", *bookmarkRef, err)
-		}
-		plan.Bookmark = &bm
-		plan.Address = bm.Address()
-		plan.ServerPassword = bm.ServerPassword
-		plan.DefaultChannel = bm.DefaultChannel
-		plan.ChannelPassword = bm.ChannelPassword
-		plan.DefaultToken = bm.DefaultToken
-		plan.Nickname = bm.Nickname
-		plan.AutoSubscribeAll = bm.AutoSubscribeAll
-		boundIdentityRef = bm.IdentityID
-	}
+	autoRec := *autoReconnect
+	req.AutoReconnect = &autoRec
 
-	// 2. Apply optional local env file (fills still-empty fields).
+	// Load optional local env file (only fills fields not explicitly overridden by flags).
 	if *envFile != "" {
 		envVals, err := loadEnvFile(*envFile)
 		if err != nil {
 			return nil, fmt.Errorf("load env file %q: %w", *envFile, err)
 		}
-		if plan.Address == "" {
-			plan.Address = envVals["TS3_TEST_ADDR"]
-		}
-		if plan.ServerPassword == "" {
-			plan.ServerPassword = envVals["TS3_TEST_PASSWORD"]
-		}
-		if plan.DefaultChannel == "" {
-			plan.DefaultChannel = envVals["TS3_TEST_CHANNEL"]
-		}
-		if plan.ChannelPassword == "" {
-			plan.ChannelPassword = envVals["TS3_TEST_CHANNEL_PASSWORD"]
-		}
-		if plan.Nickname == "" {
-			plan.Nickname = envVals["TS3_TEST_NICK"]
+		if req.BookmarkIDOrName == "" {
+			if v := envVals["TS3_TEST_ADDR"]; v != "" {
+				req.Address = v
+			}
+			if v := envVals["TS3_TEST_PASSWORD"]; v != "" {
+				pw := v
+				req.ServerPassword = &pw
+			}
+			if v := envVals["TS3_TEST_CHANNEL"]; v != "" {
+				ch := v
+				req.DefaultChannel = &ch
+			}
+			if v := envVals["TS3_TEST_CHANNEL_PASSWORD"]; v != "" {
+				cpw := v
+				req.ChannelPassword = &cpw
+			}
+			if v := envVals["TS3_TEST_NICK"]; v != "" {
+				req.Nickname = v
+			}
+		} else {
+			// When combined with a bookmark, only supply empty address fallback if needed.
+			if v := envVals["TS3_TEST_NICK"]; v != "" && !visited["nick"] {
+				req.Nickname = v
+			}
 		}
 	}
 
-	// 3. Explicit CLI flags override bookmark/env/settings defaults.
+	// Explicit CLI flags override bookmark/env/settings defaults.
 	if visited["addr"] {
-		plan.Address = *addr
+		req.Address = *addr
 	}
 	if visited["nick"] {
-		plan.Nickname = *nick
+		req.Nickname = *nick
 	}
 	if visited["password"] {
-		plan.ServerPassword = *password
+		v := *password
+		req.ServerPassword = &v
 	}
 	if visited["channel"] {
-		plan.DefaultChannel = *channel
+		v := *channel
+		req.DefaultChannel = &v
 	}
 	if visited["channel-password"] {
-		plan.ChannelPassword = *channelPass
+		v := *channelPass
+		req.ChannelPassword = &v
 	}
 	if visited["token"] {
-		plan.DefaultToken = *token
+		v := *token
+		req.DefaultToken = &v
 	}
 	if visited["auto-subscribe"] {
-		plan.AutoSubscribeAll = *autoSub
+		v := *autoSub
+		req.AutoSubscribeAll = &v
 	}
 	if visited["debug"] {
-		plan.Debug = *debug
-	}
-	if visited["security-level"] && *secLevel > 0 {
-		plan.MinSecurityLevel = *secLevel
-	}
-	if visited["identity-id"] {
-		boundIdentityRef = strings.TrimSpace(*identityIDRef)
+		v := *debug
+		req.DebugPackets = &v
 	}
 	if visited["input-device"] {
-		plan.AudioSettings.InputDevice = *inputDevice
+		v := *inputDevice
+		req.InputDevice = &v
 	}
 	if visited["output-device"] {
-		plan.AudioSettings.OutputDevice = *outputDevice
+		v := *outputDevice
+		req.OutputDevice = &v
 	}
 
-	if strings.TrimSpace(plan.Address) == "" {
+	if strings.TrimSpace(req.Address) == "" && strings.TrimSpace(req.BookmarkIDOrName) == "" {
 		fs.Usage()
 		return nil, errors.New("server address is required (specify -addr, -bookmark, or -env)")
 	}
 
-	// 4. Resolve identity according to priority:
-	//    -identity > -identity-file > -ephemeral > -identity-id / bookmark identity > default persisted identity.
-	switch {
-	case strings.TrimSpace(*ts3Identity) != "":
-		id, err := crypto.ImportTS3Identity(*ts3Identity)
-		if err != nil {
-			return nil, fmt.Errorf("import TS3 identity: %w", err)
-		}
-		plan.Identity = id
-		plan.IdentitySource = "flag"
-
-	case strings.TrimSpace(*ts3IdentityFile) != "":
-		raw, err := os.ReadFile(*ts3IdentityFile)
-		if err != nil {
-			return nil, fmt.Errorf("read identity file %q: %w", *ts3IdentityFile, err)
-		}
-		parsed, err := storage.ParseTS3IdentityINI(raw)
-		if err != nil {
-			return nil, fmt.Errorf("parse identity file %q: %w", *ts3IdentityFile, err)
-		}
-		id, err := crypto.ImportTS3Identity(parsed.IdentityString)
-		if err != nil {
-			return nil, fmt.Errorf("decode identity file %q: %w", *ts3IdentityFile, err)
-		}
-		plan.Identity = id
-		plan.IdentitySource = "ini-file"
-		if plan.Nickname == "" && parsed.Nickname != "" {
-			plan.Nickname = parsed.Nickname
-		}
-
-	case *ephemeral:
-		id, err := crypto.GenerateIdentityContext(ctx, plan.MinSecurityLevel)
-		if err != nil {
-			return nil, fmt.Errorf("generate ephemeral identity: %w", err)
-		}
-		plan.Identity = id
-		plan.IdentitySource = "ephemeral"
-
-	case boundIdentityRef != "":
-		prof, err := st.Identities.Find(boundIdentityRef)
-		if err != nil {
-			return nil, fmt.Errorf("resolve identity %q: %w", boundIdentityRef, err)
-		}
-		id, err := st.Identities.LoadCryptoIdentity(prof.ID)
-		if err != nil {
-			return nil, err
-		}
-		plan.IdentityProfile = &prof
-		plan.Identity = id
-		plan.IdentitySource = "stored"
-		if plan.Nickname == "" && prof.DefaultNickname != "" {
-			plan.Nickname = prof.DefaultNickname
-		}
-
-	default:
-		prof, created, err := st.Identities.EnsureDefault(ctx, plan.MinSecurityLevel)
-		if err != nil {
-			return nil, fmt.Errorf("ensure default identity: %w", err)
-		}
-		id, err := st.Identities.LoadCryptoIdentity(prof.ID)
-		if err != nil {
-			return nil, err
-		}
-		plan.IdentityProfile = &prof
-		plan.IdentityCreated = created
-		plan.Identity = id
-		plan.IdentitySource = "stored"
-		if plan.Nickname == "" && prof.DefaultNickname != "" {
-			plan.Nickname = prof.DefaultNickname
-		}
-	}
-
-	uid, err := plan.Identity.UID()
-	if err != nil {
-		return nil, fmt.Errorf("compute identity UID: %w", err)
-	}
-	lvl, err := plan.Identity.SecurityLevel()
-	if err != nil {
-		return nil, fmt.Errorf("compute identity security level: %w", err)
-	}
-	plan.IdentityUID = uid
-	plan.IdentityLevel = lvl
-
-	if plan.Nickname == "" {
-		plan.Nickname = "GoTS3CLI"
-	}
-	return plan, nil
+	return &parsedConnectArgs{
+		ConfigDir: *configDir,
+		Req:       req,
+		Timeout:   *timeout,
+	}, nil
 }
 
 const liveMeterRefreshInterval = 100 * time.Millisecond
@@ -390,107 +269,58 @@ func (o *cliOutput) FinishMeter(note string) {
 }
 
 func runConnect(ctx context.Context, leadingConfigDir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	plan, err := resolveConnectPlan(ctx, leadingConfigDir, args, stderr)
+	parsed, err := parseConnectArgs(leadingConfigDir, args, stderr)
 	if err != nil {
 		return err
 	}
 
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:   parsed.ConfigDir,
+		DebugWriter: stderr,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = app.Close() }()
+
 	out := &cliOutput{w: stdout}
 	printLine := out.PrintLine
 
-	if plan.IdentityCreated && plan.IdentityProfile != nil {
-		printLine("Created default identity %q (UID=%s, level=%d) in %s",
-			plan.IdentityProfile.Name, plan.IdentityUID, plan.IdentityLevel, plan.Store.Dir())
-	}
-
-	var logger *log.Logger
-	if plan.Debug {
-		logger = log.New(stderr, "[debug] ", log.LstdFlags|log.Lmicroseconds)
-	} else {
-		logger = log.New(io.Discard, "", 0)
-	}
-
-	audioCfg := plan.AudioSettings
-	cli, err := client.New(client.Config{
-		Address:          plan.Address,
-		Nickname:         plan.Nickname,
-		ServerPassword:   plan.ServerPassword,
-		DefaultChannel:   plan.DefaultChannel,
-		ChannelPassword:  plan.ChannelPassword,
-		DefaultToken:     plan.DefaultToken,
-		Identity:         plan.Identity,
-		MinSecurityLevel: plan.MinSecurityLevel,
-		ConnectTimeout:   plan.Timeout,
-		Logger:           logger,
-		DebugPackets:     plan.Debug,
-		AutoSubscribeAll: client.Bool(plan.AutoSubscribeAll),
-		Reconnect: client.ReconnectConfig{
-			Enabled: client.Bool(plan.AutoReconnect),
+	state := &replState{
+		onMeterStopped: func(reason string) {
+			out.FinishMeter(reason)
 		},
-		Voice: client.VoiceConfig{
-			Enabled:       !plan.NoAudio,
-			AudioSettings: &audioCfg,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("init failed: %w", err)
 	}
 
-	sess := &sessionContext{
-		Store:            plan.Store,
-		Address:          plan.Address,
-		Nickname:         plan.Nickname,
-		ServerPassword:   plan.ServerPassword,
-		DefaultChannel:   plan.DefaultChannel,
-		ChannelPassword:  plan.ChannelPassword,
-		DefaultToken:     plan.DefaultToken,
-		AutoSubscribeAll: plan.AutoSubscribeAll,
-		IdentityProfile:  plan.IdentityProfile,
-		IdentityUID:      plan.IdentityUID,
-		IdentityLevel:    plan.IdentityLevel,
-		IdentitySource:   plan.IdentitySource,
-	}
-	if plan.Bookmark != nil {
-		sess.BookmarkName = plan.Bookmark.Name
-	}
-	sess.onMeterStopped = func(reason string) {
-		out.FinishMeter(reason)
-	}
-
-	evCh, unsub := cli.Subscribe(256)
+	evCh, unsub := app.Subscribe(256)
 	defer unsub()
 
 	evDone := make(chan struct{})
 	go func() {
 		defer close(evDone)
 		for ev := range evCh {
-			renderEvent(ev, cli, sess, out)
+			renderEvent(ev, app, state, out)
 		}
 	}()
 
-	idLabel := plan.IdentitySource
-	if plan.IdentityProfile != nil {
-		idLabel = fmt.Sprintf("stored %q", plan.IdentityProfile.Name)
-	}
-	if plan.Bookmark != nil {
-		printLine("Connecting to bookmark %q as %q (%s, UID=%s, level=%d)...",
-			plan.Bookmark.Name, plan.Nickname, idLabel, plan.IdentityUID, plan.IdentityLevel)
+	if parsed.Req.BookmarkIDOrName != "" {
+		printLine("Connecting via bookmark %q...", parsed.Req.BookmarkIDOrName)
 	} else {
-		printLine("Connecting as %q (%s, UID=%s, level=%d)...",
-			plan.Nickname, idLabel, plan.IdentityUID, plan.IdentityLevel)
+		printLine("Connecting to server...")
 	}
 
-	connCtx, connCancel := context.WithTimeout(ctx, plan.Timeout+10*time.Second)
-	err = cli.Connect(connCtx)
+	connCtx, connCancel := context.WithTimeout(ctx, parsed.Timeout+10*time.Second)
+	resp, err := app.Connection.Connect(connCtx, parsed.Req)
 	connCancel()
 	if err != nil {
-		_ = cli.Close()
+		_ = app.Close()
 		<-evDone
 		return fmt.Errorf("connect failed: %w", err)
 	}
 
-	if plan.Bookmark != nil {
-		_ = plan.Store.Bookmarks.MarkConnected(plan.Bookmark.ID, time.Now())
+	if resp.Identity.CreatedDefault && resp.Identity.Profile != nil {
+		printLine("Created default identity %q (UID=%s, level=%d) in %s",
+			resp.Identity.Profile.Name, resp.Identity.UID, resp.Identity.SecurityLevel, resp.Identity.ConfigDir)
 	}
 
 	printLine("Type /help for commands, plain text to chat in current channel, or /quit to exit.")
@@ -502,20 +332,20 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
-				if sess.isMeterActive() {
-					sess.setMeterActive(false)
+				if state.isMeterActive() {
+					state.setMeterActive(false)
 					printLine("Voice meter=off")
 				}
 				continue
 			}
 			cmdCtx, cmdCancel := context.WithTimeout(ctx, 10*time.Second)
-			shouldQuit, resp, err := executeLineWithSession(cmdCtx, cli, sess, line)
+			shouldQuit, respText, cmdErr := executeLineWithState(cmdCtx, app, state, line)
 			cmdCancel()
-			if resp != "" {
-				printLine("%s", resp)
+			if respText != "" {
+				printLine("%s", respText)
 			}
-			if err != nil {
-				printLine("[error] %v", err)
+			if cmdErr != nil {
+				printLine("[error] %v", cmdErr)
 			}
 			if shouldQuit {
 				return
@@ -525,23 +355,24 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 
 	select {
 	case <-ctx.Done():
-		sess.setMeterActive(false)
+		state.setMeterActive(false)
 		out.FinishMeter("Signal received, disconnecting gracefully...")
 	case <-quitCh:
-		sess.setMeterActive(false)
+		state.setMeterActive(false)
 		out.FinishMeter("Disconnecting gracefully...")
 	}
 
-	_ = cli.Disconnect("ts3cli exit")
-	sess.cancelTimers()
+	state.cancelTimers()
+	_, _ = app.Connection.Disconnect(context.Background(), service.DisconnectReq{Reason: "ts3cli exit"})
+	_ = app.Close()
 	<-evDone
 	return nil
 }
 
-func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, out *cliOutput) {
+func renderEvent(ev service.Event, app *service.App, state *replState, out *cliOutput) {
 	printf := out.PrintLine
-	switch e := ev.(type) {
-	case client.ReadyEvent:
+	switch e := ev.Payload.(type) {
+	case service.ReadyEvent:
 		tag := "Connected"
 		if e.Reconnected {
 			tag = "Reconnected"
@@ -549,73 +380,72 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, out 
 		var b strings.Builder
 		fmt.Fprintf(&b, "========================================\n")
 		fmt.Fprintf(&b, "%s! Server: %s (%s %s)\n", tag, e.Server.Name, e.Server.Platform, e.Server.Version)
-		fmt.Fprintf(&b, "  Server UID : %s | VoiceEncMode: %s\n", e.Server.Uid(), e.Server.CodecEncryptionMode)
-		if me, ok := cli.Book().OwnClient(); ok {
-			uid := sess.IdentityUID
-			if me.Uid != nil && string(*me.Uid) != "" {
-				uid = string(*me.Uid)
+		fmt.Fprintf(&b, "  Server UID : %s | VoiceEncMode: %s\n", e.Server.UID, e.Server.VoiceEncryptionMode)
+		if st, err := app.Connection.GetState(context.Background(), service.GetStateReq{}); err == nil && st.OwnClientID != 0 {
+			uid := ""
+			if st.Identity != nil {
+				uid = st.Identity.UID
 			}
 			fmt.Fprintf(&b, "  You        : %s (clid=%d, uid=%s, channel=#%d, voiceEncrypted=%v)\n",
-				me.Name, me.Id, uid, me.Channel, cli.IsCurrentChannelVoiceEncrypted())
+				st.OwnNickname, st.OwnClientID, uid, st.OwnChannelID, st.ChannelEncrypted)
 		}
 		if e.Server.WelcomeMessage != "" {
 			fmt.Fprintf(&b, "  Welcome    : %s\n", e.Server.WelcomeMessage)
 		}
-		vs := cli.VoiceStatus()
-		inName := "off"
-		if vs.InputHardware {
-			inName = emptyOr(vs.InputDevice.Name, "active")
+		if vs, err := app.Voice.GetStatus(context.Background(), service.GetVoiceStatusReq{}); err == nil {
+			inName := "off"
+			if vs.InputHardware {
+				inName = emptyOr(vs.InputDevice.Name, "active")
+			}
+			outName := "off"
+			if vs.OutputHardware {
+				outName = emptyOr(vs.OutputDevice.Name, "active")
+			}
+			vadDesc := fmt.Sprintf("auto/%.2f", vs.VADSensitivity)
+			if vs.VADMode != service.VADModeAuto {
+				vadDesc = fmt.Sprintf("%.0fdB", vs.VADThresholdDB)
+			}
+			fmt.Fprintf(&b, "  Audio      : in=%q out=%q | mode=%s(%s/%dms ns=%s dsp=%v) | vol=%.2f | codec=%s(q=%d enc=%v)\n",
+				inName, outName, vs.CaptureMode, vadDesc, vs.VADHangoverMs, vs.NoiseSuppression, vs.SpeechDSPEnabled,
+				vs.MasterVolume, vs.ChannelCodec, vs.ChannelQuality, vs.ChannelEncrypted)
 		}
-		outName := "off"
-		if vs.OutputHardware {
-			outName = emptyOr(vs.OutputDevice.Name, "active")
-		}
-		vadDesc := fmt.Sprintf("auto/%.2f", vs.VADSensitivity)
-		if vs.VADMode != storage.VADModeAuto {
-			vadDesc = fmt.Sprintf("%.0fdB", vs.VADThresholdDB)
-		}
-		fmt.Fprintf(&b, "  Audio      : in=%q out=%q | mode=%s(%s/%dms dsp=%v) | vol=%.2f | codec=%s(q=%d enc=%v)\n",
-			inName, outName, vs.CaptureMode, vadDesc, vs.VADHangoverMs, vs.SpeechDSPEnabled,
-			vs.MasterVolume, vs.ChannelCodec, vs.ChannelQuality, vs.ChannelEncrypted)
 		fmt.Fprintf(&b, "----------------------------------------\n")
-		fmt.Fprintf(&b, "%s========================================", book.FormatChannelTree(cli.ChannelTree(), cli.OwnClientID()))
+		if snap, err := app.Channel.GetTree(context.Background(), service.GetChannelTreeReq{}); err == nil {
+			fmt.Fprintf(&b, "%s", formatChannelTree(snap.Tree, snap.OwnClientID))
+		}
+		fmt.Fprintf(&b, "========================================")
 		printf("%s", b.String())
 
-	case client.ChannelAddedEvent:
-		if !e.FromInitialList && e.Channel != nil {
-			printf("[channel+] #%d %s (parent=#%d)", e.Channel.Id, e.Channel.Name, e.Channel.Parent)
+	case service.ChannelAddedEvent:
+		if !e.FromInitialList {
+			printf("[channel+] #%d %s (parent=#%d)", e.Channel.ID, e.Channel.Name, e.Channel.ParentID)
 		}
 
-	case client.ChannelUpdatedEvent:
-		if e.Channel != nil {
-			enc, _ := cli.Book().IsChannelVoiceEncrypted(e.Channel.Id)
-			if e.DescriptionChanged && e.Channel.OptionalData != nil {
-				printf("[channel~] #%d %s description updated", e.Channel.Id, e.Channel.Name)
-			} else {
-				printf("[channel~] #%d %s (enc=%v)", e.Channel.Id, e.Channel.Name, enc)
-			}
+	case service.ChannelUpdatedEvent:
+		if e.DescriptionChanged && e.Channel.Description != "" {
+			printf("[channel~] #%d %s description updated", e.Channel.ID, e.Channel.Name)
+		} else {
+			printf("[channel~] #%d %s (enc=%v)", e.Channel.ID, e.Channel.Name, e.Channel.VoiceEncrypted)
 		}
 
-	case client.ChannelMovedEvent:
-		if e.Channel != nil {
-			printf("[channel>] #%d %s moved parent #%d -> #%d", e.Channel.Id, e.Channel.Name, e.OldParent, e.NewParent)
-		}
+	case service.ChannelMovedEvent:
+		printf("[channel>] #%d %s moved parent #%d -> #%d", e.Channel.ID, e.Channel.Name, e.OldParentID, e.NewParentID)
 
-	case client.ChannelRemovedEvent:
+	case service.ChannelRemovedEvent:
 		name := ""
 		if e.Channel != nil {
 			name = " " + e.Channel.Name
 		}
 		printf("[channel-] #%d%s deleted by %s", e.ChannelID, name, e.InvokerName)
 
-	case client.ClientEnteredEvent:
-		if e.Client != nil && cli.State() == client.StateConnected {
-			printf("[+] [%d] %s entered %s", e.Client.Id, e.Client.Name, channelLabel(cli.Book(), e.Client.Channel))
+	case service.ClientEnteredEvent:
+		if st, err := app.Connection.GetState(context.Background(), service.GetStateReq{}); err == nil && st.Connected {
+			printf("[+] [%d] %s entered #%d(%s)", e.Client.ID, e.Client.Name, e.Client.ChannelID, e.ChannelName)
 		}
 
-	case client.ClientLeftEvent:
+	case service.ClientLeftEvent:
 		name := fmt.Sprintf("client#%d", e.ClientID)
-		if e.Client != nil {
+		if e.Client != nil && e.Client.Name != "" {
 			name = e.Client.Name
 		}
 		if e.ReasonMessage != "" {
@@ -624,35 +454,33 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, out 
 			printf("[-] [%d] %s left (%s)", e.ClientID, name, e.Reason)
 		}
 
-	case client.ClientMovedEvent:
-		if e.Client != nil {
-			printf("[>] [%d] %s moved %s -> %s",
-				e.Client.Id, e.Client.Name,
-				channelLabel(cli.Book(), e.FromChannel),
-				channelLabel(cli.Book(), e.ToChannel))
-		}
+	case service.ClientMovedEvent:
+		printf("[>] [%d] %s moved #%d(%s) -> #%d(%s)",
+			e.Client.ID, e.Client.Name,
+			e.FromChannelID, e.FromChannelName,
+			e.ToChannelID, e.ToChannelName)
 
-	case client.TextMessageEvent:
-		scope := strings.ToUpper(e.TargetMode.String())
+	case service.TextMessageEvent:
+		scope := strings.ToUpper(e.TargetMode)
 		printf("[%s] %s(%d): %s", scope, e.InvokerName, e.InvokerID, e.Message)
 
-	case client.PokeEvent:
+	case service.PokeEvent:
 		printf("[POKE] %s(%d): %s", e.InvokerName, e.InvokerID, e.Message)
 
-	case client.DisconnectedEvent:
+	case service.DisconnectedEvent:
 		if !e.Voluntary {
-			printf("[disconnected] reason=%s msg=%q willReconnect=%v err=%v",
-				e.Reason, e.ReasonMessage, e.WillReconnect, e.Err)
+			printf("[disconnected] reason=%s msg=%q willReconnect=%v err=%s",
+				e.Reason, e.ReasonMessage, e.WillReconnect, e.Error)
 		}
 
-	case client.ReconnectingEvent:
-		printf("[reconnecting] attempt=%d in %s (last err: %v)", e.Attempt, e.Delay, e.Err)
+	case service.ReconnectingEvent:
+		printf("[reconnecting] attempt=%d in %dms (last err: %s)", e.Attempt, e.DelayMs, e.Error)
 
-	case client.ClientTalkingChangedEvent:
-		if sess != nil && sess.isVoiceLogEnabled() {
-			name := fmt.Sprintf("client#%d", e.ClientID)
-			if cl, ok := cli.Book().Client(e.ClientID); ok {
-				name = cl.Name
+	case service.ClientTalkingChangedEvent:
+		if state != nil && state.isVoiceLogEnabled() {
+			name := e.ClientName
+			if name == "" {
+				name = fmt.Sprintf("client#%d", e.ClientID)
 			}
 			switch {
 			case e.Whispering:
@@ -664,30 +492,23 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, out 
 			}
 		}
 
-	case client.AudioLevelEvent:
-		if sess != nil {
-			ts := e.Timestamp()
+	case service.AudioLevelEvent:
+		if state != nil {
+			ts := ev.At
 			if ts.IsZero() {
 				ts = time.Now()
 			}
-			if sess.shouldDrawMeter(ts, liveMeterRefreshInterval) {
-				vs := cli.VoiceStatus()
+			if state.shouldDrawMeter(ts, liveMeterRefreshInterval) {
+				vs, _ := app.Voice.GetStatus(context.Background(), service.GetVoiceStatusReq{})
 				out.PrintMeter(formatLevelMeterForStatus(vs, e.Level))
 			}
 		}
 
-	case client.VoiceDeviceEvent:
-		if e.Err != nil {
-			printf("[voice] %s device error (%s): %v", e.Kind, emptyOr(e.Device.Name, "default"), e.Err)
+	case service.VoiceDeviceEvent:
+		if e.Error != "" {
+			printf("[voice] %s device error (%s): %s", e.Kind, emptyOr(e.Device.Name, "default"), e.Error)
 		}
 	}
-}
-
-func channelLabel(b *book.Book, cid protocol.ChannelId) string {
-	if ch, ok := b.Channel(cid); ok {
-		return fmt.Sprintf("#%d(%s)", cid, ch.Name)
-	}
-	return fmt.Sprintf("#%d", cid)
 }
 
 func loadEnvFile(path string) (map[string]string, error) {

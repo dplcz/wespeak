@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 4 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 ~ Milestone 5 — 已完成并真机验证通过）
 
-截至 Milestone 4 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储，以及 M4 纯 Go 零 CGO 实时语音通话子系统（`voice/` + `transport/` + `client/` + `cmd/ts3cli`）。全量 16 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）、`linux/amd64` 与 `darwin/arm64` 交叉编译、Windows WASAPI 实机设备冒烟测试，以及真实 Linux TS3 `3.13.7` 服务端加密语音/密语中继联调均已通过：
+截至 Milestone 5 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅），以及 M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）、`cmd/ts3cli` 全面纯 `service/` 化迁移（含 `/stats` 连接统计）与稳定性/并发/goroutine 泄露加固。全量 18 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）、`windows/amd64`/`linux/amd64`/`darwin/arm64` 交叉编译，以及真实 Linux TS3 `3.13.7` 服务端 `service/` + `cmd/ts3cli` 全链路联调均已通过：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
@@ -35,23 +35,26 @@
 | 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
 | 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
 | 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
+| 离线测试模拟 | `internal/ts3mock/` | 纯 Go 本地 TS3 3.1+ UDP 协议模拟服务器（支持分片/压缩命令、多会话重连、`notifyconnectioninfo`/`notifyserverconnectioninfo`、`524`/权限错误注入及双向加密语音）与可控模拟音频设备后端，支撑离线并发与恢复压测 |
 | 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（支持 `-target protocol` 与 `-target book`，`go generate ./...` 幂等，`TestGeneratorIdempotent` 双向守护） |
-| 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
-| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、`SetConnectionInfo` 语音流量统计、静默心跳超时检测与 `initserver` 先投递保障 |
+| 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is` 与 `524` `FloodRetryAfter()` 解析）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、零分配 60s 滑动窗口上下行码率（1s/1m 分流）、滚动 Ping 抖动（`PingDeviation`）与超时 Ping 清理防泄露、`SetConnectionInfo` 完整指标上报、静默心跳超时检测与 `initserver` 先投递保障 |
 | 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
 | 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
-| 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、dBFS 能量 VAD/PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + 非 Windows 占位 + Windows `github.com/moutend/go-wca` WASAPI 事件驱动采集/播放与自动回退/设备热切换）；`voice.Engine` 协调器 |
-| 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、语音生命周期与频道加密/编解码热切换、非阻塞多订阅者强类型事件总线（含 `ClientTalkingChangedEvent`/`AudioLevelEvent`/`VoiceDeviceEvent`）、指数退避自动重连 |
-| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 无界面交互 REPL（自动持久化默认身份、书签一键登录、`-ephemeral`、`-no-audio`、`devices`/`identity`/`bookmark`/`settings` 离线子命令、频道树、聊天、戳一戳、改状态，以及 `/devices` `/voice` `/input` `/output` `/mode` `/vad` `/ptt` `/vol` `/whisper` 实时语音交互控制）；保留 `cmd/ts3login` 用于底层排查 |
+| 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、纯 Go RNNoise 降噪、Automatic/Manual VAD、TX 增益与下压限幅/AGC、PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + 非 Windows 占位 + Windows `github.com/moutend/go-wca` WASAPI）；`voice.Engine` 协调器（受 `wg` 追踪的防重入设备失效自动恢复） |
+| 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、按需异步通知等待查询（`FetchClientConnectionInfo`/`FetchServerConnectionInfo`/`FetchChannelDescription`/`FetchClientVariables`/`FetchServerVariables`）、语音生命周期与频道加密/编解码热切换、防抖合并及带 `524` 退避重试的硬件上报、非阻塞多订阅者强类型事件总线、指数退避自动重连与重连后 `Book`/`Voice`/静音状态重建 |
+| 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ 7 大纯 JSON `camelCase` DTO 服务（`ConnectionService`/`ChannelService`/`ChatService`/`VoiceService`/`IdentityService`/`BookmarkService`/`AudioDeviceService`）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
+| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 已全面迁移为纯 `service/` 消费端（AST 静态导入单测守护零核心层耦合），覆盖全部离线管理子命令（`devices`/`identity`/`bookmark`/`settings`）、书签/持久化/一次性身份连接与完整在线 REPL（频道树、聊天/戳一戳、改状态、全套语音/RNNoise/VAD/PTT/Whisper 控制，以及新增 `/stats` `/net` 连接统计查询）；保留 `cmd/ts3login` 用于底层排查 |
 
-### 2.1 M0~M4 真机实测结论与避坑记录（后续里程碑须知）
+### 2.1 M0~M5 真机实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
-2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited` 与 `notifyclientpoke` 均经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
+2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited`、`notifyclientpoke` 以及 `getconnectioninfo` 返回的 `notifyconnectioninfo` 均经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
 3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 与 `book/` 均保持宽容解析。
-4. **语音加密测试频道 `"饥"` 实测确认**：已确认测试频道 `"饥"` 为 `OpusVoice`（`quality=6`）、启用语音加密（`channel_codec_is_unencrypted=0` 且服务器 `CodecEncryptionMode=PerChannel`）、无进入密码（`channel_flag_password=0`）；M4 已完成双客户端在该频道内真实服务端加密 `Voice` 与 `NP=0 VoiceWhisper` 双向加解密中继、`gopus` 零错解码、空包结束帧及蓝灯/红灯同步验证。
-5. **TS3 Guest 反刷屏限流（`ErrClientIsFlooding` / 524）与权限差异**：以全新访客身份在极短时间内连续下发十余条写命令会触发服务端反刷屏桶（错误码 `524`，`extra_msg` 含 `retry in <ms>`），且默认访客无 `b_client_modify_own_description`（返回 `ErrPermissionsClientInsufficient` / `2568`）；自动化联调与后续高频 UI 操作需对 `524` 做好节流或退避重试。
+4. **语音加密测试频道 `"饥"` 实测确认**：已确认测试频道 `"饥"` 为 `OpusVoice`（`quality=6`）、启用语音加密（`channel_codec_is_unencrypted=0` 且服务器 `CodecEncryptionMode=PerChannel`）、无进入密码（`channel_flag_password=0`）；M4/M5 均已完成该频道内真实服务端加密 `Voice` 与 `VoiceWhisper` 实测验证。
+5. **TS3 Guest 反刷屏限流（`ErrClientIsFlooding` / 524）与权限差异**：以全新访客身份在极短时间内连续下发十余条写命令会触发服务端反刷屏桶（错误码 `524`，`extra_msg` 含 `retry in <ms>`），且默认访客无 `b_client_modify_own_description`（返回 `ErrPermissionsClientInsufficient` / `2568`）；`service/` 已统一映射 `TS3_FLOODING`（含 `RetryAfterMs`），并对连接统计远端刷新设置默认 3s TTL 防刷屏保护。
 6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
 7. **`github.com/moutend/go-wca v0.3.0` Windows COM 实查避坑**：`v0.3.0` 中 `IMMDeviceEnumerator.GetDevice()` 与 `UnregisterEndpointNotificationCallback()` 返回 `E_NOTIMPL`，`AUDCLNT_E_*` 常量缺少高位 `0x88890000`、`IMMDevice.Activate` 误传 `&ctx`、`IMMDevice.GetId` 在失败分支解引用空指针、`PROPVARIANT.String()` 在空值崩溃且自带 `CoTaskMemFree`；`voice/audio/wasapi_windows.go` 已通过安全 VTable 封装与完整 HRESULT 常量彻底规避。
+8. **`ConnectionInfo` 访客权限差异（M5 实测确认）**：在真实 TS3 `3.13.7` 上，默认访客对自身执行 `getconnectioninfo` 可正常收到 `notifyconnectioninfo`（含服务端视角 C2S 丢包率与 `idle_time`），但无权调用 `serverrequestconnectioninfo`（服务端全局统计）；`ConnectionService.GetStats` 已设计为本地实时 `transport` + `voice RX` 指标必返、服务端客户端/全局统计按需 TTL 刷新并优雅降级（不因权限不足导致整体报错）。
 
 ---
 
@@ -236,24 +239,38 @@ ts3client/
 
 ---
 
-### Milestone 5：面向 `mygo` 的服务门面层、完整 CLI 与稳定性加固（`service/` + `cmd/ts3cli`）
+### Milestone 5：面向 `mygo` 的服务门面层、完整 CLI 与稳定性加固（`service/` + `cmd/ts3cli`）— ✅ 已完成
 
-**目标**：在启动 GUI 之前，把核心能力和对外契约打磨到“可直接挂上桌面外壳”的就绪状态。
+**目标**：在启动 GUI 之前，把核心能力和对外契约打磨到“可直接挂上桌面外壳”的就绪状态，不引入 `mygo` 依赖并维持全链路 `CGO_ENABLED=0`。
 
-- **核心任务**
-  1. **设计与实现 `service/` 门面层（严格贴合 `egoist/mygo` 绑定习惯）**：
-     - 所有对外方法遵循 `Method(ctx, ReqDTO) (RespDTO, error)` 风格，入参和出参全部为标准 JSON 结构体（不暴露内部锁、channel 或协议原始细节），确保后期可直接 `mygo.Bind(...)` + `mygo generate` 生成 TypeScript 类型。
-     - 划分清晰服务域：`ConnectionService`、`ChannelService`、`ChatService`、`VoiceService`、`IdentityService`、`BookmarkService`、`AudioDeviceService`。
-     - 定义统一强类型事件契约（连接态、频道树增量/快照、聊天记录、说话人列表、节流后的音频电平 15~20Hz），后期一一映射为 `mygo.NewEvent(...)`。
-  2. **完善 `cmd/ts3cli`（全功能无界面客户端）**：
-     - 完全通过 `service/` 驱动，覆盖：书签管理与连接、身份管理/导入、树形频道浏览与切换、文本聊天与戳一戳、语音设备切换、VAD/PTT/Whisper 控制、连接统计（Ping / 丢包 / 码率）。
-  3. **稳定性与跨平台质量门禁**：
-     - 全量并发竞态测试：`go test -race ./...` 零告警。
-     - 长连接与异常恢复演练：连续在线挂机、模拟断网重连、服务端重启恢复、高并发频道切换与语音收发。
-     - 验证 `CGO_ENABLED=0` 跨平台交叉编译产物（`windows/amd64`、`linux/amd64`、`darwin/arm64`）。
-- **验收标准**
-  - 无 GUI 条件下，仅用 `cmd/ts3cli` 即可在真实 TS3 服务器完成日常语音开黑与文字沟通。
-  - `service/` 接口稳定冻结，无对任何 UI 框架的反向依赖。
+- **核心交付与架构冻结**
+  1. **`service/` 纯 DTO 服务门面层（严格对齐 `egoist/mygo` 绑定习惯）**：
+     - 顶层应用协调器 `service.App`：统一管理配置目录、本地持久化存储、单活动会话生命周期（各会话请求与事件 DTO 均预留 `sessionId` 字段兼容 M7 多标签页扩展，且支持同一 `App` 实例反复 `Connect -> Disconnect -> Connect`）、统一非阻塞多订阅者事件总线（背压下优先丢弃高频挥发事件 `EventAudioLevel`/`EventIdentityMiningProgress`，保护状态/聊天/断线等关键事件不丢失）与默认 20Hz（50ms，可配）音频电平节流。
+     - **7 大可绑定服务域**（所有导出方法严格遵循 `Method(ctx context.Context, req ReqDTO) (RespDTO, error)`，零内部类型/锁/channel/`time.Duration` 泄露，全部采用 `camelCase` JSON 标签，敏感书签密码/Token 默认布尔脱敏、身份永不泄露私钥，由 `TestMyGoBindingContractAndZeroInternalTypeLeak` 反射单测永久守护）：
+       - `ConnectionService`：`Connect`、`Disconnect`、`GetState`、`GetServerInfo`、`GetStats`（融合本地实时 `transport`+`voice RX` 与 TTL 防刷屏的远端 `ConnectionInfo`）、`UpdateProfile`、`SetAway`、`RequestTalkPower`、`GetSettings`、`UpdateSettings`、`SetSetting`、`ResetSettings`。
+       - `ChannelService`：`GetTree`（有序快照 + 单调 `Revision`）、`GetChannel`、`GetClient`、`Join`、`Subscribe`、`Unsubscribe`。
+       - `ChatService`：`SendServerMessage`、`SendChannelMessage`、`SendPrivateMessage`、`PokeClient`。
+       - `VoiceService`：`GetStatus`、`Start`、`Stop`、`SetInputMuted`、`SetOutputMuted`、`SetCaptureMode`、`SetVAD`、`SetNoiseSuppression`、`SetInputGain`、`SetSpeechDSP`、`SetPTT`、`SetMasterVolume`、`SetUserVolume`、`DeleteUserVolume`、`SetWhisperTarget`、`SetWhisperActive`、`ClearWhisper`。
+       - `IdentityService`：`List`、`Get`、`GetDefault`、`Create`、`Update`、`SetDefault`、`Delete`、`ImportINI`、`ExportINI`、`ImproveSecurityLevel`（异步推送 `IdentityMiningProgressEvent`）。
+       - `BookmarkService`：`List`、`Get`、`Create`、`Update`、`Delete`、`SaveCurrentSession`。
+       - `AudioDeviceService`：`ListDevices`、`SetInputDevice`、`SetOutputDevice`（离线可用、在线热切换并持久化）。
+     - **25 类强类型具体事件载荷 + 稳定事件名常量**（`ts3:connection:*`、`ts3:server:*`、`ts3:channel:*`、`ts3:client:*`、`ts3:chat:*`、`ts3:voice:*`、`ts3:identity:*`），含就绪全量快照 `EventChannelTreeSnapshot` + 递增 `Revision` 增量事件，后期 M6 可 1:1 桥接为 `mygo.NewEvent[T](name)`。
+     - **统一错误契约 `*service.Error`**：稳定机器可读错误码（`INVALID_ARGUMENT`、`NOT_FOUND`、`ALREADY_EXISTS`、`NOT_CONNECTED`、`ALREADY_CONNECTED`、`SESSION_MISMATCH`、`TS3_PERMISSION_DENIED`、`TS3_FLOODING`、`TS3_INVALID_PASSWORD`、`TS3_ERROR`、`AUDIO_UNAVAILABLE`、`CANCELED`、`TIMEOUT`、`INTERNAL`），解析 `524` `retry in <ms>` 填充 `RetryAfterMs`，`Error()` 输出 `[CODE] ...` 兼容 `mygo` `CallError.message`。
+  2. **底层统计与稳定性加固（`protocol/` + `transport/` + `voice/` + `client/`）**：
+     - `transport/`：新增 60s 零分配滑动窗口 1s/1m 上下行码率（Speech/Control/Keepalive/Total）、滚动 `PingDeviation` 标准差（同步上报 `setconnectioninfo`）、过期未回 Ping 清理防 map 泄露、Control ARQ 重传计数与 `ConnectedAt`。
+     - `client/`：新增异步通知等待器（`FetchClientConnectionInfo`/`FetchServerConnectionInfo`/`FetchChannelDescription`/`FetchClientVariables`/`FetchServerVariables`）；自动重连成功后彻底重建 `Book`/`Voice` 并补同步断线前的本地闭麦/静音状态；合并防抖硬件上报并内置有界 `524` 退避重试。
+     - `voice/`：将设备失效异步恢复 goroutine 纳入 `e.wg` 追踪并按设备类型防重入，`Stop()`/`Close()` 零残留。
+  3. **`cmd/ts3cli` 全面迁移重构与补全**：
+     - 所有生产源码仅依赖 `ts3client/service`（+ 标准库），由 `TestCLIConsumesOnlyServicePackage` AST 静态单测守卫零底层包耦合；
+     - 100% 保留 M2~M4 全部离线子命令、连接 flags 与在线 `/` 交互命令（含 RNNoise、TX 增益、AGC、Auto/Manual VAD、PTT、Whisper、实时 `\r` 电平表）；
+     - 新增 `/stats`（别名 `/net`）支持 `self` / `server` / `client <id|name>` 实时查看 Ping、抖动、丢包率、1s/1m 上下行带宽与语音 RX 管线统计，并在 `/info server`、`/info client` 中展示关键连接统计。
+- **Milestone 5 验收结果（已达成）**
+  1. 全量 18 个包离线测试通过（`CGO_ENABLED=0`，`go vet ./...` / `go build ./...` / `go test -count=1 ./...`）：覆盖 `service/` 反射绑定与零内部类型泄露守卫、统一错误码映射、7 大服务全分支、事件总线多订阅者背压挥发丢弃与 20Hz 音频电平节流、断线自动重连 `Book`/`Voice`/静音状态重建、高并发频道切换（含 1ch/2ch 与加密切换）+ 语音启停 + 设备失效恢复压测与 goroutine 泄露检测，以及 `cmd/ts3cli` 全套离线/在线命令（含 `/stats`）回归。
+  2. 跨平台零 CGO 交叉编译全部通过：`windows/amd64`、`linux/amd64`、`darwin/arm64` 均在 `CGO_ENABLED=0` 下 `go build ./...` 通过。
+  3. 真实 TS3 `3.13.7` 服务器自动化联调通过（均在隔离 `TempDir` 运行、脱敏日志、无目录污染）：
+     - `go test -tags=live -count=1 -v ./service -run TestLiveM5ServiceFullWorkflow`：验证持久化身份/书签登录、`Ready`+`ChannelTreeSnapshot` 事件、文本聊天/戳一戳、进入加密频道 `"饥"` 发送真实 48kHz 加密 OpusVoice + EOS、获取实时 Ping/带宽与服务端 `notifyconnectioninfo` 丢包统计，以及断开并重连后状态完整重建。
+     - `go test -tags=live -count=1 -v ./cmd/ts3cli -run TestLiveM3PersistentIdentityAndBookmark`：验证纯 `service/` 版 CLI 书签连接、`/stats` 执行与 `.ini` 跨目录导出/导入持久化身份复用。
+  4. `service/` 对外契约现已稳定冻结，零 UI 框架依赖，可直接进入 M6 `egoist/mygo` 桌面 GUI 集成。
 
 ---
 

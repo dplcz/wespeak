@@ -109,6 +109,8 @@ type Engine struct {
 	running        bool
 	stopCh         chan struct{}
 	wg             sync.WaitGroup
+	capRecovering  bool
+	playRecovering bool
 	capMu          sync.Mutex
 	capture        audio.CaptureStream
 	captureCancel  context.CancelFunc
@@ -320,6 +322,8 @@ func (e *Engine) Stop() error {
 	close(stopCh)
 	e.closeCaptureInternal()
 	e.wg.Wait()
+	// Close once more after wg.Wait in case an in-flight recoverDevice reopened a stream right as Stop ran.
+	e.closeCaptureInternal()
 	e.closePlaybackInternal()
 	e.reportHardwareIfChanged(false)
 	return nil
@@ -887,7 +891,7 @@ func (e *Engine) captureLoop(ctx context.Context, stream audio.CaptureStream, do
 			_ = stream.Close()
 			e.reportHardwareIfChanged(false)
 
-			go e.recoverDevice(audio.DeviceKindCapture)
+			e.scheduleRecovery(audio.DeviceKindCapture)
 			return
 		}
 
@@ -904,7 +908,6 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 	defer ticker.Stop()
 
 	stereoBuf := make([]float32, pipeline.StereoFrameSamples)
-	recoveringPlayback := false
 
 	for {
 		select {
@@ -933,30 +936,59 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 				e.emitDeviceEvent(audio.DeviceKindPlayback, pb.Device(), err)
 				e.closePlaybackInternal()
 				e.reportHardwareIfChanged(false)
-				if !recoveringPlayback {
-					recoveringPlayback = true
-					go func() {
-						e.recoverDevice(audio.DeviceKindPlayback)
-					}()
-				}
-			} else {
-				recoveringPlayback = false
+				e.scheduleRecovery(audio.DeviceKindPlayback)
 			}
 		}
 	}
 }
 
-func (e *Engine) recoverDevice(kind audio.DeviceKind) {
+func (e *Engine) scheduleRecovery(kind audio.DeviceKind) {
+	e.mu.Lock()
+	if !e.running || e.stopCh == nil {
+		e.mu.Unlock()
+		return
+	}
+	if kind == audio.DeviceKindCapture {
+		if e.capRecovering {
+			e.mu.Unlock()
+			return
+		}
+		e.capRecovering = true
+	} else {
+		if e.playRecovering {
+			e.mu.Unlock()
+			return
+		}
+		e.playRecovering = true
+	}
+	stopCh := e.stopCh
+	e.wg.Add(1)
+	e.mu.Unlock()
+
+	go e.recoverDevice(kind, stopCh)
+}
+
+func (e *Engine) recoverDevice(kind audio.DeviceKind, stopCh <-chan struct{}) {
+	defer e.wg.Done()
+	defer func() {
+		e.mu.Lock()
+		if kind == audio.DeviceKindCapture {
+			e.capRecovering = false
+		} else {
+			e.playRecovering = false
+		}
+		e.mu.Unlock()
+	}()
+
 	backoff := 400 * time.Millisecond
 	for attempt := 1; attempt <= 3; attempt++ {
 		e.mu.Lock()
 		running := e.running
-		stopCh := e.stopCh
 		inReq := e.inputDeviceReq
 		outReq := e.outputDeviceReq
 		chCodec := e.channelCodec
 		e.mu.Unlock()
-		if !running || stopCh == nil {
+		if !running {
 			return
 		}
 
@@ -969,6 +1001,16 @@ func (e *Engine) recoverDevice(kind audio.DeviceKind) {
 		}
 		backoff *= 2
 
+		e.mu.Lock()
+		stillRunning := e.running
+		inReq = e.inputDeviceReq
+		outReq = e.outputDeviceReq
+		chCodec = e.channelCodec
+		e.mu.Unlock()
+		if !stillRunning {
+			return
+		}
+
 		var err error
 		if kind == audio.DeviceKindCapture {
 			err = e.openCaptureInternal(inReq, captureChannelsForCodec(chCodec), true)
@@ -976,6 +1018,18 @@ func (e *Engine) recoverDevice(kind audio.DeviceKind) {
 			err = e.openPlaybackInternal(outReq, true)
 		}
 		if err == nil {
+			// Guard against Stop() racing with stream open.
+			e.mu.Lock()
+			okRunning := e.running
+			e.mu.Unlock()
+			if !okRunning {
+				if kind == audio.DeviceKindCapture {
+					e.closeCaptureInternal()
+				} else {
+					e.closePlaybackInternal()
+				}
+				return
+			}
 			e.reportHardwareIfChanged(false)
 			return
 		}

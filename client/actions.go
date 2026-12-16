@@ -315,3 +315,144 @@ func (c *Client) RequestClientConnectionInfo(ctx context.Context, clientID proto
 		ClientId: clientID,
 	})
 }
+
+const defaultNotifyFetchWait = 1500 * time.Millisecond
+
+func (c *Client) registerNotifyWaiter(key notifyKey) (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	c.notifyMu.Lock()
+	if c.notifyClosed {
+		c.notifyMu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
+	c.notifyWaiters[key] = append(c.notifyWaiters[key], ch)
+	c.notifyMu.Unlock()
+
+	cancel := func() {
+		c.notifyMu.Lock()
+		list := c.notifyWaiters[key]
+		for i, item := range list {
+			if item == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(c.notifyWaiters, key)
+		} else {
+			c.notifyWaiters[key] = list
+		}
+		c.notifyMu.Unlock()
+	}
+	return ch, cancel
+}
+
+func (c *Client) signalNotify(key notifyKey) {
+	c.notifyMu.Lock()
+	list := c.notifyWaiters[key]
+	delete(c.notifyWaiters, key)
+	c.notifyMu.Unlock()
+	for _, ch := range list {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *Client) failAllNotifyWaiters() {
+	c.notifyMu.Lock()
+	if !c.notifyClosed {
+		c.notifyClosed = true
+		for k, list := range c.notifyWaiters {
+			for _, ch := range list {
+				close(ch)
+			}
+			delete(c.notifyWaiters, k)
+		}
+	}
+	c.notifyMu.Unlock()
+}
+
+func (c *Client) waitNotify(ctx context.Context, ch <-chan struct{}) {
+	waitDur := defaultNotifyFetchWait
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem < waitDur {
+			waitDur = rem
+		}
+	}
+	if waitDur <= 0 {
+		return
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	case <-ctx.Done():
+	case <-c.stopCh:
+	}
+}
+
+// FetchClientConnectionInfo requests ConnectionClientData for clientID and waits briefly for the
+// asynchronous notifyconnectioninfo notification to update Book before returning a deep copy.
+func (c *Client) FetchClientConnectionInfo(ctx context.Context, clientID protocol.ClientId) (*book.ConnectionClientData, error) {
+	waitCh, cleanup := c.registerNotifyWaiter(notifyKey{kind: "client_conn", id: uint64(clientID)})
+	defer cleanup()
+	if err := c.RequestClientConnectionInfo(ctx, clientID); err != nil {
+		return nil, err
+	}
+	c.waitNotify(ctx, waitCh)
+	if cl, ok := c.book.Client(clientID); ok && cl.ConnectionData != nil {
+		return cl.ConnectionData, nil
+	}
+	return nil, nil
+}
+
+// FetchServerConnectionInfo requests ConnectionServerData and waits briefly for notifyserverconnectioninfo.
+func (c *Client) FetchServerConnectionInfo(ctx context.Context) (*book.ConnectionServerData, error) {
+	waitCh, cleanup := c.registerNotifyWaiter(notifyKey{kind: "server_conn", id: 0})
+	defer cleanup()
+	if err := c.RequestServerConnectionInfo(ctx); err != nil {
+		return nil, err
+	}
+	c.waitNotify(ctx, waitCh)
+	srv := c.book.Server()
+	return srv.ConnectionData, nil
+}
+
+// FetchChannelDescription requests OptionalChannelData.Description and waits briefly for notifychanneledited.
+func (c *Client) FetchChannelDescription(ctx context.Context, channelID protocol.ChannelId) (*book.Channel, error) {
+	waitCh, cleanup := c.registerNotifyWaiter(notifyKey{kind: "channel_desc", id: uint64(channelID)})
+	defer cleanup()
+	if err := c.RequestChannelDescription(ctx, channelID); err != nil {
+		return nil, err
+	}
+	c.waitNotify(ctx, waitCh)
+	ch, _ := c.book.Channel(channelID)
+	return ch, nil
+}
+
+// FetchClientVariables requests OptionalClientData for clientID and waits briefly for notifyclientupdated.
+func (c *Client) FetchClientVariables(ctx context.Context, clientID protocol.ClientId) (*book.Client, error) {
+	waitCh, cleanup := c.registerNotifyWaiter(notifyKey{kind: "client_vars", id: uint64(clientID)})
+	defer cleanup()
+	if err := c.RequestClientVariables(ctx, clientID); err != nil {
+		return nil, err
+	}
+	c.waitNotify(ctx, waitCh)
+	cl, _ := c.book.Client(clientID)
+	return cl, nil
+}
+
+// FetchServerVariables requests OptionalServerData and waits briefly for notifyserverupdated.
+func (c *Client) FetchServerVariables(ctx context.Context) (book.Server, error) {
+	waitCh, cleanup := c.registerNotifyWaiter(notifyKey{kind: "server_vars", id: 0})
+	defer cleanup()
+	if err := c.RequestServerVariables(ctx); err != nil {
+		return book.Server{}, err
+	}
+	c.waitNotify(ctx, waitCh)
+	return c.book.Server(), nil
+}

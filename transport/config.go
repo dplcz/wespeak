@@ -20,9 +20,17 @@ type IncomingVoicePacket struct {
 	ReceivedAt time.Time
 }
 
-// ConnectionStats is a thread-safe snapshot of UDP transport counters.
+// ConnectionStats is a thread-safe snapshot of UDP transport counters and sliding-window rates.
 type ConnectionStats struct {
-	PingRTT           time.Duration
+	ConnectedAt              time.Time
+	PingRTT                  time.Duration
+	PingDeviation            time.Duration
+	PingsSent                uint64
+	PongsReceived            uint64
+	PingsLost                uint64
+	PingLossRate             float32
+	PacketsRetransmittedCtrl uint64
+
 	PacketsSentSpeech uint64
 	BytesSentSpeech   uint64
 	PacketsRecvSpeech uint64
@@ -35,6 +43,24 @@ type ConnectionStats struct {
 	BytesSentKeep     uint64
 	PacketsRecvKeep   uint64
 	BytesRecvKeep     uint64
+
+	BandwidthSentLastSecondSpeech uint64
+	BandwidthSentLastSecondCtrl   uint64
+	BandwidthSentLastSecondKeep   uint64
+	BandwidthSentLastSecondTotal  uint64
+	BandwidthSentLastMinuteSpeech uint64
+	BandwidthSentLastMinuteCtrl   uint64
+	BandwidthSentLastMinuteKeep   uint64
+	BandwidthSentLastMinuteTotal  uint64
+
+	BandwidthRecvLastSecondSpeech uint64
+	BandwidthRecvLastSecondCtrl   uint64
+	BandwidthRecvLastSecondKeep   uint64
+	BandwidthRecvLastSecondTotal  uint64
+	BandwidthRecvLastMinuteSpeech uint64
+	BandwidthRecvLastMinuteCtrl   uint64
+	BandwidthRecvLastMinuteKeep   uint64
+	BandwidthRecvLastMinuteTotal  uint64
 }
 
 // ClientVersion holds a signed official TS3 version triple from tsdeclarations/Versions.csv.

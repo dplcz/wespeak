@@ -1,0 +1,780 @@
+package ts3mock
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"math/big"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"filippo.io/edwards25519"
+
+	"ts3client/internal/command"
+	"ts3client/internal/crypto"
+	"ts3client/internal/packet"
+	"ts3client/internal/quicklz"
+	"ts3client/protocol"
+)
+
+// VoiceRx records a decrypted or verified incoming C2S Voice/VoiceWhisper packet.
+type VoiceRx struct {
+	Type      packet.PacketType
+	Flags     uint8
+	Encrypted bool
+	Payload   []byte
+}
+
+// Server simulates a full TS3 3.1+ UDP server for offline service/CLI integration and stress tests.
+type Server struct {
+	t        testing.TB
+	conn     *net.UDPConn
+	srvID    *crypto.Identity
+	srvOmega string
+	rootPriv *edwards25519.Scalar
+	rootPub  *edwards25519.Point
+	srvEph   *edwards25519.Scalar
+	licBytes []byte
+	licProof []byte
+
+	mu                    sync.Mutex
+	sessions              int
+	seenUIDs              []string
+	lastNick              string
+	lastDesc              string
+	lastInputMuted        bool
+	lastOutputMuted       bool
+	lastChatMode          int
+	lastChatTarget        uint16
+	lastChatMsg           string
+	lastPokeMsg           string
+	lastMoveCpw           string
+	subscribedAll         bool
+	dropPackets           atomic.Bool
+	disconnectSeen        atomic.Bool
+	floodCmd              string
+	floodRemaining        int
+	floodExtraMsg         string
+	denyCmd               string
+	connInfoReqCount      int
+	srvConnInfoReqCount   int
+	setConnInfoSeen       int
+	rxVoices              []VoiceRx
+
+	curAddr      *net.UDPAddr
+	curSharedIV  [64]byte
+	curSharedMac [8]byte
+	curHasShared bool
+	s2cCmdPId    uint16
+	s2cCmdLowPId uint16
+	s2cAckPId    uint16
+	s2cAckLowPId uint16
+	s2cVoicePId  uint16
+	s2cWhispPId  uint16
+
+	stopCh chan struct{}
+	doneCh chan struct{}
+}
+
+// Start launches a local UDP mock TS3 3.1+ server bound to 127.0.0.1:0.
+func Start(t testing.TB) *Server {
+	t.Helper()
+	laddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srvID, err := crypto.GenerateIdentity(0)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	srvOmega, err := srvID.Omega()
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+
+	genScalar := func() (*edwards25519.Scalar, *edwards25519.Point) {
+		var b [64]byte
+		_, _ = rand.Read(b[:])
+		s, _ := new(edwards25519.Scalar).SetUniformBytes(b[:])
+		return s, new(edwards25519.Point).ScalarBaseMult(s)
+	}
+	rootPriv, rootPub := genScalar()
+	b0Priv, b0Pub := genScalar()
+	b1Priv, b1Pub := genScalar()
+
+	var licBuf bytes.Buffer
+	licBuf.WriteByte(0x01)
+	b0Start := licBuf.Len()
+	licBuf.WriteByte(0x00)
+	licBuf.Write(b0Pub.Bytes())
+	licBuf.WriteByte(byte(crypto.LicenseBlockTS3Server))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(100))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(999999999))
+	licBuf.WriteByte(0x07)
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(32))
+	licBuf.WriteString("Mock TS3 M5\x00")
+	b0Raw := append([]byte(nil), licBuf.Bytes()[b0Start:]...)
+
+	b1Start := licBuf.Len()
+	licBuf.WriteByte(0x00)
+	licBuf.Write(b1Pub.Bytes())
+	licBuf.WriteByte(byte(crypto.LicenseBlockEphemeral))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(100))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(999999999))
+	b1Raw := append([]byte(nil), licBuf.Bytes()[b1Start:]...)
+	licBytes := licBuf.Bytes()
+
+	licProof, err := srvID.SignProof(licBytes)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+
+	h0 := sha512.Sum512(b0Raw[1:])
+	e0, _ := new(edwards25519.Scalar).SetBytesWithClamping(h0[:32])
+	d0 := new(edwards25519.Scalar).MultiplyAdd(b0Priv, e0, rootPriv)
+	h1 := sha512.Sum512(b1Raw[1:])
+	e1, _ := new(edwards25519.Scalar).SetBytesWithClamping(h1[:32])
+	srvEph := new(edwards25519.Scalar).MultiplyAdd(b1Priv, e1, d0)
+
+	m := &Server{
+		t:        t,
+		conn:     conn,
+		srvID:    srvID,
+		srvOmega: srvOmega,
+		rootPriv: rootPriv,
+		rootPub:  rootPub,
+		srvEph:   srvEph,
+		licBytes: licBytes,
+		licProof: licProof,
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+	}
+	go m.serve()
+	return m
+}
+
+func (m *Server) Addr() string { return m.conn.LocalAddr().String() }
+
+func (m *Server) Close() {
+	select {
+	case <-m.stopCh:
+		return
+	default:
+		close(m.stopCh)
+	}
+	_ = m.conn.Close()
+	<-m.doneCh
+}
+
+func (m *Server) SetDropPackets(drop bool) { m.dropPackets.Store(drop) }
+
+func (m *Server) InjectFlood(cmdName string, count int, extraMsg string) {
+	m.mu.Lock()
+	m.floodCmd = cmdName
+	m.floodRemaining = count
+	m.floodExtraMsg = extraMsg
+	m.mu.Unlock()
+}
+
+func (m *Server) InjectPermissionDenied(cmdName string) {
+	m.mu.Lock()
+	m.denyCmd = cmdName
+	m.mu.Unlock()
+}
+
+func (m *Server) Sessions() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions
+}
+
+func (m *Server) LastMuteFlags() (inMuted, outMuted bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastInputMuted, m.lastOutputMuted
+}
+
+func (m *Server) ConnInfoRequests() (clientReqs, serverReqs int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.connInfoReqCount, m.srvConnInfoReqCount
+}
+
+func (m *Server) VoiceRxCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.rxVoices)
+}
+
+func (m *Server) VoiceRxSnapshot() []VoiceRx {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]VoiceRx(nil), m.rxVoices...)
+}
+
+func (m *Server) PushCommand(raw string, low bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.curHasShared || m.curAddr == nil {
+		return
+	}
+	if low {
+		m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(raw))
+	} else {
+		m.sendS2CCommandLocked(packet.TypeCommand, []byte(raw))
+	}
+}
+
+func (m *Server) PushVoice(pType packet.PacketType, encrypted bool, payload []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.curHasShared || m.curAddr == nil {
+		return
+	}
+	var flags uint8
+	if !encrypted {
+		flags = packet.FlagUnencrypted
+	}
+	var pid uint16
+	if pType == packet.TypeVoiceWhisper {
+		m.s2cWhispPId++
+		pid = m.s2cWhispPId
+	} else {
+		m.s2cVoicePId++
+		pid = m.s2cVoicePId
+	}
+	m.sendS2CLocked(pType, flags, pid, payload, false)
+}
+
+// SimulateServerShutdown sends ReasonClientdisconnectServerShutdown for the active client so
+// clients with auto-reconnect enabled trigger exponential backoff reconnection immediately.
+func (m *Server) SimulateServerShutdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.curHasShared || m.curAddr == nil {
+		return
+	}
+	curID := uint16(10 + m.sessions)
+	msg := fmt.Sprintf(`notifyclientleftview cfid=1 ctid=0 reasonid=%d reasonmsg=server\srestarting clid=%d`,
+		protocol.ReasonClientdisconnectServerShutdown, curID)
+	m.sendS2CCommandLocked(packet.TypeCommand, []byte(msg))
+}
+
+func (m *Server) deriveKey(dir crypto.Direction, pType byte, pID uint16, iv [64]byte) ([16]byte, [16]byte) {
+	tmp := make([]byte, 6+len(iv))
+	tmp[0] = byte(dir)
+	tmp[1] = pType & 0x0F
+	copy(tmp[6:], iv[:])
+	kn := sha256.Sum256(tmp)
+	var k, n [16]byte
+	copy(k[:], kn[:16])
+	copy(n[:], kn[16:32])
+	k[0] ^= byte(pID >> 8)
+	k[1] ^= byte(pID & 0xFF)
+	return k, n
+}
+
+func (m *Server) sendS2CLocked(pType packet.PacketType, flags uint8, pID uint16, payload []byte, useFake bool) {
+	meta := [3]byte{byte(pID >> 8), byte(pID), (flags & 0xF0) | byte(pType)}
+	var ct []byte
+	var mac [8]byte
+	if flags&packet.FlagUnencrypted != 0 {
+		mac = m.curSharedMac
+		ct = payload
+	} else if useFake {
+		ct, mac, _ = crypto.EAXEncrypt(crypto.FakeKey[:], crypto.FakeNonce[:], meta[:], payload)
+	} else {
+		k, n := m.deriveKey(crypto.DirS2C, byte(pType), pID, m.curSharedIV)
+		ct, mac, _ = crypto.EAXEncrypt(k[:], n[:], meta[:], payload)
+	}
+	wire := make([]byte, 11+len(ct))
+	copy(wire[0:8], mac[:])
+	copy(wire[8:11], meta[:])
+	copy(wire[11:], ct)
+	_, _ = m.conn.WriteToUDP(wire, m.curAddr)
+}
+
+func (m *Server) sendS2CCommandLocked(pType packet.PacketType, payload []byte) {
+	data := payload
+	compressed := false
+	if len(payload) > 480 {
+		comp := quicklz.Compress(payload)
+		if len(comp) < len(payload) {
+			data = comp
+			compressed = true
+		}
+	}
+	frags := packet.SplitCommand(data, compressed)
+	for _, f := range frags {
+		flags := packet.FlagNewProtocol | f.Flags
+		if pType == packet.TypeCommandLow {
+			m.sendS2CLocked(packet.TypeCommandLow, flags, m.s2cCmdLowPId, f.Data, false)
+			m.s2cCmdLowPId++
+		} else {
+			m.sendS2CLocked(packet.TypeCommand, flags, m.s2cCmdPId, f.Data, false)
+			m.s2cCmdPId++
+		}
+	}
+}
+
+func (m *Server) serve() {
+	defer close(m.doneCh)
+	buf := make([]byte, 2048)
+
+	var random1 [16]byte
+	_, _ = rand.Read(random1[:])
+	var xBuf, nBuf [64]byte
+	big.NewInt(1337).FillBytes(xBuf[:])
+	big.NewInt(9876543211).FillBytes(nBuf[:])
+	const puzzleLevel uint32 = 8
+	wantY := crypto.SolveRSAPuzzle(xBuf[:], nBuf[:], puzzleLevel)
+
+	var clientAlpha, serverBeta []byte
+	var curClientID uint16
+	var curNick string
+	var curUID string
+	var c2sFragActive bool
+	var c2sFragComp bool
+	var c2sFragBuf []byte
+
+	for {
+		_ = m.conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		n, addr, err := m.conn.ReadFromUDP(buf)
+		if err != nil {
+			select {
+			case <-m.stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		if m.dropPackets.Load() {
+			continue
+		}
+		if n < 13 {
+			continue
+		}
+		var mac [8]byte
+		copy(mac[:], buf[0:8])
+		pID := binary.BigEndian.Uint16(buf[8:10])
+		meta := buf[8:13]
+		pType := packet.PacketType(buf[12] & 0x0F)
+		payload := buf[13:n]
+
+		m.mu.Lock()
+		switch pType {
+		case packet.TypeVoice, packet.TypeVoiceWhisper:
+			flags := buf[12] & 0xF0
+			var pt []byte
+			encrypted := (flags & packet.FlagUnencrypted) == 0
+			if !encrypted {
+				if mac == m.curSharedMac {
+					pt = append([]byte(nil), payload...)
+				}
+			} else if m.curHasShared {
+				k, nonce := m.deriveKey(crypto.DirC2S, byte(pType), pID, m.curSharedIV)
+				if dec, derr := crypto.EAXDecrypt(k[:], nonce[:], meta, payload, mac); derr == nil {
+					pt = dec
+				}
+			}
+			if pt != nil {
+				m.rxVoices = append(m.rxVoices, VoiceRx{
+					Type:      pType,
+					Flags:     flags,
+					Encrypted: encrypted,
+					Payload:   pt,
+				})
+			}
+
+		case packet.TypeInit:
+			if len(payload) < 5 {
+				m.mu.Unlock()
+				continue
+			}
+			switch payload[4] {
+			case 0:
+				r0 := payload[9:13]
+				resp := make([]byte, 11+21)
+				copy(resp[0:8], packet.InitMAC[:])
+				binary.BigEndian.PutUint16(resp[8:10], packet.InitPacketID)
+				resp[10] = packet.FlagUnencrypted | byte(packet.TypeInit)
+				resp[11] = 1
+				copy(resp[12:28], random1[:])
+				resp[28], resp[29], resp[30], resp[31] = r0[3], r0[2], r0[1], r0[0]
+				_, _ = m.conn.WriteToUDP(resp, addr)
+			case 2:
+				resp := make([]byte, 11+233)
+				copy(resp[0:8], packet.InitMAC[:])
+				binary.BigEndian.PutUint16(resp[8:10], packet.InitPacketID)
+				resp[10] = packet.FlagUnencrypted | byte(packet.TypeInit)
+				resp[11] = 3
+				copy(resp[12:76], xBuf[:])
+				copy(resp[76:140], nBuf[:])
+				binary.BigEndian.PutUint32(resp[140:144], puzzleLevel)
+				_, _ = m.conn.WriteToUDP(resp, addr)
+			case 4:
+				if !bytes.Equal(payload[237:301], wantY[:]) {
+					m.mu.Unlock()
+					continue
+				}
+				ciCmd := command.Parse(string(payload[301:]))
+				clientAlpha, _ = base64.StdEncoding.DecodeString(ciCmd.First().GetString("alpha"))
+				clientOmega := ciCmd.First().GetString("omega")
+				curUID = crypto.UIDFromOmega(clientOmega)
+				serverBeta = make([]byte, 54)
+				_, _ = rand.Read(serverBeta)
+
+				m.curAddr = addr
+				m.curHasShared = false
+				m.s2cCmdPId = 1
+				m.s2cCmdLowPId = 1
+				m.s2cAckPId = 1
+				m.s2cAckLowPId = 1
+				c2sFragActive = false
+				c2sFragComp = false
+				c2sFragBuf = c2sFragBuf[:0]
+
+				expand := command.NewBuilder("initivexpand2").
+					Param("l", base64.StdEncoding.EncodeToString(m.licBytes)).
+					Param("beta", base64.StdEncoding.EncodeToString(serverBeta)).
+					Param("omega", m.srvOmega).
+					Param("ot", "1").
+					Param("proof", base64.StdEncoding.EncodeToString(m.licProof)).
+					Param("tvd", "").
+					Param("root", base64.StdEncoding.EncodeToString(m.rootPub.Bytes())).
+					Bytes()
+				m.sendS2CLocked(packet.TypeCommand, packet.FlagNewProtocol, 0, expand, true)
+			}
+
+		case packet.TypePing:
+			if m.curHasShared && m.curAddr != nil {
+				m.sendS2CLocked(packet.TypePong, packet.FlagUnencrypted, pID, packet.BuildAckPayload(pID), false)
+			}
+
+		case packet.TypeCommand, packet.TypeCommandLow:
+			if m.curAddr == nil || addr.String() != m.curAddr.String() {
+				m.mu.Unlock()
+				continue
+			}
+			var pt []byte
+			if !m.curHasShared {
+				pt, err = crypto.EAXDecrypt(crypto.FakeKey[:], crypto.FakeNonce[:], meta, payload, mac)
+			} else {
+				k, nc := m.deriveKey(crypto.DirC2S, byte(pType), pID, m.curSharedIV)
+				pt, err = crypto.EAXDecrypt(k[:], nc[:], meta, payload, mac)
+			}
+			if err != nil {
+				m.mu.Unlock()
+				continue
+			}
+
+			ackType := packet.TypeAck
+			ackPId := m.s2cAckPId
+			if pType == packet.TypeCommandLow {
+				ackType = packet.TypeAckLow
+				ackPId = m.s2cAckLowPId
+			}
+
+			isFrag := (buf[12] & packet.FlagFragmented) != 0
+			isComp := (buf[12] & packet.FlagCompressed) != 0
+			if !c2sFragActive && isFrag {
+				c2sFragActive = true
+				c2sFragComp = isComp
+				c2sFragBuf = append(c2sFragBuf[:0], pt...)
+				// ACK intermediate fragment immediately and wait for closing fragment.
+				m.sendS2CLocked(ackType, packet.FlagUnencrypted, ackPId, packet.BuildAckPayload(pID), false)
+				if pType == packet.TypeCommandLow {
+					m.s2cAckLowPId++
+				} else {
+					m.s2cAckPId++
+				}
+				m.mu.Unlock()
+				continue
+			} else if c2sFragActive {
+				c2sFragBuf = append(c2sFragBuf, pt...)
+				if !isFrag {
+					m.sendS2CLocked(ackType, packet.FlagUnencrypted, ackPId, packet.BuildAckPayload(pID), false)
+					if pType == packet.TypeCommandLow {
+						m.s2cAckLowPId++
+					} else {
+						m.s2cAckPId++
+					}
+					m.mu.Unlock()
+					continue
+				}
+				pt = append([]byte(nil), c2sFragBuf...)
+				isComp = c2sFragComp
+				c2sFragActive = false
+				c2sFragComp = false
+				c2sFragBuf = c2sFragBuf[:0]
+			}
+			if isComp {
+				pt, err = quicklz.Decompress(pt)
+				if err != nil {
+					m.mu.Unlock()
+					continue
+				}
+			}
+			cmd := command.Parse(string(pt))
+			rc := cmd.First().GetString("return_code")
+
+			sendAckAndErrExtra := func(errCode protocol.ErrorCode, errMsg, extraMsg string) {
+				m.sendS2CLocked(ackType, packet.FlagUnencrypted, ackPId, packet.BuildAckPayload(pID), false)
+				if pType == packet.TypeCommandLow {
+					m.s2cAckLowPId++
+				} else {
+					m.s2cAckPId++
+				}
+				if rc != "" {
+					eb := command.NewBuilder("error").
+						ParamInt("id", int64(errCode)).
+						Param("msg", errMsg).
+						Param("return_code", rc)
+					if extraMsg != "" {
+						eb.Param("extra_msg", extraMsg)
+					}
+					m.sendS2CLocked(packet.TypeCommand, packet.FlagNewProtocol, m.s2cCmdPId, eb.Bytes(), false)
+					m.s2cCmdPId++
+				}
+			}
+			sendAckAndErr := func(errCode protocol.ErrorCode, errMsg string) {
+				sendAckAndErrExtra(errCode, errMsg, "")
+			}
+
+			if cmd.Name == "clientek" {
+				ekBytes, _ := base64.StdEncoding.DecodeString(cmd.First().GetString("ek"))
+				ekPt, err := new(edwards25519.Point).SetBytes(ekBytes)
+				if err == nil {
+					sharedPt := new(edwards25519.Point).ScalarMult(m.srvEph, ekPt)
+					m.curSharedIV = sha512.Sum512(sharedPt.Bytes())
+					for i := 0; i < 10; i++ {
+						m.curSharedIV[i] ^= clientAlpha[i]
+					}
+					for i := 0; i < 54; i++ {
+						m.curSharedIV[10+i] ^= serverBeta[i]
+					}
+					mh := sha1.Sum(m.curSharedIV[:])
+					copy(m.curSharedMac[:], mh[:8])
+					m.curHasShared = true
+					m.sendS2CLocked(packet.TypeAck, packet.FlagUnencrypted, m.s2cAckPId, packet.BuildAckPayload(pID), false)
+					m.s2cAckPId++
+				}
+				m.mu.Unlock()
+				continue
+			}
+
+			if m.floodCmd != "" && cmd.Name == m.floodCmd && m.floodRemaining > 0 {
+				m.floodRemaining--
+				sendAckAndErrExtra(protocol.ErrClientIsFlooding, "client is flooding", m.floodExtraMsg)
+				m.mu.Unlock()
+				continue
+			}
+			if m.denyCmd != "" && cmd.Name == m.denyCmd {
+				sendAckAndErr(protocol.ErrPermissionsClientInsufficient, "insufficient client permissions")
+				m.mu.Unlock()
+				continue
+			}
+
+			switch cmd.Name {
+			case "clientinit":
+				m.sessions++
+				sessNum := m.sessions
+				m.seenUIDs = append(m.seenUIDs, curUID)
+				curClientID = uint16(10 + sessNum)
+				curNick = cmd.First().GetString("client_nickname")
+				m.lastInputMuted = false
+				m.lastOutputMuted = false
+				m.sendS2CLocked(packet.TypeAck, packet.FlagUnencrypted, m.s2cAckPId, packet.BuildAckPayload(pID), false)
+				m.s2cAckPId++
+
+				initSrv := fmt.Sprintf(`initserver virtualserver_name=Mock\sTS3\s#%d virtualserver_welcomemessage=Welcome virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=32 virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage virtualserver_hostmessage_mode=0 virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=0 virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
+					sessNum, curClientID, command.Escape(curNick))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(initSrv))
+
+				chRows := []string{
+					`channellist cid=2 cpid=0 channel_name=饥 channel_topic=Encrypted\sVoice channel_codec=4 channel_codec_quality=6 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=1 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=0 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0`,
+					`cid=1 cpid=0 channel_name=Lobby channel_topic=Main channel_codec=4 channel_codec_quality=6 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=0 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=1 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0`,
+					`cid=3 cpid=0 channel_name=Locked channel_topic channel_codec=4 channel_codec_quality=6 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=2 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=1 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0`,
+					`cid=4 cpid=0 channel_name=Music channel_topic=Stereo\sMusic channel_codec=5 channel_codec_quality=8 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=3 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0`,
+				}
+				if sessNum == 1 {
+					chRows = append(chRows, `cid=99 cpid=0 channel_name=Session1Only channel_topic channel_codec=4 channel_codec_quality=6 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=4 channel_flag_permanent=0 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0`)
+				}
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(strings.Join(chRows, "|")))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte("channellistfinished"))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifyservergrouplist sgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50`))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifychannelgrouplist cgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50`))
+
+				enterSelf := fmt.Sprintf(`notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=%s client_input_muted=0 client_output_muted=0 client_outputonly_muted=0 client_input_hardware=1 client_output_hardware=1 client_meta_data client_is_recording=0 client_database_id=100 client_channel_group_id=8 client_servergroups=8 client_away=0 client_away_message client_type=0 client_flag_avatar client_talk_power=50 client_talk_request=0 client_talk_request_msg client_description client_is_talker=0 client_is_priority_speaker=0 client_unread_messages=0 client_nickname_phonetic client_needed_serverquery_view_power=75 client_icon_id=0 client_is_channel_commander=0 client_country client_channel_group_inherited_channel_id=1 client_badges`,
+					curClientID, command.Escape(curUID), command.Escape(curNick))
+				enterPeer := `notifycliententerview cfid=0 ctid=2 reasonid=0 clid=20 client_unique_identifier=aliceUID123= client_nickname=Alice client_input_muted=0 client_output_muted=0 client_outputonly_muted=0 client_input_hardware=1 client_output_hardware=1 client_meta_data client_is_recording=0 client_database_id=200 client_channel_group_id=8 client_servergroups=8 client_away=0 client_away_message client_type=0 client_flag_avatar client_talk_power=50 client_talk_request=0 client_talk_request_msg client_description client_is_talker=0 client_is_priority_speaker=0 client_unread_messages=0 client_nickname_phonetic client_needed_serverquery_view_power=75 client_icon_id=0 client_is_channel_commander=0 client_country client_channel_group_inherited_channel_id=2 client_badges`
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(enterSelf))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(enterPeer))
+
+			case "channelsubscribeall":
+				m.subscribedAll = true
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifychannelsubscribed cid=2|cid=3|cid=4`))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channelsubscribe":
+				cid := uint64(cmd.First().GetInt("cid"))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(fmt.Sprintf(`notifychannelsubscribed cid=%d`, cid)))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channelunsubscribe":
+				cid := uint64(cmd.First().GetInt("cid"))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(fmt.Sprintf(`notifychannelunsubscribed cid=%d`, cid)))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channelunsubscribeall":
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifychannelunsubscribed cid=2|cid=3|cid=4`))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientmove":
+				targetCID := uint64(cmd.First().GetInt("cid"))
+				cpw := cmd.First().GetString("cpw")
+				m.lastMoveCpw = cpw
+				if targetCID == 3 && cpw != crypto.HashPassword("secret") {
+					sendAckAndErr(protocol.ErrChannelInvalidPassword, "invalid channel password")
+				} else {
+					mv := fmt.Sprintf(`notifyclientmoved ctid=%d reasonid=0 clid=%d`, targetCID, curClientID)
+					m.sendS2CCommandLocked(packet.TypeCommand, []byte(mv))
+					sendAckAndErr(protocol.ErrOk, "ok")
+				}
+
+			case "sendtextmessage":
+				mode := int(cmd.First().GetInt("targetmode"))
+				target := uint16(cmd.First().GetInt("target"))
+				msg := cmd.First().GetString("msg")
+				m.lastChatMode = mode
+				m.lastChatTarget = target
+				m.lastChatMsg = msg
+				echo := fmt.Sprintf(`notifytextmessage targetmode=%d msg=%s invokerid=%d invokername=%s invokeruid=%s`,
+					mode, command.Escape(msg), curClientID, command.Escape(curNick), command.Escape(curUID))
+				if mode == int(protocol.TextMessageTargetModeClient) {
+					echo += fmt.Sprintf(" target=%d", target)
+				}
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(echo))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientpoke":
+				msg := cmd.First().GetString("msg")
+				m.lastPokeMsg = msg
+				poke := fmt.Sprintf(`notifyclientpoke invokerid=%d invokername=%s invokeruid=%s msg=%s`,
+					curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg))
+				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(poke))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientupdate":
+				row := cmd.First()
+				ub := command.NewBuilder("notifyclientupdated").ParamUint("clid", uint64(curClientID))
+				if nick, ok := row.Get("client_nickname"); ok {
+					curNick = nick
+					m.lastNick = nick
+					ub.Param("client_nickname", nick)
+				}
+				if v, ok := row.Get("client_away"); ok {
+					ub.Param("client_away", v)
+				}
+				if v, ok := row.Get("client_away_message"); ok {
+					ub.Param("client_away_message", v)
+				}
+				if v, ok := row.Get("client_input_muted"); ok {
+					m.lastInputMuted = v == "1"
+					ub.Param("client_input_muted", v)
+				}
+				if v, ok := row.Get("client_output_muted"); ok {
+					m.lastOutputMuted = v == "1"
+					ub.Param("client_output_muted", v)
+				}
+				if v, ok := row.Get("client_input_hardware"); ok {
+					ub.Param("client_input_hardware", v)
+				}
+				if v, ok := row.Get("client_output_hardware"); ok {
+					ub.Param("client_output_hardware", v)
+				}
+				if v, ok := row.Get("client_talk_request"); ok {
+					if v == "1" {
+						ub.ParamInt("client_talk_request", 1700000123)
+					} else {
+						ub.ParamInt("client_talk_request", 0)
+					}
+				}
+				if v, ok := row.Get("client_talk_request_msg"); ok {
+					ub.Param("client_talk_request_msg", v)
+				}
+				m.sendS2CCommandLocked(packet.TypeCommand, ub.Bytes())
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientedit":
+				desc := cmd.First().GetString("client_description")
+				m.lastDesc = desc
+				ub := command.NewBuilder("notifyclientupdated").
+					ParamUint("clid", uint64(curClientID)).
+					Param("client_description", desc)
+				m.sendS2CCommandLocked(packet.TypeCommand, ub.Bytes())
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channelgetdescription":
+				cid := uint64(cmd.First().GetInt("cid"))
+				low := fmt.Sprintf(`notifychanneledited cid=%d reasonid=10 channel_description=Mock\sChannel\sDescription`, cid)
+				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(low))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientgetvariables":
+				clid := uint64(cmd.First().GetInt("clid"))
+				up := fmt.Sprintf(`notifyclientupdated clid=%d client_version=3.6.3 client_platform=Windows client_created=1700000000 client_lastconnected=1700001000 client_totalconnections=42 client_month_bytes_uploaded=0 client_month_bytes_downloaded=0 client_total_bytes_uploaded=0 client_total_bytes_downloaded=0`, clid)
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(up))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "servergetvariables":
+				up := `notifyserverupdated virtualserver_uptime=3600 virtualserver_flag_password=0 virtualserver_default_channel_admin_group=5 virtualserver_max_download_total_bandwidth=0 virtualserver_max_upload_total_bandwidth=0 virtualserver_complain_autoban_count=5 virtualserver_complain_autoban_time=1200 virtualserver_complain_remove_time=3600 virtualserver_min_clients_in_channel_before_forced_silence=100 virtualserver_antiflood_points_tick_reduce=5 virtualserver_antiflood_points_needed_command_block=150 virtualserver_antiflood_points_needed_ip_block=250 virtualserver_antiflood_points_needed_plugin_block=0 virtualserver_client_connections=12 virtualserver_channelsonline=4 virtualserver_clientsonline=2 virtualserver_query_client_connections=0 virtualserver_queryclientsonline=0 virtualserver_download_quota=0 virtualserver_upload_quota=0 virtualserver_month_bytes_downloaded=0 virtualserver_month_bytes_uploaded=0 virtualserver_total_bytes_downloaded=0 virtualserver_total_bytes_uploaded=0 virtualserver_port=9987 virtualserver_autostart=1 virtualserver_machine_id virtualserver_needed_identity_security_level=8 virtualserver_log_client=0 virtualserver_log_query=0 virtualserver_log_channel=0 virtualserver_log_permissions=0 virtualserver_log_server=0 virtualserver_log_filetransfer=0 virtualserver_min_client_version=0 virtualserver_reserved_slots=0 virtualserver_total_packetloss_speech=0.01 virtualserver_total_packetloss_keepalive=0.00 virtualserver_total_packetloss_control=0.00 virtualserver_total_packetloss_total=0.005 virtualserver_total_ping=22.5 virtualserver_weblist_enabled=0 virtualserver_min_android_version=0 virtualserver_min_ios_version=0`
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(up))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "getconnectioninfo":
+				m.connInfoReqCount++
+				clid := uint64(cmd.First().GetInt("clid"))
+				info := fmt.Sprintf(`notifyconnectioninfo clid=%d connection_ping=24.5000 connection_ping_deviation=2.1000 connection_connected_time=15000 connection_packets_sent_speech=120 connection_packets_sent_keepalive=15 connection_packets_sent_control=30 connection_bytes_sent_speech=9600 connection_bytes_sent_keepalive=300 connection_bytes_sent_control=2400 connection_packets_received_speech=118 connection_packets_received_keepalive=15 connection_packets_received_control=29 connection_bytes_received_speech=9440 connection_bytes_received_keepalive=300 connection_bytes_received_control=2300 connection_server2client_packetloss_speech=0.0150 connection_server2client_packetloss_keepalive=0.0000 connection_server2client_packetloss_control=0.0000 connection_server2client_packetloss_total=0.0100 connection_client2server_packetloss_speech=0.0050 connection_client2server_packetloss_keepalive=0.0000 connection_client2server_packetloss_control=0.0000 connection_client2server_packetloss_total=0.0040 connection_bandwidth_sent_last_second_speech=4000 connection_bandwidth_sent_last_second_keepalive=40 connection_bandwidth_sent_last_second_control=200 connection_bandwidth_sent_last_minute_speech=3800 connection_bandwidth_sent_last_minute_keepalive=40 connection_bandwidth_sent_last_minute_control=150 connection_bandwidth_received_last_second_speech=3900 connection_bandwidth_received_last_second_keepalive=40 connection_bandwidth_received_last_second_control=180 connection_bandwidth_received_last_minute_speech=3700 connection_bandwidth_received_last_minute_keepalive=40 connection_bandwidth_received_last_minute_control=140 connection_filetransfer_bandwidth_sent=0 connection_filetransfer_bandwidth_received=0 connection_idle_time=1200`, clid)
+				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(info))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "serverrequestconnectioninfo":
+				m.srvConnInfoReqCount++
+				info := `notifyserverconnectioninfo connection_filetransfer_bandwidth_sent=0 connection_filetransfer_bandwidth_received=0 connection_filetransfer_bytes_sent_total=0 connection_filetransfer_bytes_received_total=0 connection_packets_sent_total=500 connection_bytes_sent_total=45000 connection_packets_received_total=490 connection_bytes_received_total=44000 connection_bandwidth_sent_last_second_total=5200 connection_bandwidth_sent_last_minute_total=4800 connection_bandwidth_received_last_second_total=5100 connection_bandwidth_received_last_minute_total=4700 connection_connected_time=3600000 connection_packetloss_total=0.0080 connection_ping=21.2500`
+				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(info))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "setconnectioninfo":
+				m.setConnInfoSeen++
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "clientdisconnect":
+				m.disconnectSeen.Store(true)
+				m.sendS2CLocked(packet.TypeAck, packet.FlagUnencrypted, m.s2cAckPId, packet.BuildAckPayload(pID), false)
+				m.s2cAckPId++
+
+			default:
+				sendAckAndErr(protocol.ErrOk, "ok")
+			}
+		}
+		m.mu.Unlock()
+	}
+}

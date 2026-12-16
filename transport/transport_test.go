@@ -727,7 +727,7 @@ func TestKeepaliveTimeoutTriggersDisconnectOnce(t *testing.T) {
 		session:            crypto.NewSession(),
 		pending:            make(map[uint32]*pendingPacket),
 		waiters:            make(map[string]chan *protocol.CommandError),
-		lastPingSentAt:     make(map[uint16]time.Time),
+		pings:              newPingTracker(),
 		stopCh:             make(chan struct{}),
 		connected:          true,
 		lastServerPacketAt: time.Now().Add(-200 * time.Millisecond),

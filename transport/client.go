@@ -133,24 +133,26 @@ type Client struct {
 	loginDoneCh chan error
 	inHandshake atomic.Bool
 
-	// Basic stats for setconnectioninfo
-	statsMu           sync.Mutex
-	connectedAt       time.Time
-	packetsSentSpeech uint64
-	bytesSentSpeech   uint64
-	packetsSentCtrl   uint64
-	bytesSentCtrl     uint64
-	packetsSentKeep   uint64
-	bytesSentKeep     uint64
-	packetsRecvSpeech uint64
-	bytesRecvSpeech   uint64
-	packetsRecvCtrl   uint64
-	bytesRecvCtrl     uint64
-	packetsRecvKeep   uint64
-	bytesRecvKeep     uint64
-	lastPingSentAt   map[uint16]time.Time
-	pingRTTMs        float64
-	lastServerPongAt time.Time
+	// Basic & sliding-window stats for setconnectioninfo and local telemetry
+	statsMu                  sync.Mutex
+	connectedAt              time.Time
+	packetsSentSpeech        uint64
+	bytesSentSpeech          uint64
+	packetsSentCtrl          uint64
+	bytesSentCtrl            uint64
+	packetsRetransmittedCtrl uint64
+	packetsSentKeep          uint64
+	bytesSentKeep            uint64
+	packetsRecvSpeech        uint64
+	bytesRecvSpeech          uint64
+	packetsRecvCtrl          uint64
+	bytesRecvCtrl            uint64
+	packetsRecvKeep          uint64
+	bytesRecvKeep            uint64
+	txRing                   trafficRing
+	rxRing                   trafficRing
+	pings                    pingTracker
+	lastServerPongAt         time.Time
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -208,10 +210,10 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		cmdLowIn:       newCommandStream(0, false), // Initialize on first CommandLow packet
 		pingFlags:      packet.FlagUnencrypted,
 		waiters:        make(map[string]chan *protocol.CommandError),
-		handshakeCh:    make(chan *packet.S2CPacket, 32),
-		loginDoneCh:    make(chan error, 1),
-		lastPingSentAt: make(map[uint16]time.Time),
-		stopCh:         make(chan struct{}),
+		handshakeCh:        make(chan *packet.S2CPacket, 32),
+		loginDoneCh:        make(chan error, 1),
+		pings:              newPingTracker(),
+		stopCh:             make(chan struct{}),
 		connectedAt:        time.Now(),
 		lastAckTime:        time.Now(),
 		lastServerPacketAt: time.Now(),
@@ -258,29 +260,65 @@ func (c *Client) ClientID() uint16 {
 // PingRTT returns the latest measured Ping/Pong round-trip time.
 func (c *Client) PingRTT() time.Duration {
 	c.statsMu.Lock()
-	ms := c.pingRTTMs
+	ms := c.pings.lastRTTMs
 	c.statsMu.Unlock()
 	return time.Duration(ms * float64(time.Millisecond))
 }
 
-// Stats returns a snapshot of speech, control, and keepalive UDP packet/byte counters.
+func (c *Client) pingExpireDuration() time.Duration {
+	if c.cfg.KeepaliveTimeout > 0 && c.cfg.KeepaliveTimeout < defaultPingExpire {
+		return c.cfg.KeepaliveTimeout
+	}
+	return defaultPingExpire
+}
+
+// Stats returns a snapshot of speech, control, keepalive counters, ping jitter/loss, and bandwidth rates.
 func (c *Client) Stats() ConnectionStats {
+	now := time.Now()
 	c.statsMu.Lock()
 	defer c.statsMu.Unlock()
+
+	c.pings.prune(now, c.pingExpireDuration())
+	tx1s, tx1m := c.txRing.rates(now, c.connectedAt)
+	rx1s, rx1m := c.rxRing.rates(now, c.connectedAt)
+
 	return ConnectionStats{
-		PingRTT:           time.Duration(c.pingRTTMs * float64(time.Millisecond)),
-		PacketsSentSpeech: c.packetsSentSpeech,
-		BytesSentSpeech:   c.bytesSentSpeech,
-		PacketsRecvSpeech: c.packetsRecvSpeech,
-		BytesRecvSpeech:   c.bytesRecvSpeech,
-		PacketsSentCtrl:   c.packetsSentCtrl,
-		BytesSentCtrl:     c.bytesSentCtrl,
-		PacketsRecvCtrl:   c.packetsRecvCtrl,
-		BytesRecvCtrl:     c.bytesRecvCtrl,
-		PacketsSentKeep:   c.packetsSentKeep,
-		BytesSentKeep:     c.bytesSentKeep,
-		PacketsRecvKeep:   c.packetsRecvKeep,
-		BytesRecvKeep:     c.bytesRecvKeep,
+		ConnectedAt:                   c.connectedAt,
+		PingRTT:                       time.Duration(c.pings.lastRTTMs * float64(time.Millisecond)),
+		PingDeviation:                 time.Duration(c.pings.deviationMs() * float64(time.Millisecond)),
+		PingsSent:                     c.pings.pingsSent,
+		PongsReceived:                 c.pings.pongsRecv,
+		PingsLost:                     c.pings.pingsLost,
+		PingLossRate:                  c.pings.lossRate(),
+		PacketsRetransmittedCtrl:      c.packetsRetransmittedCtrl,
+		PacketsSentSpeech:             c.packetsSentSpeech,
+		BytesSentSpeech:               c.bytesSentSpeech,
+		PacketsRecvSpeech:             c.packetsRecvSpeech,
+		BytesRecvSpeech:               c.bytesRecvSpeech,
+		PacketsSentCtrl:               c.packetsSentCtrl,
+		BytesSentCtrl:                 c.bytesSentCtrl,
+		PacketsRecvCtrl:               c.packetsRecvCtrl,
+		BytesRecvCtrl:                 c.bytesRecvCtrl,
+		PacketsSentKeep:               c.packetsSentKeep,
+		BytesSentKeep:                 c.bytesSentKeep,
+		PacketsRecvKeep:               c.packetsRecvKeep,
+		BytesRecvKeep:                 c.bytesRecvKeep,
+		BandwidthSentLastSecondSpeech: tx1s.speech,
+		BandwidthSentLastSecondCtrl:   tx1s.ctrl,
+		BandwidthSentLastSecondKeep:   tx1s.keep,
+		BandwidthSentLastSecondTotal:  tx1s.total,
+		BandwidthSentLastMinuteSpeech: tx1m.speech,
+		BandwidthSentLastMinuteCtrl:   tx1m.ctrl,
+		BandwidthSentLastMinuteKeep:   tx1m.keep,
+		BandwidthSentLastMinuteTotal:  tx1m.total,
+		BandwidthRecvLastSecondSpeech: rx1s.speech,
+		BandwidthRecvLastSecondCtrl:   rx1s.ctrl,
+		BandwidthRecvLastSecondKeep:   rx1s.keep,
+		BandwidthRecvLastSecondTotal:  rx1s.total,
+		BandwidthRecvLastMinuteSpeech: rx1m.speech,
+		BandwidthRecvLastMinuteCtrl:   rx1m.ctrl,
+		BandwidthRecvLastMinuteKeep:   rx1m.keep,
+		BandwidthRecvLastMinuteTotal:  rx1m.total,
 	}
 }
 
@@ -523,9 +561,12 @@ func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload 
 func (c *Client) writeVoiceRaw(wire []byte) error {
 	_, err := c.conn.Write(wire)
 	if err == nil {
+		now := time.Now()
+		n := uint64(len(wire))
 		c.statsMu.Lock()
 		c.packetsSentSpeech++
-		c.bytesSentSpeech += uint64(len(wire))
+		c.bytesSentSpeech += n
+		c.txRing.add(now, n, 0, 0)
 		c.statsMu.Unlock()
 	}
 	return err
@@ -534,13 +575,17 @@ func (c *Client) writeVoiceRaw(wire []byte) error {
 func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
 	_, err := c.conn.Write(wire)
 	if err == nil {
+		now := time.Now()
+		n := uint64(len(wire))
 		c.statsMu.Lock()
 		if isKeepalive {
 			c.packetsSentKeep++
-			c.bytesSentKeep += uint64(len(wire))
+			c.bytesSentKeep += n
+			c.txRing.add(now, 0, 0, n)
 		} else {
 			c.packetsSentCtrl++
-			c.bytesSentCtrl += uint64(len(wire))
+			c.bytesSentCtrl += n
+			c.txRing.add(now, 0, n, 0)
 		}
 		c.statsMu.Unlock()
 	}
@@ -675,7 +720,7 @@ func (c *Client) sendPing() error {
 	c.mu.Unlock()
 
 	c.statsMu.Lock()
-	c.lastPingSentAt[pID] = time.Now()
+	c.pings.recordSend(pID, time.Now(), c.pingExpireDuration())
 	c.statsMu.Unlock()
 
 	hdr := packet.C2SHeader{
@@ -763,9 +808,12 @@ func (c *Client) readLoop() {
 func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 	switch pkt.Type {
 	case packet.TypeVoice, packet.TypeVoiceWhisper:
+		rxNow := time.Now()
+		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
 		c.statsMu.Lock()
 		c.packetsRecvSpeech++
-		c.bytesRecvSpeech += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.bytesRecvSpeech += rxBytes
+		c.rxRing.add(rxNow, rxBytes, 0, 0)
 		c.statsMu.Unlock()
 
 		c.mu.Lock()
@@ -823,9 +871,12 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 
 	case packet.TypePing:
 		c.markServerActivity()
+		rxNow := time.Now()
+		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
 		c.statsMu.Lock()
 		c.packetsRecvKeep++
-		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.bytesRecvKeep += rxBytes
+		c.rxRing.add(rxNow, 0, 0, rxBytes)
 		c.statsMu.Unlock()
 
 		// Mirror server's Ping flags (e.g. 0x00 vs 0x80) for Pong & future client Pings.
@@ -839,22 +890,25 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 
 	case packet.TypePong:
 		c.markServerActivity()
+		rxNow := time.Now()
+		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
 		c.statsMu.Lock()
 		c.packetsRecvKeep++
-		c.bytesRecvKeep += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.bytesRecvKeep += rxBytes
+		c.rxRing.add(rxNow, 0, 0, rxBytes)
 		if ackPId, err := packet.ParseAckPayload(pkt.Payload); err == nil {
-			if sentAt, ok := c.lastPingSentAt[ackPId]; ok {
-				c.pingRTTMs = float64(time.Since(sentAt).Microseconds()) / 1000.0
-				delete(c.lastPingSentAt, ackPId)
-			}
-			c.lastServerPongAt = time.Now()
+			c.pings.recordPong(ackPId, rxNow)
+			c.lastServerPongAt = rxNow
 		}
 		c.statsMu.Unlock()
 
 	case packet.TypeAck, packet.TypeAckLow:
+		rxNow := time.Now()
+		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
 		c.statsMu.Lock()
 		c.packetsRecvCtrl++
-		c.bytesRecvCtrl += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.bytesRecvCtrl += rxBytes
+		c.rxRing.add(rxNow, 0, rxBytes, 0)
 		c.statsMu.Unlock()
 
 		c.mu.Lock()
@@ -904,9 +958,12 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 	case packet.TypeCommand, packet.TypeCommandLow:
+		rxNow := time.Now()
+		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
 		c.statsMu.Lock()
 		c.packetsRecvCtrl++
-		c.bytesRecvCtrl += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.bytesRecvCtrl += rxBytes
+		c.rxRing.add(rxNow, 0, rxBytes, 0)
 		c.statsMu.Unlock()
 
 		isLow := pkt.Type == packet.TypeCommandLow
@@ -1163,7 +1220,10 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 
 	case "notifyconnectioninforequest":
 		// Respond as a full client with current connection metrics (ts3protocol.md §4.?).
+		// Safe to Add to wg here because readLoop holds an active wg reference until it returns.
+		c.wg.Add(1)
 		go func() {
+			defer c.wg.Done()
 			if err := c.sendConnectionInfo(); err != nil && c.cfg.DebugPackets {
 				c.cfg.Logger.Printf("[tx] setconnectioninfo error: %v", err)
 			}
@@ -1177,7 +1237,8 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 
 func (c *Client) sendConnectionInfo() error {
 	c.statsMu.Lock()
-	ping := c.pingRTTMs
+	ping := c.pings.lastRTTMs
+	pingDev := c.pings.deviationMs()
 	pSentSpeech := c.packetsSentSpeech
 	bSentSpeech := c.bytesSentSpeech
 	pSentCtrl := c.packetsSentCtrl
@@ -1194,7 +1255,7 @@ func (c *Client) sendConnectionInfo() error {
 
 	msg := &protocol.SetConnectionInfo{
 		Ping:                     protocol.DurationMillisecondsFloat(ping),
-		PingDeviation:            0,
+		PingDeviation:            protocol.DurationMillisecondsFloat(pingDev),
 		PacketsSentSpeech:        pSentSpeech,
 		PacketsSentKeepalive:     pSentKeep,
 		PacketsSentControl:       pSentCtrl,
@@ -1252,7 +1313,11 @@ func (c *Client) backgroundLoop() {
 				return
 			}
 			for _, w := range resend {
-				_ = c.writeRaw(w, false)
+				if err := c.writeRaw(w, false); err == nil {
+					c.statsMu.Lock()
+					c.packetsRetransmittedCtrl++
+					c.statsMu.Unlock()
+				}
 			}
 
 		case <-pingTicker.C:

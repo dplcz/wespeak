@@ -27,6 +27,11 @@ var (
 	ErrChannelNotFound = errors.New("ts3client: channel not found")
 )
 
+type notifyKey struct {
+	kind string
+	id   uint64
+}
+
 // Client is the high-level TeamSpeak 3 SDK managing connection lifecycle, Book state
 // synchronization, typed events, channel/chat/profile actions, and auto-reconnection.
 type Client struct {
@@ -45,6 +50,18 @@ type Client struct {
 	voluntaryDisc bool
 	closed        bool
 
+	// Coalesced hardware status reporter (prevents goroutine pileup & handles 524 flood retry).
+	hwReportMu      sync.Mutex
+	hwReportPending bool
+	hwReportRunning bool
+	hwReportIn      bool
+	hwReportOut     bool
+
+	// Waiters for on-demand S2C notifications (notifyconnectioninfo, notifyserverconnectioninfo, etc.).
+	notifyMu      sync.Mutex
+	notifyClosed  bool
+	notifyWaiters map[notifyKey][]chan struct{}
+
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 }
@@ -57,12 +74,13 @@ func New(cfg Config) (*Client, error) {
 	}
 	cfg.applyDefaults()
 	c := &Client{
-		cfg:      cfg,
-		book:     book.New(),
-		bus:      newEventBus(),
-		state:    StateDisconnected,
-		identity: cfg.Identity,
-		stopCh:   make(chan struct{}),
+		cfg:           cfg,
+		book:          book.New(),
+		bus:           newEventBus(),
+		state:         StateDisconnected,
+		identity:      cfg.Identity,
+		notifyWaiters: make(map[notifyKey][]chan struct{}),
+		stopCh:        make(chan struct{}),
 	}
 	c.voice = c.newVoiceEngine()
 	return c, nil
@@ -301,9 +319,12 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 	// Attach transport & channel codec/encryption state to voice engine and start runtime loops.
 	if c.voice != nil {
 		c.voice.AttachSession(tr, c.book.OwnClientID())
-		c.syncVoiceChannelState(false)
+		c.syncVoiceChannelState(isReconnect)
 		if err := c.voice.Start(); err != nil {
 			c.cfg.Logger.Printf("[client] voice.Start non-fatal error: %v", err)
+		}
+		if isReconnect {
+			c.syncPostReconnectVoiceState(ctx)
 		}
 	}
 
@@ -332,6 +353,8 @@ func (c *Client) Disconnect(reasonMsg string) error {
 	c.state = StateDisconnected
 	close(c.stopCh)
 	c.mu.Unlock()
+
+	c.failAllNotifyWaiters()
 
 	// Flush any active speech EOS and stop audio hardware before sending clientdisconnect.
 	if c.voice != nil {
@@ -378,6 +401,8 @@ func (c *Client) Close() error {
 	c.state = StateDisconnected
 	close(c.stopCh)
 	c.mu.Unlock()
+
+	c.failAllNotifyWaiters()
 
 	if c.voice != nil {
 		c.voice.DetachSession(false)
@@ -517,6 +542,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 				if me, okMe := c.book.OwnClient(); okMe && me.Channel == ch.Id {
 					c.syncVoiceChannelState(false)
 				}
+				if m.Description != nil {
+					c.signalNotify(notifyKey{kind: "channel_desc", id: uint64(m.ChannelId)})
+				}
 				c.bus.publish(ChannelUpdatedEvent{
 					BaseEvent:          nowBase(),
 					Channel:            ch,
@@ -529,6 +557,7 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 
 		case *protocol.ChannelEditedLow:
 			if ch, ok := c.book.Channel(m.ChannelId); ok {
+				c.signalNotify(notifyKey{kind: "channel_desc", id: uint64(m.ChannelId)})
 				c.bus.publish(ChannelUpdatedEvent{
 					BaseEvent:          nowBase(),
 					Channel:            ch,
@@ -660,6 +689,7 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 			}
 
 		case *protocol.ClientUpdated:
+			c.signalNotify(notifyKey{kind: "client_vars", id: uint64(m.ClientId)})
 			if cl, ok := c.book.Client(m.ClientId); ok {
 				c.bus.publish(ClientUpdatedEvent{
 					BaseEvent:   nowBase(),
@@ -670,6 +700,7 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 			}
 
 		case *protocol.ClientConnectionInfo:
+			c.signalNotify(notifyKey{kind: "client_conn", id: uint64(m.ClientId)})
 			if cl, ok := c.book.Client(m.ClientId); ok {
 				c.bus.publish(ClientUpdatedEvent{
 					BaseEvent: nowBase(),
@@ -727,7 +758,16 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 				InvokerName: &invName,
 			})
 
-		case *protocol.ServerUpdated, *protocol.ServerConnectionInfo:
+		case *protocol.ServerUpdated:
+			c.signalNotify(notifyKey{kind: "server_vars", id: 0})
+			c.bus.publish(ServerUpdatedEvent{
+				BaseEvent: nowBase(),
+				Server:    c.book.Server(),
+				Edited:    false,
+			})
+
+		case *protocol.ServerConnectionInfo:
+			c.signalNotify(notifyKey{kind: "server_conn", id: 0})
 			c.bus.publish(ServerUpdatedEvent{
 				BaseEvent: nowBase(),
 				Server:    c.book.Server(),

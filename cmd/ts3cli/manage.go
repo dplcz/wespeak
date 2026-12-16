@@ -10,9 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"ts3client/internal/crypto"
-	"ts3client/storage"
-	"ts3client/voice/audio"
+	"ts3client/service"
 )
 
 const rootUsage = `ts3cli - Headless TeamSpeak 3 CLI client
@@ -28,45 +26,29 @@ Usage:
 Run "ts3cli <identity|bookmark|settings|connect> -h" for subcommand options.
 Config directory precedence: -config-dir > TS3CLIENT_CONFIG_DIR > <exe dir>/data (fallback: OS user config dir/gots3client).`
 
-func runDevicesCommand(stdout io.Writer) error {
-	mgr, err := audio.NewDeviceManager()
+func openOfflineApp(cfgDir string) (*service.App, error) {
+	return service.NewApp(service.AppOptions{ConfigDir: cfgDir})
+}
+
+func runDevicesCommand(ctx context.Context, cfgDir string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dirFlag := fs.String("config-dir", cfgDir, "Configuration directory override")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	app, err := openOfflineApp(*dirFlag)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
+	defer func() { _ = app.Close() }()
 
-	caps, capErr := mgr.ListCaptureDevices()
-	plays, playErr := mgr.ListPlaybackDevices()
-
-	fmt.Fprintln(stdout, "Capture devices (Microphone):")
-	if capErr != nil {
-		fmt.Fprintf(stdout, "  (unavailable: %v)\n", capErr)
-	} else if len(caps) == 0 {
-		fmt.Fprintln(stdout, "  (none)")
-	} else {
-		for i, d := range caps {
-			defTag := ""
-			if d.IsDefault {
-				defTag = " [default]"
-			}
-			fmt.Fprintf(stdout, "  #%d  %s%s\n       id=%s\n", i, d.Name, defTag, d.ID)
-		}
+	resp, err := app.AudioDevice.ListDevices(ctx, service.ListAudioDevicesReq{})
+	if err != nil {
+		return err
 	}
-
-	fmt.Fprintln(stdout, "Playback devices (Speaker/Headphone):")
-	if playErr != nil {
-		fmt.Fprintf(stdout, "  (unavailable: %v)\n", playErr)
-	} else if len(plays) == 0 {
-		fmt.Fprintln(stdout, "  (none)")
-	} else {
-		for i, d := range plays {
-			defTag := ""
-			if d.IsDefault {
-				defTag = " [default]"
-			}
-			fmt.Fprintf(stdout, "  #%d  %s%s\n       id=%s\n", i, d.Name, defTag, d.ID)
-		}
-	}
+	fmt.Fprintln(stdout, formatDeviceListResp(resp, false))
 	return nil
 }
 
@@ -130,19 +112,21 @@ Subcommands:
 		if err := fs.Parse(subArgs); err != nil {
 			return err
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		items, err := st.Identities.List()
+		defer func() { _ = app.Close() }()
+
+		resp, err := app.Identity.List(ctx, service.ListIdentitiesReq{})
 		if err != nil {
 			return err
 		}
-		if len(items) == 0 {
-			fmt.Fprintf(stdout, "No identities stored in %s\n", st.Dir())
+		if len(resp.Identities) == 0 {
+			fmt.Fprintf(stdout, "No identities stored in %s\n", resp.ConfigDir)
 			return nil
 		}
-		for _, p := range items {
+		for _, p := range resp.Identities {
 			mark := " "
 			if p.IsDefault {
 				mark = "*"
@@ -167,21 +151,17 @@ Subcommands:
 		if err := fs.Parse(subArgs); err != nil {
 			return err
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		minLvl := *level
-		if minLvl == 0 {
-			if cfg, err := st.Settings.Load(); err == nil && cfg.DefaultMinSecurityLevel > 0 {
-				minLvl = cfg.DefaultMinSecurityLevel
-			}
-		}
-		prof, err := st.Identities.Create(ctx, storage.CreateIdentityOptions{
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.Create(ctx, service.CreateIdentityReq{
 			Name:             *name,
 			DefaultNickname:  *nick,
 			PhoneticNickname: *phonetic,
-			MinSecurityLevel: minLvl,
+			MinSecurityLevel: *level,
 			SetDefault:       *setDef,
 		})
 		if err != nil {
@@ -195,17 +175,21 @@ Subcommands:
 		fs := flag.NewFlagSet("identity show", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		dirFlag := fs.String("config-dir", cfgDir, "Configuration directory override")
-		if err := fs.Parse(subArgs); err != nil {
+		target, flagArgs := splitPositionalAndFlags(subArgs, 1)
+		if err := fs.Parse(flagArgs); err != nil {
 			return err
 		}
-		if fs.NArg() != 1 {
+		pos := append(target, fs.Args()...)
+		if len(pos) != 1 {
 			return errors.New("usage: ts3cli identity show <id|name>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(fs.Arg(0))
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.Get(ctx, service.GetIdentityReq{IDOrName: pos[0]})
 		if err != nil {
 			return err
 		}
@@ -239,29 +223,27 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli identity update <id|name> [-name ...] [-nick ...] [-phonetic ...]")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(pos[0])
-		if err != nil {
-			return err
-		}
-		var opts storage.UpdateIdentityOptions
+		defer func() { _ = app.Close() }()
+
+		req := service.UpdateIdentityReq{IDOrName: pos[0]}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "name":
 				v := *name
-				opts.Name = &v
+				req.Name = &v
 			case "nick":
 				v := *nick
-				opts.DefaultNickname = &v
+				req.DefaultNickname = &v
 			case "phonetic":
 				v := *phonetic
-				opts.PhoneticNickname = &v
+				req.PhoneticNickname = &v
 			}
 		})
-		updated, err := st.Identities.Update(prof.ID, opts)
+		updated, err := app.Identity.Update(ctx, req)
 		if err != nil {
 			return err
 		}
@@ -280,15 +262,14 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli identity default <id|name>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.SetDefault(ctx, service.SetDefaultIdentityReq{IDOrName: pos[0]})
 		if err != nil {
-			return err
-		}
-		if err := st.Identities.SetDefault(prof.ID); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Default identity set to %s (%q) UID=%s\n", prof.ID, prof.Name, prof.UID)
@@ -306,15 +287,17 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli identity delete <id|name>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.Get(ctx, service.GetIdentityReq{IDOrName: pos[0]})
 		if err != nil {
 			return err
 		}
-		if err := st.Identities.Delete(prof.ID); err != nil {
+		if _, err := app.Identity.Delete(ctx, service.DeleteIdentityReq{IDOrName: prof.ID}); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Deleted identity %s (%q)\n", prof.ID, prof.Name)
@@ -335,11 +318,14 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli identity import <path.ini> [-name ...] [-nick ...] [-default]")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.ImportTS3INIFile(pos[0], storage.ImportIdentityOptions{
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.ImportINI(ctx, service.ImportIdentityINIReq{
+			FilePath:        pos[0],
 			Name:            *name,
 			DefaultNickname: *nick,
 			SetDefault:      *setDef,
@@ -363,18 +349,21 @@ Subcommands:
 		if len(pos) != 2 {
 			return errors.New("usage: ts3cli identity export <id|name> <path.ini>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		resp, err := app.Identity.ExportINI(ctx, service.ExportIdentityINIReq{
+			IDOrName: pos[0],
+			FilePath: pos[1],
+		})
 		if err != nil {
 			return err
 		}
-		if err := st.Identities.ExportTS3INIFile(prof.ID, pos[1]); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Exported identity %s (%q) UID=%s to %s\n", prof.ID, prof.Name, prof.UID, pos[1])
+		fmt.Fprintf(stdout, "Exported identity %s (%q) UID=%s to %s\n",
+			resp.Identity.ID, resp.Identity.Name, resp.Identity.UID, resp.FilePath)
 		return nil
 
 	case "mine", "improve":
@@ -390,32 +379,39 @@ Subcommands:
 		if len(pos) != 1 || *level <= 0 {
 			return errors.New("usage: ts3cli identity mine <id|name> -level <target>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		prof, err := st.Identities.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		prof, err := app.Identity.Get(ctx, service.GetIdentityReq{IDOrName: pos[0]})
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Mining identity %q (UID=%s) from level %d to target %d...\n",
 			prof.Name, prof.UID, prof.SecurityLevel, *level)
-		updated, mineErr := st.Identities.ImproveSecurityLevel(ctx, prof.ID, *level, func(p crypto.MineProgress) {
-			if p.Improved {
-				fmt.Fprintf(stdout, "  [level %d/%d] offset=%d attempts=%d elapsed=%s\n",
-					p.CurrentLevel, p.TargetLevel, p.KeyOffset, p.Attempts, p.Elapsed.Round(1000000))
+
+		cancelEv := app.OnEvent(func(ev service.Event) {
+			if p, ok := ev.Payload.(service.IdentityMiningProgressEvent); ok && p.Improved {
+				fmt.Fprintf(stdout, "  [level %d/%d] offset=%d attempts=%d elapsed=%dms\n",
+					p.CurrentLevel, p.TargetLevel, p.KeyOffset, p.Attempts, p.ElapsedMs)
 			}
 		})
+		resp, mineErr := app.Identity.ImproveSecurityLevel(ctx, service.ImproveSecurityLevelReq{
+			IDOrName:    prof.ID,
+			TargetLevel: *level,
+		})
+		cancelEv()
 		if mineErr != nil {
-			if errors.Is(mineErr, context.Canceled) || errors.Is(mineErr, context.DeadlineExceeded) {
+			if resp.Canceled {
 				fmt.Fprintf(stdout, "Mining cancelled; saved best level=%d (offset=%d)\n",
-					updated.SecurityLevel, updated.KeyOffset)
-				return mineErr
+					resp.Identity.SecurityLevel, resp.Identity.KeyOffset)
 			}
 			return mineErr
 		}
 		fmt.Fprintf(stdout, "Completed! Identity %q now at security level %d (offset=%d)\n",
-			updated.Name, updated.SecurityLevel, updated.KeyOffset)
+			resp.Identity.Name, resp.Identity.SecurityLevel, resp.Identity.KeyOffset)
 		return nil
 
 	default:
@@ -423,7 +419,7 @@ Subcommands:
 	}
 }
 
-func runBookmarkCommand(_ context.Context, cfgDir string, args []string, stdout, stderr io.Writer) error {
+func runBookmarkCommand(ctx context.Context, cfgDir string, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(stdout, `Usage: ts3cli bookmark <subcommand> [flags]
 
@@ -450,25 +446,24 @@ Subcommands:
 		if err := fs.Parse(subArgs); err != nil {
 			return err
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		items, err := st.Bookmarks.List()
+		defer func() { _ = app.Close() }()
+
+		resp, err := app.Bookmark.List(ctx, service.ListBookmarksReq{})
 		if err != nil {
 			return err
 		}
-		if len(items) == 0 {
-			fmt.Fprintf(stdout, "No bookmarks stored in %s\n", st.Dir())
+		if len(resp.Bookmarks) == 0 {
+			fmt.Fprintf(stdout, "No bookmarks stored in %s\n", resp.ConfigDir)
 			return nil
 		}
-		for _, b := range items {
-			idLabel := b.IdentityID
-			if idLabel == "" {
-				idLabel = "(default)"
-			}
+		for _, b := range resp.Bookmarks {
+			idLabel := emptyOr(b.IdentityID, "(default)")
 			fmt.Fprintf(stdout, "%s  name=%q  addr=%s  nick=%q  identity=%s  autoSub=%v\n",
-				b.ID, b.Name, b.Address(), b.Nickname, idLabel, b.AutoSubscribeAll)
+				b.ID, b.Name, b.Address, b.Nickname, idLabel, b.AutoSubscribeAll)
 		}
 		return nil
 
@@ -493,35 +488,30 @@ Subcommands:
 		if *port > 65535 {
 			return fmt.Errorf("invalid port %d", *port)
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		boundID := ""
-		if strings.TrimSpace(*identityRef) != "" {
-			prof, err := st.Identities.Find(*identityRef)
-			if err != nil {
-				return fmt.Errorf("resolve identity %q: %w", *identityRef, err)
-			}
-			boundID = prof.ID
-		}
-		created, err := st.Bookmarks.Create(storage.Bookmark{
+		defer func() { _ = app.Close() }()
+
+		autoSubVal := *autoSub
+		created, err := app.Bookmark.Create(ctx, service.CreateBookmarkReq{
 			Name:             *name,
 			Host:             *host,
 			Port:             uint16(*port),
 			ServerPassword:   *serverPw,
 			DefaultChannel:   *channel,
 			ChannelPassword:  *channelPw,
-			IdentityID:       boundID,
+			IdentityIDOrName: *identityRef,
 			Nickname:         *nick,
 			DefaultToken:     *token,
-			AutoSubscribeAll: *autoSub,
+			AutoSubscribeAll: &autoSubVal,
 			Notes:            *notes,
 		})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "Added bookmark %s (%q) -> %s\n", created.ID, created.Name, created.Address())
+		fmt.Fprintf(stdout, "Added bookmark %s (%q) -> %s\n", created.ID, created.Name, created.Address)
 		return nil
 
 	case "show":
@@ -536,23 +526,25 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli bookmark show <id|name>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		b, err := st.Bookmarks.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		b, err := app.Bookmark.Get(ctx, service.GetBookmarkReq{IDOrName: pos[0]})
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "ID               : %s\n", b.ID)
 		fmt.Fprintf(stdout, "Name             : %s\n", b.Name)
-		fmt.Fprintf(stdout, "Address          : %s\n", b.Address())
-		fmt.Fprintf(stdout, "ServerPassword   : %s\n", maskSecret(b.ServerPassword))
+		fmt.Fprintf(stdout, "Address          : %s\n", b.Address)
+		fmt.Fprintf(stdout, "ServerPassword   : %s\n", maskBoolSecret(b.HasServerPassword))
 		fmt.Fprintf(stdout, "DefaultChannel   : %s\n", b.DefaultChannel)
-		fmt.Fprintf(stdout, "ChannelPassword  : %s\n", maskSecret(b.ChannelPassword))
+		fmt.Fprintf(stdout, "ChannelPassword  : %s\n", maskBoolSecret(b.HasChannelPassword))
 		fmt.Fprintf(stdout, "IdentityID       : %s\n", emptyOr(b.IdentityID, "(default)"))
 		fmt.Fprintf(stdout, "Nickname         : %s\n", b.Nickname)
-		fmt.Fprintf(stdout, "DefaultToken     : %s\n", maskSecret(b.DefaultToken))
+		fmt.Fprintf(stdout, "DefaultToken     : %s\n", maskBoolSecret(b.HasDefaultToken))
 		fmt.Fprintf(stdout, "AutoSubscribeAll : %v\n", b.AutoSubscribeAll)
 		if b.Notes != "" {
 			fmt.Fprintf(stdout, "Notes            : %s\n", b.Notes)
@@ -585,14 +577,13 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli bookmark edit <id|name> [flags]")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		cur, err := st.Bookmarks.Find(pos[0])
-		if err != nil {
-			return err
-		}
+		defer func() { _ = app.Close() }()
+
+		req := service.UpdateBookmarkReq{IDOrName: pos[0]}
 		var visitErr error
 		fs.Visit(func(f *flag.Flag) {
 			if visitErr != nil {
@@ -600,50 +591,52 @@ Subcommands:
 			}
 			switch f.Name {
 			case "name":
-				cur.Name = *name
+				v := *name
+				req.Name = &v
 			case "host":
-				cur.Host = *host
+				v := *host
+				req.Host = &v
 			case "port":
 				if *port == 0 || *port > 65535 {
 					visitErr = fmt.Errorf("invalid port %d", *port)
 					return
 				}
-				cur.Port = uint16(*port)
+				v := uint16(*port)
+				req.Port = &v
 			case "password":
-				cur.ServerPassword = *serverPw
+				v := *serverPw
+				req.ServerPassword = &v
 			case "channel":
-				cur.DefaultChannel = *channel
+				v := *channel
+				req.DefaultChannel = &v
 			case "channel-password":
-				cur.ChannelPassword = *channelPw
+				v := *channelPw
+				req.ChannelPassword = &v
 			case "identity":
-				if strings.TrimSpace(*identityRef) == "" {
-					cur.IdentityID = ""
-				} else {
-					prof, err := st.Identities.Find(*identityRef)
-					if err != nil {
-						visitErr = fmt.Errorf("resolve identity %q: %w", *identityRef, err)
-						return
-					}
-					cur.IdentityID = prof.ID
-				}
+				v := *identityRef
+				req.IdentityIDOrName = &v
 			case "nick":
-				cur.Nickname = *nick
+				v := *nick
+				req.Nickname = &v
 			case "token":
-				cur.DefaultToken = *token
+				v := *token
+				req.DefaultToken = &v
 			case "auto-subscribe":
-				cur.AutoSubscribeAll = *autoSub
+				v := *autoSub
+				req.AutoSubscribeAll = &v
 			case "notes":
-				cur.Notes = *notes
+				v := *notes
+				req.Notes = &v
 			}
 		})
 		if visitErr != nil {
 			return visitErr
 		}
-		updated, err := st.Bookmarks.Update(cur)
+		updated, err := app.Bookmark.Update(ctx, req)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "Updated bookmark %s (%q) -> %s\n", updated.ID, updated.Name, updated.Address())
+		fmt.Fprintf(stdout, "Updated bookmark %s (%q) -> %s\n", updated.ID, updated.Name, updated.Address)
 		return nil
 
 	case "delete", "rm":
@@ -658,15 +651,17 @@ Subcommands:
 		if len(pos) != 1 {
 			return errors.New("usage: ts3cli bookmark delete <id|name>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		b, err := st.Bookmarks.Find(pos[0])
+		defer func() { _ = app.Close() }()
+
+		b, err := app.Bookmark.Get(ctx, service.GetBookmarkReq{IDOrName: pos[0]})
 		if err != nil {
 			return err
 		}
-		if err := st.Bookmarks.Delete(b.ID); err != nil {
+		if _, err := app.Bookmark.Delete(ctx, service.DeleteBookmarkReq{IDOrName: b.ID}); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Deleted bookmark %s (%q)\n", b.ID, b.Name)
@@ -677,7 +672,7 @@ Subcommands:
 	}
 }
 
-func runSettingsCommand(_ context.Context, cfgDir string, args []string, stdout, stderr io.Writer) error {
+func runSettingsCommand(ctx context.Context, cfgDir string, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(stdout, `Usage: ts3cli settings <subcommand> [flags]
 
@@ -712,19 +707,21 @@ Supported keys for "settings set":
 		if err := fs.Parse(subArgs); err != nil {
 			return err
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		cfg, err := st.Settings.Load()
+		defer func() { _ = app.Close() }()
+
+		resp, err := app.Connection.GetSettings(ctx, service.GetSettingsReq{})
 		if err != nil {
 			return err
 		}
-		raw, err := json.MarshalIndent(cfg, "", "  ")
+		raw, err := json.MarshalIndent(resp.Settings, "", "  ")
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "# config_dir=%s\n%s\n", st.Dir(), string(raw))
+		fmt.Fprintf(stdout, "# config_dir=%s\n%s\n", resp.ConfigDir, string(raw))
 		return nil
 
 	case "set":
@@ -739,14 +736,14 @@ Supported keys for "settings set":
 		if len(pos) != 2 {
 			return errors.New("usage: ts3cli settings set <key> <value>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
+		defer func() { _ = app.Close() }()
+
 		key, val := pos[0], pos[1]
-		if _, err := st.Settings.Update(func(cfg *storage.Settings) error {
-			return applySettingKeyValue(cfg, key, val)
-		}); err != nil {
+		if _, err := app.Connection.SetSetting(ctx, service.SetSettingReq{Key: key, Value: val}); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Updated %s = %s\n", key, val)
@@ -764,10 +761,12 @@ Supported keys for "settings set":
 		if len(pos) < 2 {
 			return errors.New("usage: ts3cli settings user-volume <set <uid> <volume> | delete <uid>>")
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
+		defer func() { _ = app.Close() }()
+
 		switch strings.ToLower(pos[0]) {
 		case "set":
 			if len(pos) != 3 {
@@ -777,7 +776,10 @@ Supported keys for "settings set":
 			if err != nil {
 				return fmt.Errorf("invalid volume %q: %w", pos[2], err)
 			}
-			if _, err := st.Settings.SetUserVolume(pos[1], vol); err != nil {
+			if _, err := app.Voice.SetUserVolume(ctx, service.SetUserVolumeReq{
+				UID:    pos[1],
+				Volume: vol,
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(stdout, "Set volume for %s = %.2f\n", pos[1], vol)
@@ -786,7 +788,9 @@ Supported keys for "settings set":
 			if len(pos) != 2 {
 				return errors.New("usage: ts3cli settings user-volume delete <uid>")
 			}
-			if _, err := st.Settings.DeleteUserVolume(pos[1]); err != nil {
+			if _, err := app.Voice.DeleteUserVolume(ctx, service.DeleteUserVolumeReq{
+				UID: pos[1],
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(stdout, "Deleted volume override for %s\n", pos[1])
@@ -802,11 +806,13 @@ Supported keys for "settings set":
 		if err := fs.Parse(subArgs); err != nil {
 			return err
 		}
-		st, err := storage.Open(storage.Options{Dir: *dirFlag})
+		app, err := openOfflineApp(*dirFlag)
 		if err != nil {
 			return err
 		}
-		if _, err := st.Settings.Reset(); err != nil {
+		defer func() { _ = app.Close() }()
+
+		if _, err := app.Connection.ResetSettings(ctx, service.ResetSettingsReq{}); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "Settings reset to defaults.")
@@ -815,96 +821,6 @@ Supported keys for "settings set":
 	default:
 		return fmt.Errorf("unknown settings subcommand %q (try: ts3cli settings -h)", sub)
 	}
-}
-
-func applySettingKeyValue(cfg *storage.Settings, key, val string) error {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if action, ok := strings.CutPrefix(k, "hotkeys.custom."); ok {
-		if action == "" {
-			return fmt.Errorf("empty custom hotkey action")
-		}
-		if val == "" {
-			delete(cfg.Hotkeys.Custom, action)
-		} else {
-			cfg.Hotkeys.Custom[action] = val
-		}
-		return nil
-	}
-	switch k {
-	case "audio.input_device":
-		cfg.Audio.InputDevice = val
-	case "audio.output_device":
-		cfg.Audio.OutputDevice = val
-	case "audio.capture_mode":
-		cfg.Audio.CaptureMode = storage.CaptureMode(val)
-	case "audio.vad_mode":
-		cfg.Audio.VADMode = storage.VADMode(val)
-	case "audio.vad_sensitivity":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Errorf("parse float %q: %w", val, err)
-		}
-		cfg.Audio.VADSensitivity = v
-	case "audio.vad_threshold_db":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Errorf("parse float %q: %w", val, err)
-		}
-		cfg.Audio.VADThresholdDB = v
-	case "audio.vad_hangover_ms":
-		v, err := strconv.Atoi(val)
-		if err != nil {
-			return fmt.Errorf("parse int %q: %w", val, err)
-		}
-		cfg.Audio.VADHangoverMs = v
-	case "audio.noise_suppression":
-		cfg.Audio.NoiseSuppression = storage.NoiseSuppressionLevel(val)
-	case "audio.input_gain_db":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Errorf("parse float %q: %w", val, err)
-		}
-		cfg.Audio.InputGainDB = v
-	case "audio.speech_dsp_enabled":
-		v, err := strconv.ParseBool(val)
-		if err != nil {
-			return fmt.Errorf("parse bool %q: %w", val, err)
-		}
-		cfg.Audio.SpeechDSPEnabled = v
-	case "audio.master_volume":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Errorf("parse float %q: %w", val, err)
-		}
-		cfg.Audio.MasterVolume = v
-	case "hotkeys.push_to_talk":
-		cfg.Hotkeys.PushToTalk = val
-	case "hotkeys.toggle_input_mute":
-		cfg.Hotkeys.ToggleInputMute = val
-	case "hotkeys.toggle_output_mute":
-		cfg.Hotkeys.ToggleOutputMute = val
-	case "hotkeys.whisper":
-		cfg.Hotkeys.Whisper = val
-	case "logging.level":
-		cfg.Logging.Level = val
-	case "logging.debug_packets":
-		v, err := strconv.ParseBool(val)
-		if err != nil {
-			return fmt.Errorf("parse bool %q: %w", val, err)
-		}
-		cfg.Logging.DebugPackets = v
-	case "logging.file_path":
-		cfg.Logging.FilePath = val
-	case "default_min_security_level":
-		v, err := strconv.Atoi(val)
-		if err != nil {
-			return fmt.Errorf("parse int %q: %w", val, err)
-		}
-		cfg.DefaultMinSecurityLevel = v
-	default:
-		return fmt.Errorf("unknown setting key %q", key)
-	}
-	return nil
 }
 
 // splitPositionalAndFlags allows placing positional args before flags (e.g. "identity mine Default -level 12")
@@ -919,8 +835,8 @@ func splitPositionalAndFlags(args []string, maxPositional int) (positional []str
 	return positional, nil
 }
 
-func maskSecret(s string) string {
-	if s == "" {
+func maskBoolSecret(set bool) string {
+	if !set {
 		return "(empty)"
 	}
 	return "**** (set)"

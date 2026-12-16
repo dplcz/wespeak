@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"ts3client/internal/packet"
@@ -73,25 +74,146 @@ func (c *Client) newVoiceEngine() *voice.Engine {
 }
 
 func (c *Client) reportVoiceHardwareAsync(inputHW, outputHW bool) {
-	go func() {
-		tr, err := c.activeTransport()
-		if err != nil {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.hwReportMu.Lock()
+	c.hwReportIn = inputHW
+	c.hwReportOut = outputHW
+	c.hwReportPending = true
+	if c.hwReportRunning {
+		c.hwReportMu.Unlock()
+		c.mu.Unlock()
+		return
+	}
+	c.hwReportRunning = true
+	c.hwReportMu.Unlock()
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go c.runHardwareReportWorker()
+}
+
+func (c *Client) runHardwareReportWorker() {
+	defer c.wg.Done()
+	for {
+		c.hwReportMu.Lock()
+		if !c.hwReportPending {
+			c.hwReportRunning = false
+			c.hwReportMu.Unlock()
 			return
 		}
+		inHW := c.hwReportIn
+		outHW := c.hwReportOut
+		c.hwReportPending = false
+		c.hwReportMu.Unlock()
+
+		select {
+		case <-c.stopCh:
+			c.hwReportMu.Lock()
+			c.hwReportRunning = false
+			c.hwReportPending = false
+			c.hwReportMu.Unlock()
+			return
+		default:
+		}
+
+		tr, err := c.activeTransport()
+		if err != nil {
+			continue
+		}
 		if me, ok := c.book.OwnClient(); ok {
-			if me.InputHardwareEnabled == inputHW && me.OutputHardwareEnabled == outputHW {
-				return
+			if me.InputHardwareEnabled == inHW && me.OutputHardwareEnabled == outHW {
+				continue
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := tr.SendMessageAndWait(ctx, &protocol.ClientUpdate{
-			InputHardwareEnabled:  protocol.Ptr(inputHW),
-			OutputHardwareEnabled: protocol.Ptr(outputHW),
+
+		if err := c.sendClientUpdateWithFloodRetry(context.Background(), tr, &protocol.ClientUpdate{
+			InputHardwareEnabled:  protocol.Ptr(inHW),
+			OutputHardwareEnabled: protocol.Ptr(outHW),
 		}); err != nil {
-			c.cfg.Logger.Printf("[voice] report hardware (in=%v out=%v) failed: %v", inputHW, outputHW, err)
+			c.cfg.Logger.Printf("[voice] report hardware (in=%v out=%v) failed: %v", inHW, outHW, err)
 		}
-	}()
+	}
+}
+
+// sendClientUpdateWithFloodRetry retries internal state synchronization updates (such as hardware
+// or post-reconnect mute alignment) up to 2 times when the server replies with 524 ErrClientIsFlooding.
+func (c *Client) sendClientUpdateWithFloodRetry(parent context.Context, tr *transport.Client, msg *protocol.ClientUpdate) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		reqCtx, cancel := context.WithTimeout(parent, 5*time.Second)
+		err := tr.SendMessageAndWait(reqCtx, msg)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		var tsErr *protocol.TS3Error
+		if !errors.As(err, &tsErr) || tsErr.Code != protocol.ErrClientIsFlooding || attempt == 2 {
+			return err
+		}
+		delay := 500 * time.Millisecond
+		if hint, ok := tsErr.FloodRetryAfter(); ok {
+			delay = hint
+		}
+		if delay < 100*time.Millisecond {
+			delay = 100 * time.Millisecond
+		}
+		if delay > 2*time.Second {
+			delay = 2 * time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-c.stopCh:
+			timer.Stop()
+			return ErrClientClosed
+		case <-parent.Done():
+			timer.Stop()
+			return parent.Err()
+		}
+	}
+	return nil
+}
+
+// syncPostReconnectVoiceState reconciles local mute/deafen and hardware flags with the newly
+// established server session after an automatic reconnect.
+func (c *Client) syncPostReconnectVoiceState(ctx context.Context) {
+	tr, err := c.activeTransport()
+	if err != nil || c.voice == nil {
+		return
+	}
+	vs := c.voice.Status()
+	update := &protocol.ClientUpdate{}
+	needSend := false
+
+	if vs.InputMuted {
+		update.InputMuted = protocol.Ptr(true)
+		needSend = true
+	}
+	if vs.OutputMuted {
+		update.OutputMuted = protocol.Ptr(true)
+		needSend = true
+	}
+	if c.cfg.Voice.Enabled {
+		if me, ok := c.book.OwnClient(); ok {
+			if me.InputHardwareEnabled != vs.InputHardware {
+				update.InputHardwareEnabled = protocol.Ptr(vs.InputHardware)
+				needSend = true
+			}
+			if me.OutputHardwareEnabled != vs.OutputHardware {
+				update.OutputHardwareEnabled = protocol.Ptr(vs.OutputHardware)
+				needSend = true
+			}
+		}
+	}
+	if !needSend {
+		return
+	}
+	if err := c.sendClientUpdateWithFloodRetry(ctx, tr, update); err != nil {
+		c.cfg.Logger.Printf("[voice] post-reconnect state sync failed: %v", err)
+	}
 }
 
 func (c *Client) handleVoicePacket(gen uint64, pkt transport.IncomingVoicePacket) {
