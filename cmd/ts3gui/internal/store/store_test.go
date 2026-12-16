@@ -323,28 +323,55 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	st.ConnectBookmark(bmResp.ID)
 	uiMu.Unlock()
 
-	waitUntil("switched to srv2 cleanly", func() bool {
-		return st.IsConnected() && st.ActiveSessionID != "" &&
-			st.ActiveSessionID != firstSessID &&
-			st.Session().BookmarkID == bmResp.ID
+	waitUntil("switched to srv2 cleanly while retaining srv1 tab as disconnected", func() bool {
+		if !st.IsConnected() || st.ActiveSessionID == "" ||
+			st.ActiveSessionID == firstSessID || st.Session().BookmarkID != bmResp.ID {
+			return false
+		}
+		prev, ok := st.Sessions[firstSessID]
+		return ok && prev.State == service.ConnectionStateDisconnected && len(st.SessionTabs()) == 2
+	})
+	uiMu.Lock()
+	secondSessID := st.ActiveSessionID
+	// 3. Selecting the retained disconnected tab displays it without breaking state; reconnecting reuses its tab slot.
+	st.SelectSessionTab(firstSessID)
+	if !st.HasSelectedSession() || st.IsConnected() || st.ActiveSessionID != firstSessID {
+		uiMu.Unlock()
+		t.Fatalf("expected retained disconnected tab %q to be selectable", firstSessID)
+	}
+	st.ReconnectSessionTab(firstSessID)
+	uiMu.Unlock()
+
+	waitUntil("reconnected srv1 tab in place while retaining srv2 tab as disconnected", func() bool {
+		if !st.IsConnected() || st.ActiveSessionID == "" || st.ActiveSessionID == secondSessID {
+			return false
+		}
+		srv2Tab, ok := st.Sessions[secondSessID]
+		return ok && srv2Tab.State == service.ConnectionStateDisconnected && len(st.SessionTabs()) == 2
 	})
 
-	// 3. Switching to a failing target disconnects cleanly without leaving an orphaned session.
+	// 4. Switching to a failing target disconnects cleanly while still retaining existing tabs.
 	uiMu.Lock()
 	st.ConnectBookmark("non-existent-bookmark")
 	uiMu.Unlock()
 
-	waitUntil("failed switch leaves disconnected state", func() bool {
+	waitUntil("failed switch leaves disconnected state with tabs retained", func() bool {
 		return !st.IsSessionActive() && !st.Session().Connecting && st.ActiveSessionID == "" &&
+			len(st.SessionTabs()) == 2 &&
 			len(st.PendingToasts) > 0 && st.PendingToasts[len(st.PendingToasts)-1].Title == "连接失败"
 	})
 
-	// 4. Subsequent connection still succeeds (no ErrCodeAlreadyConnected).
+	// 5. Closing a disconnected tab removes it immediately; reconnecting via bookmark succeeds (no ErrCodeAlreadyConnected).
 	uiMu.Lock()
+	st.CloseSessionTab(secondSessID)
+	if len(st.SessionTabs()) != 1 {
+		uiMu.Unlock()
+		t.Fatalf("expected 1 retained tab after closing disconnected tab, got %d", len(st.SessionTabs()))
+	}
 	st.ConnectBookmark(bmResp.ID)
 	uiMu.Unlock()
 
 	waitUntil("reconnect to srv2 succeeds after failed switch", func() bool {
-		return st.IsConnected() && st.ActiveSessionID != ""
+		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 2
 	})
 }

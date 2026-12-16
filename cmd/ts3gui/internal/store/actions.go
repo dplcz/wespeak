@@ -134,7 +134,7 @@ func (s *AppStore) ConnectQuick() {
 		tok := strings.TrimSpace(s.QuickConnect.DefaultToken)
 		req.DefaultToken = &tok
 	}
-	s.connectAsync(req, true)
+	s.connectAsync(req, true, "")
 }
 
 // ConnectBookmark starts an async connection using a saved bookmark ID or name.
@@ -145,10 +145,111 @@ func (s *AppStore) ConnectBookmark(idOrName string) {
 		AutoReconnect:    &autoRec,
 	}
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false)
+	s.connectAsync(req, false, "")
 }
 
-func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
+// SelectSessionTab focuses an existing server tab (connected or retained disconnected).
+func (s *AppStore) SelectSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	if _, ok := s.Sessions[sessionID]; !ok {
+		return
+	}
+	s.ActiveSessionID = sessionID
+	s.ActivePage = PageWorkspace
+	s.notifyTrayDirty()
+}
+
+// ReconnectSessionTab reconnects a retained disconnected server tab in place.
+func (s *AppStore) ReconnectSessionTab(sessionID string) {
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	if sess.State == service.ConnectionStateConnected || sess.Connecting {
+		s.SelectSessionTab(sessionID)
+		return
+	}
+	var req service.ConnectReq
+	if sess.ConnectReq != nil {
+		req = *sess.ConnectReq
+	} else if sess.BookmarkID != "" {
+		autoRec := true
+		req = service.ConnectReq{
+			BookmarkIDOrName: sess.BookmarkID,
+			AutoReconnect:    &autoRec,
+		}
+	} else if sess.Address != "" {
+		autoRec := s.Prefs.AutoReconnectOnQuick
+		autoSub := s.Prefs.AutoSubscribeOnQuick
+		req = service.ConnectReq{
+			Address:          sess.Address,
+			Nickname:         s.QuickConnect.Nickname,
+			IdentityIDOrName: s.QuickConnect.IdentityID,
+			AutoSubscribeAll: &autoSub,
+			AutoReconnect:    &autoRec,
+		}
+	} else {
+		s.QuickConnectModalOpen = true
+		return
+	}
+	s.ActivePage = PageWorkspace
+	s.connectAsync(req, false, sessionID)
+}
+
+// CloseSessionTab closes a server tab; if the tab is currently live, disconnects it first.
+func (s *AppStore) CloseSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	isLive := sess.State == service.ConnectionStateConnected || sess.State == service.ConnectionStateReconnecting
+	if !isLive {
+		s.removeSessionTab(sessionID)
+		if s.ActiveSessionID == sessionID {
+			if live := s.LiveSession(); live != nil {
+				s.ActiveSessionID = live.SessionID
+			} else {
+				s.ActiveSessionID = ""
+			}
+		}
+		s.notifyTrayDirty()
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
+			SessionID: sessionID,
+			Reason:    "leaving",
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.removeSessionTab(sessionID)
+			if s.ActiveSessionID == sessionID {
+				if live := s.LiveSession(); live != nil {
+					s.ActiveSessionID = live.SessionID
+				} else {
+					s.ActiveSessionID = ""
+				}
+			}
+			s.DefaultSession.State = service.ConnectionStateDisconnected
+			s.DefaultSession.Connecting = false
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string) {
 	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
 	}
@@ -163,6 +264,7 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
 	go func() {
 		// Check backend session state directly (avoiding UI-thread state mutation/races)
 		// and disconnect any existing session cleanly before connecting to the new server.
+		// Previous server tabs are retained in disconnected state rather than closed.
 		stateCtx, stateCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		stResp, stErr := s.App.Connection.GetState(stateCtx, service.GetStateReq{})
 		stateCancel()
@@ -188,13 +290,13 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
 			}
 			s.DispatchUI(func() {
 				if prevSessID != "" {
-					delete(s.Sessions, prevSessID)
+					s.markSessionDisconnected(prevSessID)
 					if s.ActiveSessionID == prevSessID {
 						s.ActiveSessionID = ""
 					}
 				}
 				if stResp.SessionID != "" && stResp.SessionID != prevSessID {
-					delete(s.Sessions, stResp.SessionID)
+					s.markSessionDisconnected(stResp.SessionID)
 					if s.ActiveSessionID == stResp.SessionID {
 						s.ActiveSessionID = ""
 					}
@@ -228,10 +330,40 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
 			}
 			s.QuickConnectModalOpen = false
 			s.QuickConnect.Error = ""
+			// Ensure any previously active session tab stays retained in disconnected state.
 			if prevSessID != "" && prevSessID != resp.SessionID {
-				delete(s.Sessions, prevSessID)
+				s.markSessionDisconnected(prevSessID)
 			}
 			sess := s.SessionByID(resp.SessionID)
+			// If reconnecting to a server that already has a retained disconnected tab, reuse its tab slot.
+			reuseID := replaceTabID
+			if reuseID == "" {
+				for _, id := range s.SessionOrder {
+					if id == resp.SessionID {
+						continue
+					}
+					old := s.Sessions[id]
+					if old == nil || old.State != service.ConnectionStateDisconnected {
+						continue
+					}
+					if resp.BookmarkID != "" && old.BookmarkID == resp.BookmarkID {
+						reuseID = id
+						break
+					}
+					if resp.BookmarkID == "" && req.Address != "" && old.Address == req.Address {
+						reuseID = id
+						break
+					}
+				}
+			}
+			if reuseID != "" && reuseID != resp.SessionID {
+				s.replaceSessionTabID(reuseID, resp.SessionID)
+			}
+			reqCopy := req
+			sess.ConnectReq = &reqCopy
+			if req.Address != "" {
+				sess.Address = req.Address
+			}
 			s.ActiveSessionID = resp.SessionID
 			sess.State = service.ConnectionStateConnected
 			sess.Connecting = false
@@ -251,9 +383,14 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool) {
 	}()
 }
 
-// Disconnect closes the active TS3 session gracefully.
+// Disconnect closes the active TS3 session gracefully while retaining its tab in disconnected state.
 func (s *AppStore) Disconnect() {
 	sessID := s.ActiveSessionID
+	if !s.IsSessionActive() {
+		if live := s.LiveSession(); live != nil {
+			sessID = live.SessionID
+		}
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -267,7 +404,7 @@ func (s *AppStore) Disconnect() {
 				return
 			}
 			if sessID != "" {
-				delete(s.Sessions, sessID)
+				s.markSessionDisconnected(sessID)
 			}
 			s.ActiveSessionID = ""
 			s.DefaultSession.State = service.ConnectionStateDisconnected
