@@ -66,11 +66,11 @@ func handleVoiceCommand(ctx context.Context, cli *client.Client, sess *sessionCo
 		fmt.Fprintf(&b, "  Output       : hw=%v deafen=%v dev=%q vol=%.2f (underflows=%d)\n",
 			vs.OutputHardware, vs.OutputMuted, emptyOr(vs.OutputDevice.Name, "none"), vs.MasterVolume, vs.PlaybackUnderflow)
 		if vs.VADMode == storage.VADModeAuto {
-			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=auto sens=%.2f nf=%.1f dBFS, hangover=%d ms, DSP=%v)\n",
-				vs.CaptureMode, vs.VADSensitivity, vs.NoiseFloorDB, vs.VADHangoverMs, vs.SpeechDSPEnabled)
+			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=auto sens=%.2f nf=%.1f dBFS, hangover=%d ms, NS=%s, gain=%+.1fdB, DSP=%v)\n",
+				vs.CaptureMode, vs.VADSensitivity, vs.NoiseFloorDB, vs.VADHangoverMs, vs.NoiseSuppression, vs.InputGainDB, vs.SpeechDSPEnabled)
 		} else {
-			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=manual thr=%.1f dBFS, hangover=%d ms, DSP=%v)\n",
-				vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs, vs.SpeechDSPEnabled)
+			fmt.Fprintf(&b, "  CaptureMode  : %s (VAD=manual thr=%.1f dBFS, hangover=%d ms, NS=%s, gain=%+.1fdB, DSP=%v)\n",
+				vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs, vs.NoiseSuppression, vs.InputGainDB, vs.SpeechDSPEnabled)
 		}
 		fmt.Fprintf(&b, "  Whisper      : active=%v target=%s\n", vs.WhisperActive, formatWhisperTarget(vs.WhisperTarget))
 		fmt.Fprintf(&b, "  InputLevel   : %s\n", formatLevelMeterForStatus(vs, vs.LastLevel))
@@ -111,7 +111,13 @@ func handleVoiceCommand(ctx context.Context, cli *client.Client, sess *sessionCo
 		}
 		return fmt.Sprintf("Voice talking logs=%v", next), nil
 
-	case "dsp":
+	case "ns", "denoise", "rnnoise":
+		return handleVoiceNSCommand(cli, sess, arg)
+
+	case "gain", "ingain":
+		return handleVoiceGainCommand(cli, sess, arg)
+
+	case "dsp", "agc":
 		cur := cli.VoiceStatus().SpeechDSPEnabled
 		next, err := parseOnOff(arg, cur)
 		if err != nil {
@@ -125,16 +131,75 @@ func handleVoiceCommand(ctx context.Context, cli *client.Client, sess *sessionCo
 			})
 		}
 		if next {
-			return "Voice TX Speech DSP=on (80Hz HPF + gentle slow AGC, saved)", nil
+			return "Voice TX Speech DSP=on (upward/downward slow AGC toward -24 dBFS, saved)", nil
 		}
-		return "Voice TX Speech DSP=off (natural raw microphone PCM, saved)", nil
+		return "Voice TX Speech DSP=off (downward ceiling only when NS is active, saved)", nil
 
 	case "meter":
 		return handleVoiceMeterCommand(cli, sess, arg)
 
 	default:
-		return "", fmt.Errorf("usage: /voice [status | start | stop | log [on|off] | dsp [on|off] | meter [on|off|<seconds>|once]]")
+		return "", fmt.Errorf("usage: /voice [status | start | stop | log [on|off] | ns [off|low|medium|high|on] | gain [<dB>|reset] | dsp [on|off] | meter [on|off|<seconds>|once]]")
 	}
+}
+
+func handleVoiceNSCommand(cli *client.Client, sess *sessionContext, arg string) (string, error) {
+	tok := strings.ToLower(strings.TrimSpace(arg))
+	if tok == "" || tok == "status" {
+		return fmt.Sprintf("Voice Noise Suppression (RNNoise)=%s (options: off | low | medium | high)", cli.VoiceStatus().NoiseSuppression), nil
+	}
+	var level storage.NoiseSuppressionLevel
+	switch tok {
+	case "off", "0", "false", "no", "none":
+		level = storage.NoiseSuppressionOff
+	case "low", "light", "1":
+		level = storage.NoiseSuppressionLow
+	case "medium", "med", "default", "on", "true", "yes", "2":
+		level = storage.NoiseSuppressionMedium
+	case "high", "strong", "max", "3":
+		level = storage.NoiseSuppressionHigh
+	default:
+		return "", fmt.Errorf("usage: /voice ns [off | low | medium | high | on | status]")
+	}
+	if err := cli.SetNoiseSuppression(level); err != nil {
+		return "", err
+	}
+	if sess != nil && sess.Store != nil {
+		_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+			cfg.Audio.NoiseSuppression = level
+			return nil
+		})
+	}
+	if level == storage.NoiseSuppressionOff {
+		return "Voice Noise Suppression (RNNoise)=off (raw microphone PCM, saved)", nil
+	}
+	return fmt.Sprintf("Voice Noise Suppression (RNNoise)=%s (80Hz HPF + neural denoiser + downward ceiling, saved)", level), nil
+}
+
+func handleVoiceGainCommand(cli *client.Client, sess *sessionContext, arg string) (string, error) {
+	tok := strings.ToLower(strings.TrimSpace(arg))
+	if tok == "" || tok == "status" {
+		return fmt.Sprintf("Voice TX InputGain=%+.1f dB (range: -24..+24 dB; usage: /voice gain <dB> | reset)", cli.VoiceStatus().InputGainDB), nil
+	}
+	var db float64
+	if tok == "reset" || tok == "default" {
+		db = 0.0
+	} else {
+		raw := strings.TrimSuffix(tok, "db")
+		v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < -24.0 || v > 24.0 {
+			return "", fmt.Errorf("invalid gain %q (want -24..+24 dB or reset)", arg)
+		}
+		db = v
+	}
+	cli.SetInputGainDB(db)
+	if sess != nil && sess.Store != nil {
+		_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+			cfg.Audio.InputGainDB = db
+			return nil
+		})
+	}
+	return fmt.Sprintf("Voice TX InputGain=%+.1f dB (saved)", db), nil
 }
 
 func handleVoiceMeterCommand(cli *client.Client, sess *sessionContext, arg string) (string, error) {

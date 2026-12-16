@@ -28,18 +28,30 @@ const (
 	VADModeManual VADMode = "manual"
 )
 
+// NoiseSuppressionLevel controls the pure-Go RNNoise neural noise suppressor strength on OpusVoice channels.
+type NoiseSuppressionLevel string
+
+const (
+	NoiseSuppressionOff    NoiseSuppressionLevel = "off"
+	NoiseSuppressionLow    NoiseSuppressionLevel = "low"
+	NoiseSuppressionMedium NoiseSuppressionLevel = "medium"
+	NoiseSuppressionHigh   NoiseSuppressionLevel = "high"
+)
+
 // AudioSettings stores input/output device preferences, capture/VAD parameters, and volume memory.
 type AudioSettings struct {
-	InputDevice      string             `json:"input_device,omitempty"`
-	OutputDevice     string             `json:"output_device,omitempty"`
-	CaptureMode      CaptureMode        `json:"capture_mode"`
-	VADMode          VADMode            `json:"vad_mode"`
-	VADSensitivity   float64            `json:"vad_sensitivity"`
-	VADThresholdDB   float64            `json:"vad_threshold_db"`
-	VADHangoverMs    int                `json:"vad_hangover_ms"`
-	SpeechDSPEnabled bool               `json:"speech_dsp_enabled"`
-	MasterVolume     float64            `json:"master_volume"`
-	UserVolumes      map[string]float64 `json:"user_volumes,omitempty"`
+	InputDevice      string                `json:"input_device,omitempty"`
+	OutputDevice     string                `json:"output_device,omitempty"`
+	CaptureMode      CaptureMode           `json:"capture_mode"`
+	VADMode          VADMode               `json:"vad_mode"`
+	VADSensitivity   float64               `json:"vad_sensitivity"`
+	VADThresholdDB   float64               `json:"vad_threshold_db"`
+	VADHangoverMs    int                   `json:"vad_hangover_ms"`
+	NoiseSuppression NoiseSuppressionLevel `json:"noise_suppression"`
+	InputGainDB      float64               `json:"input_gain_db"`
+	SpeechDSPEnabled bool                  `json:"speech_dsp_enabled"`
+	MasterVolume     float64               `json:"master_volume"`
+	UserVolumes      map[string]float64    `json:"user_volumes,omitempty"`
 }
 
 // HotkeySettings stores keybinding names for push-to-talk, mute toggles, whisper, and custom actions.
@@ -77,6 +89,8 @@ func DefaultSettings() Settings {
 			VADSensitivity:   0.5,
 			VADThresholdDB:   -45.0,
 			VADHangoverMs:    500,
+			NoiseSuppression: NoiseSuppressionMedium,
+			InputGainDB:      0.0,
 			SpeechDSPEnabled: false,
 			MasterVolume:     1.0,
 			UserVolumes:      map[string]float64{},
@@ -133,6 +147,18 @@ func (s *Settings) Validate() error {
 	}
 	if s.Audio.VADHangoverMs < 0 || s.Audio.VADHangoverMs > 5000 {
 		return fmt.Errorf("%w: vad_hangover_ms %d out of range [0, 5000]", ErrInvalidArgument, s.Audio.VADHangoverMs)
+	}
+	s.Audio.NoiseSuppression = NoiseSuppressionLevel(strings.ToLower(strings.TrimSpace(string(s.Audio.NoiseSuppression))))
+	if s.Audio.NoiseSuppression == "" {
+		s.Audio.NoiseSuppression = NoiseSuppressionMedium
+	}
+	switch s.Audio.NoiseSuppression {
+	case NoiseSuppressionOff, NoiseSuppressionLow, NoiseSuppressionMedium, NoiseSuppressionHigh:
+	default:
+		return fmt.Errorf("%w: unsupported noise_suppression %q (want off|low|medium|high)", ErrInvalidArgument, s.Audio.NoiseSuppression)
+	}
+	if math.IsNaN(s.Audio.InputGainDB) || math.IsInf(s.Audio.InputGainDB, 0) || s.Audio.InputGainDB < -24.0 || s.Audio.InputGainDB > 24.0 {
+		return fmt.Errorf("%w: input_gain_db %.2f out of range [-24, 24]", ErrInvalidArgument, s.Audio.InputGainDB)
 	}
 	if err := validateVolume("master_volume", s.Audio.MasterVolume); err != nil {
 		return err

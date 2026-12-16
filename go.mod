@@ -9,4 +9,7 @@ require (
 	github.com/thesyncim/gopus v0.2.11
 )
 
-require golang.org/x/sys v0.0.0-20190916202348-b4ddaad3f8a3 // indirect
+require (
+	github.com/VoiceBlender/rnnoise-go v0.4.0 // indirect
+	golang.org/x/sys v0.43.0 // indirect
+)

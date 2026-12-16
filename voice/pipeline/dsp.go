@@ -18,33 +18,35 @@ type TwoStagePreprocessor interface {
 }
 
 // SpeechDSPConfig configures the optional pure-Go TX SpeechPreprocessor (80 Hz high-pass filter,
-// slow natural microphone level calibration AGC, and soft-clip peak protection).
+// slow natural microphone level calibration AGC / downward-only voice ceiling, and soft-clip peak protection).
 type SpeechDSPConfig struct {
 	Enabled         bool
+	DownwardLeveler bool    // When true and Enabled is false, gently attenuates overly hot speech (>TargetRMSDB / >HeadroomPeakDB) without ever boosting quiet audio or noise
 	SampleRate      int     // Default 48000 Hz
 	HighPassHz      float64 // 2nd-order Butterworth HPF cutoff (default 80 Hz; < 0 disables)
 	TargetRMSDB     float64 // Gentle target speech RMS in dBFS (default -24 dBFS)
-	MaxGainDB       float64 // Maximum slow AGC boost in dB (default +12 dB)
-	MinGainDB       float64 // Maximum slow AGC attenuation in dB (default -6 dB)
+	MaxGainDB       float64 // Maximum slow AGC boost in dB when Enabled is true (default +12 dB)
+	MinGainDB       float64 // Maximum slow attenuation in dB (default -12 dB)
 	MaxNoiseAttenDB float64 // Optional broadband pause attenuation in dB (default 0 = disabled to avoid pumping)
 	MinSpeechDB     float64 // Minimum post-HPF RMS in dBFS before AGC boosts gain (default -68 dBFS)
-	HeadroomPeakDB  float64 // Peak ceiling for AGC gain cap (default -2.0 dBFS)
+	HeadroomPeakDB  float64 // Peak ceiling for AGC/limiter gain cap (default -3.0 dBFS)
 }
 
 // DefaultSpeechDSPConfig returns gentle, low-coloring defaults for optional TX microphone leveling.
-// Note: storage.DefaultSettings() leaves SpeechDSPEnabled=false by default so clean microphones
-// preserve fully natural dynamics unless the user opts in via /voice dsp on.
+// Note: storage.DefaultSettings() leaves SpeechDSPEnabled=false by default; when RNNoise is active,
+// DownwardLeveler gently tames hot microphones toward comfortable VoIP loudness without ever boosting noise.
 func DefaultSpeechDSPConfig() SpeechDSPConfig {
 	return SpeechDSPConfig{
 		Enabled:         true,
+		DownwardLeveler: false,
 		SampleRate:      codec.SampleRate,
 		HighPassHz:      80.0,
 		TargetRMSDB:     -24.0,
 		MaxGainDB:       12.0,
-		MinGainDB:       -6.0,
+		MinGainDB:       -12.0,
 		MaxNoiseAttenDB: 0,
 		MinSpeechDB:     -68.0,
-		HeadroomPeakDB:  -2.0,
+		HeadroomPeakDB:  -3.0,
 	}
 }
 
@@ -62,7 +64,7 @@ func (c *SpeechDSPConfig) normalize() {
 		c.MaxGainDB = 12.0
 	}
 	if c.MinGainDB == 0 {
-		c.MinGainDB = -6.0
+		c.MinGainDB = -12.0
 	}
 	if c.MaxGainDB < c.MinGainDB {
 		c.MaxGainDB = c.MinGainDB
@@ -74,7 +76,7 @@ func (c *SpeechDSPConfig) normalize() {
 		c.MinSpeechDB = -68.0
 	}
 	if c.HeadroomPeakDB == 0 {
-		c.HeadroomPeakDB = -2.0
+		c.HeadroomPeakDB = -3.0
 	}
 }
 
@@ -87,9 +89,10 @@ type biquadState struct {
 // 2nd-order Butterworth high-pass filter, levels quiet/loud speech via a noise-floor-aware AGC
 // without amplifying stationary background noise, and protects peaks with Opus's soft clipper.
 type SpeechPreprocessor struct {
-	mu      sync.Mutex
-	cfg     SpeechDSPConfig
-	enabled bool
+	mu              sync.Mutex
+	cfg             SpeechDSPConfig
+	enabled         bool
+	downwardLeveler bool
 
 	// 2nd-order Butterworth HPF coefficients (Direct Form II Transposed)
 	hpfActive      bool
@@ -107,10 +110,11 @@ type SpeechPreprocessor struct {
 func NewSpeechPreprocessor(cfg SpeechDSPConfig) *SpeechPreprocessor {
 	cfg.normalize()
 	p := &SpeechPreprocessor{
-		cfg:            cfg,
-		enabled:        cfg.Enabled,
-		noiseFloorDB:   -65.0,
-		currentGainLin: 1.0,
+		cfg:             cfg,
+		enabled:         cfg.Enabled,
+		downwardLeveler: cfg.DownwardLeveler,
+		noiseFloorDB:    -65.0,
+		currentGainLin:  1.0,
 	}
 	if cfg.HighPassHz > 0 && cfg.HighPassHz < float64(cfg.SampleRate)*0.45 {
 		p.initButterworthHPF(cfg.HighPassHz, float64(cfg.SampleRate))
@@ -133,7 +137,7 @@ func (p *SpeechPreprocessor) initButterworthHPF(fc, fs float64) {
 	p.hpfActive = true
 }
 
-// SetEnabled turns TX speech preprocessing on or off at runtime.
+// SetEnabled turns full TX speech preprocessing (HPF + bidirectional AGC) on or off at runtime.
 func (p *SpeechPreprocessor) SetEnabled(enabled bool) {
 	p.mu.Lock()
 	if p.enabled != enabled {
@@ -143,11 +147,32 @@ func (p *SpeechPreprocessor) SetEnabled(enabled bool) {
 	p.mu.Unlock()
 }
 
-// Enabled reports whether TX speech preprocessing is currently enabled.
+// Enabled reports whether full TX speech preprocessing (bidirectional AGC) is currently enabled.
 func (p *SpeechPreprocessor) Enabled() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.enabled
+}
+
+// SetDownwardLeveler enables or disables gentle downward-only voice loudness leveling when full AGC is off.
+func (p *SpeechPreprocessor) SetDownwardLeveler(enabled bool) {
+	p.mu.Lock()
+	if p.downwardLeveler != enabled {
+		p.downwardLeveler = enabled
+		if !p.enabled {
+			p.agcGainDB = 0
+			p.currentGainLin = 1.0
+			p.softClipState = [2]float32{}
+		}
+	}
+	p.mu.Unlock()
+}
+
+// DownwardLevelerEnabled reports whether downward-only speech loudness protection is active.
+func (p *SpeechPreprocessor) DownwardLevelerEnabled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.downwardLeveler
 }
 
 // Reset clears filter delay lines, noise-floor estimate, and AGC gain envelope.
@@ -199,23 +224,27 @@ func (p *SpeechPreprocessor) ProcessPreVAD(pcm []float32, channels int) {
 }
 
 // StepIdle gently relaxes AGC gain during extended silence while preserving microphone calibration
-// across normal inter-sentence pauses (~0.2 dB/s decay).
+// across normal inter-sentence pauses (~0.2 dB/s boost decay, ~1.5 dB/s attenuation recovery).
 func (p *SpeechPreprocessor) StepIdle() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.enabled {
+	if !p.enabled && !p.downwardLeveler {
 		return
 	}
 	if p.agcGainDB > 0 {
-		p.agcGainDB = math.Max(0, p.agcGainDB-0.004)
+		if !p.enabled {
+			p.agcGainDB = 0
+		} else {
+			p.agcGainDB = math.Max(0, p.agcGainDB-0.004)
+		}
 	} else if p.agcGainDB < 0 {
-		p.agcGainDB = math.Min(0, p.agcGainDB+0.02)
+		p.agcGainDB = math.Min(0, p.agcGainDB+0.03)
 	}
 	p.currentGainLin = dbToLinear(p.agcGainDB)
 }
 
-// ProcessPostVAD applies slow, natural speech-guided AGC level calibration, optional pause
-// attenuation (disabled by default to avoid breathing/pumping), peak protection, and soft-clipping.
+// ProcessPostVAD applies slow, natural speech-guided AGC level calibration (or downward-only voice
+// ceiling when DownwardLeveler is active and full AGC is disabled), peak protection, and soft-clipping.
 func (p *SpeechPreprocessor) ProcessPostVAD(pcm []float32, channels int, speechActive bool, speechProb float64, noiseFloorDB float64) {
 	if len(pcm) == 0 || (channels != 1 && channels != 2) {
 		return
@@ -227,50 +256,67 @@ func (p *SpeechPreprocessor) ProcessPostVAD(pcm []float32, channels int, speechA
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.enabled {
+	if !p.enabled && !p.downwardLeveler {
 		return
+	}
+
+	maxGainDB := p.cfg.MaxGainDB
+	if !p.enabled {
+		// Downward-only mode: never boost quiet audio or background noise, only tame hot microphones.
+		maxGainDB = 0.0
+		if p.agcGainDB > 0 {
+			p.agcGainDB = 0
+		}
 	}
 
 	rmsLin, peakLin := measureLinearLevels(pcm[:frames*channels])
 	if peakLin <= 1e-7 {
 		if p.agcGainDB > 0 {
 			p.agcGainDB = math.Max(0, p.agcGainDB-0.004)
+		} else if p.agcGainDB < 0 {
+			p.agcGainDB = math.Min(0, p.agcGainDB+0.03)
 		}
-		p.currentGainLin = 1.0
+		p.currentGainLin = dbToLinear(p.agcGainDB)
 		return
 	}
 
 	rawRMSDB := linearToDB(rmsLin)
 	rawPeakDB := linearToDB(peakLin)
 	if noiseFloorDB > minLevelDB+1 {
-		p.noiseFloorDB = clampFloat64(noiseFloorDB, -85.0, -35.0)
+		p.noiseFloorDB = clampFloat64(noiseFloorDB, -95.0, -35.0)
 		p.hasNoiseFloor = true
 	}
 	snrDB := rawRMSDB - p.noiseFloorDB
 
-	// Slow natural level calibration on confident speech frames (~1.1s rise / ~160ms release)
+	// Slow natural level calibration on confident speech frames (~1.1s rise / ~160ms downward release)
 	// so syllable-to-syllable vocal dynamics remain relaxed and un-pumped.
 	confidentSpeech := speechActive && rawRMSDB >= p.cfg.MinSpeechDB && (snrDB >= 5.0 || speechProb >= 0.45)
 	if confidentSpeech {
-		desired := clampFloat64(p.cfg.TargetRMSDB-rawRMSDB, p.cfg.MinGainDB, p.cfg.MaxGainDB)
+		desired := clampFloat64(p.cfg.TargetRMSDB-rawRMSDB, p.cfg.MinGainDB, maxGainDB)
 		peakCap := p.cfg.HeadroomPeakDB - rawPeakDB
 		if desired > peakCap {
 			desired = math.Max(p.cfg.MinGainDB, peakCap)
 		}
+		if desired > maxGainDB {
+			desired = maxGainDB
+		}
 		if desired < p.agcGainDB {
-			p.agcGainDB += 0.12 * (desired - p.agcGainDB)
+			p.agcGainDB += 0.14 * (desired - p.agcGainDB)
 		} else {
 			p.agcGainDB += 0.018 * (desired - p.agcGainDB)
 		}
 	} else if rawPeakDB+p.agcGainDB > p.cfg.HeadroomPeakDB {
 		// Smooth peak protection against sudden loud bursts/plosives.
 		capGain := math.Max(p.cfg.MinGainDB, p.cfg.HeadroomPeakDB-rawPeakDB)
+		if capGain > maxGainDB {
+			capGain = maxGainDB
+		}
 		p.agcGainDB += 0.35 * (capGain - p.agcGainDB)
 	}
 
 	targetDB := p.agcGainDB
-	// Optional broadband pause attenuation (off by default when MaxNoiseAttenDB == 0).
-	if p.cfg.MaxNoiseAttenDB > 0 && !confidentSpeech {
+	// Optional broadband pause attenuation (only when full AGC is enabled and MaxNoiseAttenDB > 0).
+	if p.enabled && p.cfg.MaxNoiseAttenDB > 0 && !confidentSpeech {
 		speechBlend := clampFloat64((snrDB-2.0)/6.0, 0, 1)
 		if speechProb >= 0.45 {
 			speechBlend = math.Max(speechBlend, 0.85)

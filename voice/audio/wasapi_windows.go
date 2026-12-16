@@ -470,12 +470,15 @@ type nativeFormatSpec struct {
 	blockAlign int
 }
 
-type waveFormatExtensibleHeader struct {
-	Format             wca.WAVEFORMATEX
-	ValidBitsPerSample uint16
-	ChannelMask        uint32
-	SubFormat          ole.GUID
-}
+const (
+	// Packed byte layout of Windows WAVEFORMATEXTENSIBLE (mmreg.h):
+	//   [0..17]  WAVEFORMATEX (18 bytes; note Go's wca.WAVEFORMATEX pads to 20 bytes)
+	//   [18..19] Samples.wValidBitsPerSample (uint16)
+	//   [20..23] dwChannelMask (uint32)
+	//   [24..39] SubFormat (GUID, 16 bytes)
+	waveFormatExtensibleSize         = 40
+	waveFormatExtensibleSubFormatOff = 24
+)
 
 type streamInitResult struct {
 	dev DeviceInfo
@@ -521,21 +524,22 @@ func parseNativeMixFormat(wfx *wca.WAVEFORMATEX) (nativeFormatSpec, error) {
 		if wfx.CbSize < 22 {
 			return nativeFormatSpec{}, fmt.Errorf("voice/audio: WAVEFORMATEXTENSIBLE cbSize=%d < 22", wfx.CbSize)
 		}
-		ext := (*waveFormatExtensibleHeader)(unsafe.Pointer(wfx))
+		raw := unsafe.Slice((*byte)(unsafe.Pointer(wfx)), waveFormatExtensibleSize)
+		subFormat := *(*ole.GUID)(unsafe.Pointer(&raw[waveFormatExtensibleSubFormatOff]))
 		switch {
-		case ole.IsEqualGUID(&ext.SubFormat, ksSubtypeIEEEFloat):
+		case ole.IsEqualGUID(&subFormat, ksSubtypeIEEEFloat):
 			if wfx.WBitsPerSample != 32 {
 				return nativeFormatSpec{}, fmt.Errorf("voice/audio: unsupported extensible float bit depth %d", wfx.WBitsPerSample)
 			}
 			spec.format = SampleFormatFloat32
-		case ole.IsEqualGUID(&ext.SubFormat, ksSubtypePCM):
+		case ole.IsEqualGUID(&subFormat, ksSubtypePCM):
 			sf, err := pcmFormatForBits(wfx.WBitsPerSample)
 			if err != nil {
 				return nativeFormatSpec{}, err
 			}
 			spec.format = sf
 		default:
-			return nativeFormatSpec{}, fmt.Errorf("voice/audio: unsupported WAVEFORMATEXTENSIBLE SubFormat %s", ext.SubFormat.String())
+			return nativeFormatSpec{}, fmt.Errorf("voice/audio: unsupported WAVEFORMATEXTENSIBLE SubFormat %s", subFormat.String())
 		}
 	default:
 		return nativeFormatSpec{}, fmt.Errorf("voice/audio: unsupported WAVEFORMATEX tag 0x%04x", wfx.WFormatTag)

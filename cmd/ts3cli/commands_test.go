@@ -542,3 +542,90 @@ func TestLiveVoiceMeterRenderingAndEventInterleaving(t *testing.T) {
 		t.Fatal("timed meter did not stop as expected")
 	}
 }
+
+func TestVoiceNSAndGainCommandsAndSettingsPersistence(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.Open(storage.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defAudio := storage.DefaultSettings().Audio
+	cli, err := client.New(client.Config{
+		Address: "127.0.0.1:9987",
+		Voice: client.VoiceConfig{
+			Enabled:       false,
+			AudioSettings: &defAudio,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	sess := &sessionContext{Store: st}
+
+	// Default NS=medium, InputGain=0.0 dB.
+	if vs := cli.VoiceStatus(); vs.NoiseSuppression != storage.NoiseSuppressionMedium || vs.InputGainDB != 0 {
+		t.Fatalf("unexpected defaults: ns=%s gain=%.1f", vs.NoiseSuppression, vs.InputGainDB)
+	}
+
+	// /voice ns high -> persisted.
+	_, out, err := executeLineWithSession(ctx, cli, sess, "/voice ns high")
+	if err != nil || !strings.Contains(out, "RNNoise)=high") {
+		t.Fatalf("/voice ns high failed: out=%q err=%v", out, err)
+	}
+	if cli.VoiceStatus().NoiseSuppression != storage.NoiseSuppressionHigh {
+		t.Fatalf("expected live NS=high, got %s", cli.VoiceStatus().NoiseSuppression)
+	}
+
+	// /voice ns off -> persisted.
+	_, out, err = executeLineWithSession(ctx, cli, sess, "/voice ns off")
+	if err != nil || !strings.Contains(out, "RNNoise)=off") {
+		t.Fatalf("/voice ns off failed: out=%q err=%v", out, err)
+	}
+
+	// /voice ns on -> restores medium.
+	_, out, err = executeLineWithSession(ctx, cli, sess, "/voice ns on")
+	if err != nil || !strings.Contains(out, "RNNoise)=medium") {
+		t.Fatalf("/voice ns on failed: out=%q err=%v", out, err)
+	}
+
+	// /voice gain -4.5 -> persisted.
+	_, out, err = executeLineWithSession(ctx, cli, sess, "/voice gain -4.5")
+	if err != nil || !strings.Contains(out, "-4.5 dB") {
+		t.Fatalf("/voice gain -4.5 failed: out=%q err=%v", out, err)
+	}
+	if cli.VoiceStatus().InputGainDB != -4.5 {
+		t.Fatalf("expected live gain=-4.5, got %.2f", cli.VoiceStatus().InputGainDB)
+	}
+
+	// Verify persisted settings.json.
+	saved, err := st.Settings.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Audio.NoiseSuppression != storage.NoiseSuppressionMedium || saved.Audio.InputGainDB != -4.5 {
+		t.Fatalf("persisted audio settings mismatch: ns=%s gain=%.2f", saved.Audio.NoiseSuppression, saved.Audio.InputGainDB)
+	}
+
+	// /voice gain reset -> 0.0 dB.
+	if _, _, err := executeLineWithSession(ctx, cli, sess, "/voice gain reset"); err != nil {
+		t.Fatalf("/voice gain reset failed: %v", err)
+	}
+	if cli.VoiceStatus().InputGainDB != 0 {
+		t.Fatalf("expected gain=0 after reset, got %.2f", cli.VoiceStatus().InputGainDB)
+	}
+
+	// /voice status includes NS= and gain=.
+	_, statusOut, err := executeLineWithSession(ctx, cli, sess, "/voice status")
+	if err != nil || !strings.Contains(statusOut, "NS=medium") || !strings.Contains(statusOut, "gain=+0.0dB") {
+		t.Fatalf("unexpected /voice status output: %q err=%v", statusOut, err)
+	}
+
+	// Invalid arguments rejected cleanly.
+	if _, _, err := executeLineWithSession(ctx, cli, sess, "/voice ns invalid"); err == nil {
+		t.Fatal("expected error for invalid /voice ns preset")
+	}
+	if _, _, err := executeLineWithSession(ctx, cli, sess, "/voice gain 50"); err == nil {
+		t.Fatal("expected error for out-of-range /voice gain")
+	}
+}

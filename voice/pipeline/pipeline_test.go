@@ -1034,3 +1034,275 @@ func TestTXTwoStageDSPNoOnsetSuppression(t *testing.T) {
 			res.Level.RMSDB, res.Level.Active, len(res.Packets))
 	}
 }
+
+// makeFormantSpeechFrame synthesizes a voiced 48 kHz mono 20 ms frame with 3 vowel formants
+// and syllable modulation so neural denoisers (RNNoise) and Opus's SpeechDetector recognize it as speech.
+func makeFormantSpeechFrame(frameIdx int, scale float64) []float32 {
+	formants := [3][2]float64{{700, 90}, {1220, 110}, {2600, 170}}
+	out := make([]float32, codec.FrameSamplesPerChannel)
+	base := frameIdx * codec.FrameSamplesPerChannel
+	for i := range out {
+		t := float64(base+i) / float64(codec.SampleRate)
+		env := 0.55 + 0.45*math.Max(0, math.Sin(2*math.Pi*3.0*t))
+		var v float64
+		for h := 1; h <= 45; h++ {
+			freq := 130.0 * float64(h)
+			var g float64
+			for _, fm := range formants {
+				d := (freq - fm[0]) / fm[1]
+				g += 1.0 / (1.0 + d*d)
+			}
+			v += g / float64(h) * math.Cos(2*math.Pi*freq*t+float64(h*h%7))
+		}
+		out[i] = float32(scale * env * v)
+	}
+	return out
+}
+
+func TestRNNoiseDenoiserSpeechPreservationHangoverAndZeroAllocs(t *testing.T) {
+	d, err := NewRNNoiseDenoiser(storage.NoiseSuppressionMedium)
+	if err != nil {
+		t.Fatalf("NewRNNoiseDenoiser: %v", err)
+	}
+	if !d.Enabled() || d.Level() != storage.NoiseSuppressionMedium {
+		t.Fatalf("unexpected denoiser state: enabled=%v level=%s", d.Enabled(), d.Level())
+	}
+
+	// Build 25 noise frames + 35 speech+noise frames + 30 hangover-tail noise frames.
+	seed := uint64(0x5eed1234)
+	var preNoise, postNoise, preSpeech, postSpeech, preTail, postTail []float32
+	var maxNoiseProb, maxSpeechProb, tailProb float64
+	for f := 0; f < 90; f++ {
+		var noise []float32
+		noise, seed = makeWhiteNoiseFrame(-46.0, seed)
+		raw := make([]float32, codec.FrameSamplesPerChannel)
+		copy(raw, noise)
+		if f >= 25 && f < 60 {
+			sp := makeFormantSpeechFrame(f, 0.14)
+			for i := range raw {
+				raw[i] += sp[i]
+			}
+		}
+		buf := append([]float32(nil), raw...)
+		prob, active := d.ProcessMono20ms(buf)
+		if !active {
+			t.Fatal("expected denoiser active=true")
+		}
+		switch {
+		case f >= 10 && f < 24:
+			preNoise = append(preNoise, raw...)
+			postNoise = append(postNoise, buf...)
+			if prob > maxNoiseProb {
+				maxNoiseProb = prob
+			}
+		case f >= 28 && f < 59:
+			preSpeech = append(preSpeech, raw...)
+			postSpeech = append(postSpeech, buf...)
+			if prob > maxSpeechProb {
+				maxSpeechProb = prob
+			}
+		case f >= 63 && f < 88: // 60ms..560ms post-speech hangover tail
+			preTail = append(preTail, raw...)
+			postTail = append(postTail, buf...)
+			if f == 67 {
+				tailProb = prob
+			}
+		}
+	}
+
+	preNoiseDB, _ := ComputeAudioLevel(preNoise)
+	postNoiseDB, _ := ComputeAudioLevel(postNoise)
+	preSpeechDB, _ := ComputeAudioLevel(preSpeech)
+	postSpeechDB, _ := ComputeAudioLevel(postSpeech)
+	preTailDB, _ := ComputeAudioLevel(preTail)
+	postTailDB, _ := ComputeAudioLevel(postTail)
+
+	if postNoiseDB > preNoiseDB-20.0 {
+		t.Fatalf("expected >=20 dB stationary noise suppression, got %.1f -> %.1f dBFS", preNoiseDB, postNoiseDB)
+	}
+	if postTailDB > preTailDB-20.0 {
+		t.Fatalf("expected >=20 dB hangover tail noise suppression, got %.1f -> %.1f dBFS", preTailDB, postTailDB)
+	}
+	if postSpeechDB < preSpeechDB-4.0 {
+		t.Fatalf("expected formant speech preserved within 4 dB, got %.1f -> %.1f dBFS", preSpeechDB, postSpeechDB)
+	}
+	if maxSpeechProb < 0.70 || maxNoiseProb > 0.25 || tailProb > 0.25 {
+		t.Fatalf("unexpected RNNoise aligned VAD probs: noise=%.2f speech=%.2f tail=%.2f", maxNoiseProb, maxSpeechProb, tailProb)
+	}
+
+	// Verify hot path makes zero heap allocations.
+	benchFrame := makeFormantSpeechFrame(0, 0.14)
+	allocs := testing.AllocsPerRun(50, func() {
+		_, _ = d.ProcessMono20ms(benchFrame)
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs/frame in RNNoise ProcessMono20ms, got %.1f", allocs)
+	}
+}
+
+func TestTXProcessorRNNoiseDownwardLevelerInputGainAndOpusMusicBypass(t *testing.T) {
+	dspCfg := DefaultSpeechDSPConfig()
+	dspCfg.Enabled = false
+	dspCfg.DownwardLeveler = true
+	dsp := NewSpeechPreprocessor(dspCfg)
+
+	tx := NewTXProcessor(TXConfig{
+		CaptureMode:       storage.CaptureModeVAD,
+		VADMode:           storage.VADModeAuto,
+		VADSensitivity:    0.5,
+		VADSensitivitySet: true,
+		VADHangover:       400 * time.Millisecond,
+		NoiseSuppression:  storage.NoiseSuppressionMedium,
+		Codec:             protocol.CodecOpusVoice,
+		Quality:           6,
+		QualitySet:        true,
+		Preprocessor:      dsp,
+	})
+	defer tx.Close()
+
+	dec, err := codec.NewDecoder(protocol.CodecOpusVoice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	seed := uint64(0x998877)
+
+	// 1. Steady -46 dBFS room noise: RNNoise suppresses floor deeply and Auto VAD stays idle.
+	for f := 0; f < 25; f++ {
+		var bg []float32
+		bg, seed = makeWhiteNoiseFrame(-46.0, seed)
+		res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(f)*codec.FrameDuration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Packets) != 0 {
+			t.Fatalf("frame %d: steady -46 dBFS noise should not open Auto VAD with RNNoise", f)
+		}
+	}
+	if tx.NoiseFloorDB() > -70.0 {
+		t.Fatalf("expected denoised noise floor below -70 dBFS, got %.1f dBFS", tx.NoiseFloorDB())
+	}
+
+	// 2. Hot speech (~-12 dBFS raw) opens Auto VAD and is gently tamed downward by DownwardLeveler (never boosted).
+	var hotDecoded []float32
+	pcmOut := make([]float32, codec.FrameSamplesPerChannel)
+	txSpeechPackets := 0
+	for f := 25; f < 75; f++ {
+		var bg []float32
+		bg, seed = makeWhiteNoiseFrame(-46.0, seed)
+		sp := makeFormantSpeechFrame(f, 0.75) // hot loud mic speech (~-15 dBFS)
+		for i := range bg {
+			bg[i] += sp[i]
+		}
+		res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(f)*codec.FrameDuration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pkt := range res.Packets {
+			if !pkt.EndOfStream {
+				txSpeechPackets++
+				if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil && f >= 55 {
+					hotDecoded = append(hotDecoded, pcmOut...)
+				}
+			}
+		}
+	}
+	if txSpeechPackets < 35 {
+		t.Fatalf("expected hot formant speech to stay continuously active, got only %d packets", txSpeechPackets)
+	}
+	if dsp.CurrentGainDB() >= -1.0 {
+		t.Fatalf("expected DownwardLeveler to attenuate hot speech (< -1 dB), got gain=%.2f dB", dsp.CurrentGainDB())
+	}
+	hotOutDB, _ := ComputeAudioLevel(hotDecoded)
+	if hotOutDB > -19.0 {
+		t.Fatalf("expected DownwardLeveler to pull hot speech near -24 dBFS (<= -19 dBFS), got %.2f dBFS", hotOutDB)
+	}
+
+	// 3. Hangover tail (first 16 frames = 320 ms after speech stops): packets still transmit cleanly,
+	//    but decoded hangover noise is deeply suppressed (below -65 dBFS, vs -46 dBFS raw!).
+	var tailDecoded []float32
+	sawEOS := false
+	for f := 75; f < 105; f++ {
+		var bg []float32
+		bg, seed = makeWhiteNoiseFrame(-46.0, seed)
+		res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(f)*codec.FrameDuration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pkt := range res.Packets {
+			if pkt.EndOfStream {
+				sawEOS = true
+				continue
+			}
+			if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil {
+				if f >= 79 && f < 91 {
+					tailDecoded = append(tailDecoded, pcmOut...)
+				}
+			}
+		}
+	}
+	if !sawEOS {
+		t.Fatal("expected clean EOS after hangover elapsed")
+	}
+	if len(tailDecoded) > 0 {
+		tailOutDB, _ := ComputeAudioLevel(tailDecoded)
+		if tailOutDB > -65.0 {
+			t.Fatalf("expected RNNoise hangover tail decoded RMS < -65 dBFS (raw was -46 dBFS), got %.2f dBFS", tailOutDB)
+		}
+	}
+
+	// 4. DownwardLeveler must NEVER apply positive boost on quiet speech (gain stays <= 0 dB).
+	dsp.Reset()
+	quiet := makeFormantSpeechFrame(0, 0.05) // ~-38 dBFS
+	for i := 0; i < 30; i++ {
+		buf := append([]float32(nil), quiet...)
+		dsp.ProcessPostVAD(buf, 1, true, 0.95, -80.0)
+	}
+	if dsp.CurrentGainDB() > 0.001 {
+		t.Fatalf("DownwardLeveler must never boost quiet speech, got gain=%.3f dB", dsp.CurrentGainDB())
+	}
+
+	// 5. SetInputGainDB trims TX output cleanly, and OpusMusic stereo channels bypass RNNoise completely.
+	txMusic := NewTXProcessor(TXConfig{
+		CaptureMode:      storage.CaptureModeContinuous,
+		NoiseSuppression: storage.NoiseSuppressionHigh,
+		InputGainDB:      -6.0,
+		Codec:            protocol.CodecOpusMusic,
+		Quality:          6,
+		QualitySet:       true,
+	})
+	defer txMusic.Close()
+	decMusic, err := codec.NewDecoder(protocol.CodecOpusMusic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decMusic.Close()
+
+	stereoOut := make([]float32, StereoFrameSamples)
+	var musicDecoded []float32
+	for f := 0; f < 10; f++ {
+		stereoIn := make([]float32, StereoFrameSamples)
+		for i := 0; i < codec.FrameSamplesPerChannel; i++ {
+			tm := float64(f*codec.FrameSamplesPerChannel+i) / float64(codec.SampleRate)
+			s := float32(0.25 * math.Sin(2*math.Pi*440*tm))
+			stereoIn[i*2] = s
+			stereoIn[i*2+1] = s
+		}
+		res, err := txMusic.ProcessFrame(stereoIn, 2, t0.Add(time.Duration(f)*codec.FrameDuration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pkt := range res.Packets {
+			if _, derr := decMusic.DecodeFloat32(pkt.Data, stereoOut); derr == nil && f >= 3 {
+				musicDecoded = append(musicDecoded, stereoOut...)
+			}
+		}
+	}
+	// Raw 0.25 sine RMS = -15.05 dBFS; with -6 dB input gain -> ~-21 dBFS (would be -55 dBFS if RNNoise ran on sine!).
+	musicDB, _ := ComputeAudioLevel(musicDecoded)
+	if musicDB < -24.0 || musicDB > -18.0 {
+		t.Fatalf("expected OpusMusic to bypass RNNoise and apply -6 dB InputGainDB (~-21 dBFS), got %.2f dBFS", musicDB)
+	}
+}

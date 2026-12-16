@@ -27,10 +27,11 @@ type Sender interface {
 type EngineConfig struct {
 	Settings       storage.AudioSettings
 	DeviceManager  audio.DeviceManager // Nil uses audio.NewDeviceManager() lazily
-	EnableCapture    *bool // Nil defaults to true
-	EnablePlayback   *bool // Nil defaults to true
-	DisableSpeechDSP bool  // When true, disables default TX HPF + AGC + soft noise attenuation
-	UIDResolver      func(protocol.ClientId) string
+	EnableCapture           *bool // Nil defaults to true
+	EnablePlayback          *bool // Nil defaults to true
+	DisableNoiseSuppression bool  // When true, disables pure-Go RNNoise neural noise suppression regardless of Settings
+	DisableSpeechDSP        bool  // When true, disables built-in TX AGC and downward speech leveling
+	UIDResolver             func(protocol.ClientId) string
 	TalkTimeout    time.Duration // Default 300ms
 	LevelInterval  time.Duration // Throttled AudioLevel event cadence (default 50ms = 20Hz)
 	Logger         *log.Logger
@@ -52,10 +53,12 @@ type EngineStatus struct {
 	VADMode           storage.VADMode       `json:"vadMode"`
 	VADSensitivity    float64               `json:"vadSensitivity"`
 	VADThresholdDB    float64               `json:"vadThresholdDb"`
-	VADHangoverMs     int                   `json:"vadHangoverMs"`
-	NoiseFloorDB      float64               `json:"noiseFloorDb"`
-	SpeechDSPEnabled  bool                  `json:"speechDspEnabled"`
-	InputMuted        bool                  `json:"inputMuted"`
+	VADHangoverMs     int                           `json:"vadHangoverMs"`
+	NoiseFloorDB      float64                       `json:"noiseFloorDb"`
+	NoiseSuppression  storage.NoiseSuppressionLevel `json:"noiseSuppression"`
+	InputGainDB       float64                       `json:"inputGainDb"`
+	SpeechDSPEnabled  bool                          `json:"speechDspEnabled"`
+	InputMuted        bool                          `json:"inputMuted"`
 	OutputMuted       bool                  `json:"outputMuted"`
 	MasterVolume      float64               `json:"masterVolume"`
 	ChannelCodec      protocol.Codec        `json:"channelCodec"`
@@ -138,6 +141,13 @@ func NewEngine(cfg EngineConfig) *Engine {
 			settings.VADSensitivity = pipeline.DefaultVADSensitivity
 		}
 	}
+	nsLevel := settings.NoiseSuppression
+	if nsLevel == "" {
+		nsLevel = storage.NoiseSuppressionMedium
+	}
+	if cfg.DisableNoiseSuppression {
+		nsLevel = storage.NoiseSuppressionOff
+	}
 	if settings.MasterVolume == 0 && cfg.Settings.CaptureMode == "" {
 		settings.MasterVolume = 1.0
 	}
@@ -159,6 +169,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 
 	dspCfg := pipeline.DefaultSpeechDSPConfig()
 	dspCfg.Enabled = settings.SpeechDSPEnabled && !cfg.DisableSpeechDSP
+	dspCfg.DownwardLeveler = nsLevel != storage.NoiseSuppressionOff && !cfg.DisableSpeechDSP
 	dsp := pipeline.NewSpeechPreprocessor(dspCfg)
 
 	hangover := time.Duration(settings.VADHangoverMs) * time.Millisecond
@@ -169,6 +180,8 @@ func NewEngine(cfg EngineConfig) *Engine {
 		VADSensitivitySet: true,
 		VADThresholdDB:    settings.VADThresholdDB,
 		VADHangover:       hangover,
+		NoiseSuppression:  nsLevel,
+		InputGainDB:       settings.InputGainDB,
 		Codec:             protocol.CodecOpusVoice,
 		Quality:           codec.DefaultQuality,
 		QualitySet:        true,
@@ -574,7 +587,7 @@ func (e *Engine) SetPreprocessor(pp pipeline.Preprocessor) {
 	e.tx.SetPreprocessor(pp)
 }
 
-// SetSpeechDSP enables or disables the built-in TX high-pass filter and adaptive AGC/noise suppressor.
+// SetSpeechDSP enables or disables the built-in TX upward/downward AGC speech preprocessor.
 func (e *Engine) SetSpeechDSP(enabled bool) {
 	if e.dsp != nil {
 		e.dsp.SetEnabled(enabled)
@@ -582,9 +595,35 @@ func (e *Engine) SetSpeechDSP(enabled bool) {
 	}
 }
 
-// SpeechDSPEnabled reports whether the built-in TX speech preprocessor is currently active.
+// SpeechDSPEnabled reports whether the built-in TX upward/downward AGC preprocessor is currently active.
 func (e *Engine) SpeechDSPEnabled() bool {
 	return e.dsp != nil && e.dsp.Enabled()
+}
+
+// SetNoiseSuppression updates the pure-Go RNNoise neural noise suppressor preset live (off|low|medium|high).
+func (e *Engine) SetNoiseSuppression(level storage.NoiseSuppressionLevel) error {
+	if err := e.tx.SetNoiseSuppression(level); err != nil {
+		return err
+	}
+	if e.dsp != nil {
+		e.dsp.SetDownwardLeveler(level != storage.NoiseSuppressionOff && !e.cfg.DisableSpeechDSP)
+	}
+	return nil
+}
+
+// NoiseSuppression returns the active RNNoise neural noise suppression preset.
+func (e *Engine) NoiseSuppression() storage.NoiseSuppressionLevel {
+	return e.tx.NoiseSuppression()
+}
+
+// SetInputGainDB sets the TX microphone trim gain in dB [-24, +24].
+func (e *Engine) SetInputGainDB(db float64) {
+	e.tx.SetInputGainDB(db)
+}
+
+// InputGainDB returns the active TX microphone trim gain in dB.
+func (e *Engine) InputGainDB() float64 {
+	return e.tx.InputGainDB()
 }
 
 // ApplyAudioSettings applies a storage.AudioSettings snapshot live.
@@ -594,6 +633,15 @@ func (e *Engine) ApplyAudioSettings(cfg storage.AudioSettings) error {
 		e.SetVADMode(cfg.VADMode, cfg.VADSensitivity)
 	}
 	e.SetVAD(cfg.VADThresholdDB, time.Duration(cfg.VADHangoverMs)*time.Millisecond)
+	nsLevel := cfg.NoiseSuppression
+	if nsLevel == "" {
+		nsLevel = storage.NoiseSuppressionMedium
+	}
+	if e.cfg.DisableNoiseSuppression {
+		nsLevel = storage.NoiseSuppressionOff
+	}
+	_ = e.SetNoiseSuppression(nsLevel)
+	e.SetInputGainDB(cfg.InputGainDB)
 	e.SetSpeechDSP(cfg.SpeechDSPEnabled && !e.cfg.DisableSpeechDSP)
 	e.SetMasterVolume(cfg.MasterVolume)
 	e.mixer.SetUserVolumes(cfg.UserVolumes)
@@ -669,6 +717,8 @@ func (e *Engine) Status() EngineStatus {
 		VADThresholdDB:    txVadDB,
 		VADHangoverMs:     int(txHang / time.Millisecond),
 		NoiseFloorDB:      e.tx.NoiseFloorDB(),
+		NoiseSuppression:  e.NoiseSuppression(),
+		InputGainDB:       e.InputGainDB(),
 		SpeechDSPEnabled:  e.SpeechDSPEnabled(),
 		InputMuted:        inMuted,
 		OutputMuted:       outMuted,

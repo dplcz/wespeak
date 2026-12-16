@@ -32,8 +32,8 @@ const helpText = `Commands:
   /sub [cid|all]                     Subscribe to a channel or all channels
   /unsub [cid|all]                   Unsubscribe from a channel or all channels
   /devices                           List active audio capture & playback devices
-  /voice [status|start|stop|log on|off|dsp on|off|meter [on|off|<sec>|once]]
-                                     Inspect or control voice engine, DSP, logs, & live level meter
+  /voice [status|start|stop|log on|off|ns off|low|medium|high|gain <dB>|dsp on|off|meter [on|off|<sec>|once]]
+                                     Inspect/control voice engine, RNNoise denoise, TX gain, AGC, & live meter
   /input <deviceId|name|default>     Switch microphone capture device (saved to settings)
   /output <deviceId|name|default>    Switch speaker/headphone device (saved to settings)
   /mode <vad|ptt|continuous>         Switch microphone capture mode (saved to settings)

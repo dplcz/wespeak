@@ -582,7 +582,7 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load defaults: %v", err)
 	}
-	if def.Audio.CaptureMode != CaptureModeVAD || def.Audio.VADMode != VADModeAuto || def.Audio.VADSensitivity != 0.5 || def.Audio.VADHangoverMs != 500 || def.Audio.SpeechDSPEnabled || def.Audio.MasterVolume != 1.0 || def.Logging.Level != "info" {
+	if def.Audio.CaptureMode != CaptureModeVAD || def.Audio.VADMode != VADModeAuto || def.Audio.VADSensitivity != 0.5 || def.Audio.VADHangoverMs != 500 || def.Audio.NoiseSuppression != NoiseSuppressionMedium || def.Audio.InputGainDB != 0 || def.Audio.SpeechDSPEnabled || def.Audio.MasterVolume != 1.0 || def.Logging.Level != "info" {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
@@ -594,6 +594,8 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	def.Audio.VADSensitivity = 0.75
 	def.Audio.VADThresholdDB = -38.5
 	def.Audio.VADHangoverMs = 250
+	def.Audio.NoiseSuppression = NoiseSuppressionHigh
+	def.Audio.InputGainDB = -4.5
 	def.Audio.SpeechDSPEnabled = true
 	def.Audio.MasterVolume = 1.25
 	def.Hotkeys.PushToTalk = "CapsLock"
@@ -637,6 +639,8 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 		got.Audio.VADSensitivity != 0.75 ||
 		got.Audio.VADThresholdDB != -38.5 ||
 		got.Audio.VADHangoverMs != 250 ||
+		got.Audio.NoiseSuppression != NoiseSuppressionHigh ||
+		got.Audio.InputGainDB != -4.5 ||
 		!got.Audio.SpeechDSPEnabled ||
 		got.Audio.MasterVolume != 1.25 ||
 		got.Audio.UserVolumes["uid_friend_1"] != 1.5 ||
@@ -659,6 +663,16 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	bad.Audio.MasterVolume = -0.1
 	if err := stReopen.Settings.Save(bad); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid master_volume error, got %v", err)
+	}
+	bad = got.Clone()
+	bad.Audio.NoiseSuppression = "ultra"
+	if err := stReopen.Settings.Save(bad); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected invalid noise_suppression error, got %v", err)
+	}
+	bad = got.Clone()
+	bad.Audio.InputGainDB = 30.0
+	if err := stReopen.Settings.Save(bad); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected invalid input_gain_db error, got %v", err)
 	}
 	bad = got.Clone()
 	bad.Logging.Level = "verbose"

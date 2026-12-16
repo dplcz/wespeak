@@ -222,8 +222,11 @@ ts3client/
 
 #### 4.4 语音处理管线与集成（`voice/pipeline/` + `voice/` + `client/` + `cmd/ts3cli/`）
 - **接收端（RX）**：按 `ClientId` 维护支持 16-bit `VId` 回绕的自适应 Jitter Buffer（20~60ms），优先利用下一帧 In-Band FEC 恢复单包丢失、不足时回退 Opus PLC，空闲超时自动回收解码器；多路立体声混音器支持每用户 UID 独立音量（`storage.AudioSettings.UserVolumes`）、主音量、防削波软限幅及对旧 Speex/CELT 编解码器的优雅告警跳过。
-- **发送端（TX）**：支持 **Automatic VAD**（默认启用，融合 `gopus.SpeechDetector` 48kHz 神经网络语音概率 + 自适应底噪 SNR + 2 帧抗敲击确认）与 **Manual Volume Gate**（双阈值 6dB 滞回）双模式，配合 60ms Pre-roll 前导防吃字头、10ms 淡入 / 20ms 尾帧淡出、500ms 帧计数 hangover 与 1.5s 延迟 `enc.Reset()`；支持 PTT、持续发送模式，实时计算 RMS/Peak/NoiseFloor/SpeechProb 并节流派发 `AudioLevelEvent`，Deafen（`OutputMuted`）本地阻断 TX 而不篡改服务端 `client_input_muted`；提供可选两段式 `SpeechPreprocessor`（80Hz 高通 + 慢速温和 AGC，默认关闭以保持原声自然动态，按需 `/voice dsp on` 开启并持久化），完整支持 `NP=0`/`NP=1` Whisper 路由与正常/密语切换自动补发 EOS。
-- **`client/` & `cmd/ts3cli` 集成**：接入 `storage.AudioSettings`，支持 `-no-audio` / `-input-device` / `-output-device`、`ts3cli devices` 及 `/devices` `/voice`（含实时 `\r` 刷新 `/voice meter` 与 `/voice dsp`）`/input` `/output` `/mode` `/vad`（支持 `auto`/`manual`）`/ptt` `/vol` `/whisper` 全套 REPL 语音交互命令。
+- **发送端（TX）**：
+  - **纯 Go 神经网络背景降噪（`github.com/VoiceBlender/rnnoise-go`，BSD-3-Clause，零 CGO）**：`OpusVoice` 语音频道默认开启 `medium` 档位（前置 80Hz 巴特沃斯高通 + 48kHz 原生 2×10ms 帧 RNNoise，`-32 dB` 频带底噪门限，热路径零分配，单帧 ~80 µs），持续在说话与 500ms 尾音延迟期实时抑制风扇/电流/环境底噪，切入 `OpusMusic` 音乐频道自动旁路；支持 `/voice ns [off|low|medium|high]` 运行时切换与持久化；
+  - **Automatic / Manual 双模式 VAD**：默认 **Automatic VAD**（融合 RNNoise 1 帧对齐神经语音概率 + `gopus.SpeechDetector` 48kHz 语音概率 + 自适应底噪 SNR + 2 帧抗敲击确认）与 **Manual Volume Gate**（双阈值 6dB 滞回），配合 60ms Pre-roll 前导防吃字头、10ms 淡入 / 20ms 尾帧淡出、500ms 帧计数 hangover 与 1.5s 延迟 `enc.Reset()`；
+  - **电平平衡与控制**：降噪开启时默认启用下压式温和语音限幅（仅衰减高于 `-24 dBFS` RMS / `-3 dBFS` Peak 的过响麦克风，不抬高静音底噪），配合可持久化 TX 输入增益 `/voice gain <-24..+24 dB>` 与可选双向慢速 AGC（`/voice dsp on`，默认关闭）；支持 PTT、持续发送模式，实时计算 RMS/Peak/NoiseFloor/SpeechProb 并节流派发 `AudioLevelEvent`，Deafen（`OutputMuted`）本地阻断 TX 而不篡改服务端 `client_input_muted`，完整支持 `NP=0`/`NP=1` Whisper 路由与正常/密语切换自动补发 EOS。
+- **`client/` & `cmd/ts3cli` 集成**：接入 `storage.AudioSettings`，支持 `-no-audio` / `-input-device` / `-output-device`、`ts3cli devices` 及 `/devices` `/voice`（含实时 `\r` 刷新 `/voice meter`、`/voice ns`、`/voice gain` 与 `/voice dsp`）`/input` `/output` `/mode` `/vad`（支持 `auto`/`manual`）`/ptt` `/vol` `/whisper` 全套 REPL 语音交互命令。
 
 - **Milestone 4 验收结果（已达成）**
   1. 全量 16 个包离线测试通过（`CGO_ENABLED=0`）：覆盖 Voice/`NP=0`/`NP=1` Whisper、加密自动切换、`0xFFFE -> 0x0002` 16-bit `PId`/`GenId` 与 `VId` 回绕、`gopus` `OpusVoice`/`OpusMusic` 编解码与 FEC/PLC、双说话人加密回环 WAV 端到端验证，以及无声卡环境下的环形缓冲/格式转换/重采样单测；`windows/amd64`、`linux/amd64`、`darwin/arm64` 交叉编译全部通过。

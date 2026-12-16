@@ -37,6 +37,8 @@ const (
 	preRollSilenceFloorDB = -90.0
 	autoVADMinFloorDB     = -74.0
 	autoVADWarmupFrames   = 10 // ~200 ms warm-up for Opus's neural SpeechDetector
+	minInputGainDB        = -24.0
+	maxInputGainDB        = 24.0
 	fadeInSamplesPerCh    = 480 // 10 ms @ 48 kHz
 	fadeOutSamplesPerCh   = codec.FrameSamplesPerChannel
 	maxNormalFrameStep    = 35 * time.Millisecond
@@ -107,20 +109,22 @@ func linearToDB(v float64) float64 {
 
 // TXConfig configures the TX voice processor.
 type TXConfig struct {
-	CaptureMode      storage.CaptureMode
-	VADMode          storage.VADMode // Empty defaults to VADModeManual if VADThresholdDB != 0, else VADModeAuto
-	VADSensitivity   float64         // Automatic VAD sensitivity in [0.0, 1.0] (default 0.5 when VADSensitivitySet is false)
+	CaptureMode       storage.CaptureMode
+	VADMode           storage.VADMode // Empty defaults to VADModeManual if VADThresholdDB != 0, else VADModeAuto
+	VADSensitivity    float64         // Automatic VAD sensitivity in [0.0, 1.0] (default 0.5 when VADSensitivitySet is false)
 	VADSensitivitySet bool
-	VADThresholdDB   float64
-	VADHangover      time.Duration
-	VADHysteresisDB  float64       // 0 defaults to DefaultVADHysteresisDB (6 dB); < 0 disables hysteresis
-	VADPreRollFrames int           // 0 defaults to DefaultVADPreRollFrames (3 = 60 ms); < 0 disables pre-roll
-	EncoderIdleReset time.Duration // 0 defaults to DefaultEncoderIdleReset (1500 ms); < 0 resets immediately on EOS
-	Codec            protocol.Codec
-	Quality          uint8
-	QualitySet       bool
-	Encrypted        bool
-	Preprocessor     Preprocessor
+	VADThresholdDB    float64
+	VADHangover       time.Duration
+	VADHysteresisDB   float64                       // 0 defaults to DefaultVADHysteresisDB (6 dB); < 0 disables hysteresis
+	VADPreRollFrames  int                           // 0 defaults to DefaultVADPreRollFrames (3 = 60 ms); < 0 disables pre-roll
+	EncoderIdleReset  time.Duration                 // 0 defaults to DefaultEncoderIdleReset (1500 ms); < 0 resets immediately on EOS
+	NoiseSuppression  storage.NoiseSuppressionLevel // Empty defaults to NoiseSuppressionOff for direct TXProcessor construction
+	InputGainDB       float64                       // Post-VAD TX trim gain in dB [-24, +24] (default 0)
+	Codec             protocol.Codec
+	Quality           uint8
+	QualitySet        bool
+	Encrypted         bool
+	Preprocessor      Preprocessor
 }
 
 // TXPacket is a ready-to-send encoded voice or whisper packet produced by TXProcessor.
@@ -171,6 +175,10 @@ type TXProcessor struct {
 	quality      uint8
 	encrypted    bool
 	preproc      Preprocessor
+	denoiser     *RNNoiseDenoiser
+	inputGainDB  float64
+	inputGainLin float64
+	outClipState [2]float32
 
 	enc       codec.Encoder
 	speechDet *gopus.SpeechDetector
@@ -272,6 +280,12 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 	}
 
 	det, _ := gopus.NewSpeechDetector(codec.SampleRate)
+	nsLevel := cfg.NoiseSuppression
+	if nsLevel == "" {
+		nsLevel = storage.NoiseSuppressionOff
+	}
+	denoiser, _ := NewRNNoiseDenoiser(nsLevel)
+	inGainDB := clampFloat64(cfg.InputGainDB, minInputGainDB, maxInputGainDB)
 
 	return &TXProcessor{
 		mode:            mode,
@@ -286,6 +300,9 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 		quality:         quality,
 		encrypted:       cfg.Encrypted,
 		preproc:         cfg.Preprocessor,
+		denoiser:        denoiser,
+		inputGainDB:     inGainDB,
+		inputGainLin:    dbToLinear(inGainDB),
 		speechDet:       det,
 		seq:             vproto.NewVoiceSequence(1),
 		pktBuf:          make([]byte, vproto.MaxC2SVoiceDataSize),
@@ -313,7 +330,12 @@ func (p *TXProcessor) SetChannelAudio(c protocol.Codec, quality uint8, encrypted
 	if codecChanged {
 		p.clearPreRollLocked()
 		p.vadActive = false
+		p.autoOnsetStreak = 0
 		p.hangoverElapsed = 0
+		p.outClipState = [2]float32{}
+		if p.denoiser != nil {
+			p.denoiser.Reset()
+		}
 		if p.enc != nil {
 			_ = p.enc.Close()
 			p.enc = nil
@@ -380,17 +402,72 @@ func (p *TXProcessor) VADSettings() (mode storage.VADMode, sensitivity float64, 
 	return p.vadMode, p.vadSensitivity, p.vadThresholdDB, p.vadHangover
 }
 
-// ResetNoiseEstimate clears the adaptive noise floor and neural speech detector state (e.g. on mic switch).
+// ResetNoiseEstimate clears the adaptive noise floor, RNNoise state, and neural speech detector (e.g. on mic switch).
 func (p *TXProcessor) ResetNoiseEstimate() {
 	p.mu.Lock()
 	p.hasNoiseFloor = false
 	p.noiseFloorDB = -65.0
 	p.nonSpeechStreak = 0
+	p.autoOnsetStreak = 0
 	p.detFrames = 0
+	p.outClipState = [2]float32{}
+	if p.denoiser != nil {
+		p.denoiser.Reset()
+	}
 	if p.speechDet != nil {
 		p.speechDet.Reset()
 	}
 	p.mu.Unlock()
+}
+
+// SetNoiseSuppression updates the pure-Go RNNoise neural noise suppression level live (off|low|medium|high).
+func (p *TXProcessor) SetNoiseSuppression(level storage.NoiseSuppressionLevel) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.denoiser == nil {
+		d, err := NewRNNoiseDenoiser(level)
+		if err != nil {
+			return err
+		}
+		p.denoiser = d
+	} else if err := p.denoiser.SetLevel(level); err != nil {
+		return err
+	}
+	// Reset noise floor baseline when switching denoiser level so SNR adapts cleanly.
+	p.hasNoiseFloor = false
+	p.noiseFloorDB = -65.0
+	p.nonSpeechStreak = 0
+	p.autoOnsetStreak = 0
+	return nil
+}
+
+// NoiseSuppression returns the active RNNoise neural noise suppression level.
+func (p *TXProcessor) NoiseSuppression() storage.NoiseSuppressionLevel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.denoiser == nil {
+		return storage.NoiseSuppressionOff
+	}
+	return p.denoiser.Level()
+}
+
+// SetInputGainDB sets the post-VAD TX microphone trim gain in dB [-24, +24].
+func (p *TXProcessor) SetInputGainDB(db float64) {
+	if math.IsNaN(db) || math.IsInf(db, 0) {
+		return
+	}
+	clamped := clampFloat64(db, minInputGainDB, maxInputGainDB)
+	p.mu.Lock()
+	p.inputGainDB = clamped
+	p.inputGainLin = dbToLinear(clamped)
+	p.mu.Unlock()
+}
+
+// InputGainDB returns the active TX microphone trim gain in dB.
+func (p *TXProcessor) InputGainDB() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inputGainDB
 }
 
 // NoiseFloorDB returns the current estimated stationary noise floor in dBFS.
@@ -508,29 +585,59 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Stage 1: Pre-VAD cleanup (two-stage DSP runs 80Hz HPF only; custom single-stage runs Process).
+	// Stage 1: Pre-VAD cleanup & neural noise suppression.
+	// On OpusVoice mono channels, RNNoise (preceded by its 80 Hz HPF) runs continuously on every
+	// 20 ms frame so its RNN state stays warm and hangover tails stay whisper-quiet.
+	// On OpusMusic stereo channels, RNNoise is automatically bypassed so music is never stripped.
 	twoStage, isTwoStage := p.preproc.(TwoStagePreprocessor)
-	if isTwoStage {
+	isVoiceChannel := p.channelCodec == protocol.CodecOpusVoice
+	var (
+		rnnProb  float64
+		denoised bool
+	)
+	if isVoiceChannel && inputChannels == 1 && p.denoiser != nil && p.denoiser.Enabled() {
+		rnnProb, denoised = p.denoiser.ProcessMono20ms(pcm)
+	} else if isTwoStage && isVoiceChannel {
 		twoStage.ProcessPreVAD(pcm, inputChannels)
-	} else if p.preproc != nil {
+	} else if !isTwoStage && p.preproc != nil {
 		p.preproc.Process(pcm, inputChannels)
 	}
 
-	// Stage 2: Measure clean post-HPF levels, neural speech probability, and adaptive noise floor.
+	// Stage 2: Measure clean post-denoise/HPF levels, neural speech probability, and adaptive noise floor.
 	rmsDB, peakDB := ComputeAudioLevel(pcm)
 	frameStep := p.computeFrameStepLocked(now)
 	p.lastFrameTime = now
 
-	var speechProb float64
+	var gopusProb float64
 	if p.vadMode == storage.VADModeAuto && p.speechDet != nil {
 		mono := p.monoForDetectorLocked(pcm, inputChannels)
 		if prob, err := p.speechDet.AnalyzeFloat32(mono); err == nil {
-			speechProb = float64(prob)
+			gopusProb = float64(prob)
 		}
 		p.detFrames++
 	}
 
-	p.updateNoiseFloorLocked(rmsDB, speechProb)
+	// Fuse RNNoise's time-aligned speech probability with Opus's SpeechDetector when RNNoise is active.
+	// RNNoise responds immediately on speech end (avoiding sluggish tail extension), while both agree ~1.0 on speech.
+	speechProb := gopusProb
+	openProb := gopusProb
+	holdProb := gopusProb
+	if denoised {
+		if p.detFrames < autoVADWarmupFrames {
+			openProb = rnnProb
+			holdProb = rnnProb
+		} else {
+			openProb = 0.65*rnnProb + 0.35*gopusProb
+			holdProb = 0.80*rnnProb + 0.20*gopusProb
+		}
+		if p.vadActive {
+			speechProb = holdProb
+		} else {
+			speechProb = openProb
+		}
+	}
+
+	p.updateNoiseFloorLocked(rmsDB, speechProb, denoised)
 	snrDB := rmsDB - p.noiseFloorDB
 
 	blocked := p.inputMuted || p.outputMuted || !codec.IsOpusCodec(p.channelCodec)
@@ -564,7 +671,7 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 			wantTX = p.pttActive
 			p.clearPreRollLocked()
 		default: // CaptureModeVAD
-			wantTX, useVADPreRoll, fadeOutTail = p.evalVADLocked(rmsDB, snrDB, speechProb, frameStep)
+			wantTX, useVADPreRoll, fadeOutTail = p.evalVADLocked(rmsDB, snrDB, openProb, holdProb, denoised, frameStep)
 		}
 	}
 
@@ -618,16 +725,17 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	fadeInPending := startingBurst || p.fadedOutPrev
 	p.fadedOutPrev = false
 
-	// Stage 4: Flush buffered pre-roll onset frames (post-VAD AGC + fade-in on very first frame).
+	// Stage 4: Flush buffered pre-roll onset frames (post-VAD dynamics + user gain + fade-in on first frame).
 	if startingBurst && useVADPreRoll && p.preRollCount > 0 {
 		preFrames := p.collectPreRollLocked()
 		for _, pf := range preFrames {
 			nSamp := codec.FrameSamplesPerChannel * pf.chans
 			framePCM := p.dspBuf[:nSamp]
 			copy(framePCM, pf.pcm[:nSamp])
-			if isTwoStage {
+			if isTwoStage && isVoiceChannel {
 				twoStage.ProcessPostVAD(framePCM, pf.chans, true, speechProb, p.noiseFloorDB)
 			}
+			p.applyInputGainAndSoftClipLocked(framePCM, pf.chans, denoised)
 			if fadeInPending {
 				framePCM = p.copyWithFadeInLocked(framePCM, pf.chans)
 				fadeInPending = false
@@ -641,12 +749,16 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 		p.clearPreRollLocked()
 	}
 
-	// Stage 5: Apply post-VAD AGC & limiting + fade envelopes to current frame, then Opus encode.
+	// Stage 5: Apply post-VAD dynamics + user input gain + peak soft-clip + fade envelopes, then Opus encode.
 	curPCM := pcm
-	if isTwoStage {
+	needCopy := (isTwoStage && isVoiceChannel) || p.inputGainDB != 0 || denoised
+	if needCopy {
 		curPCM = p.dspBuf[:wantSamples]
 		copy(curPCM, pcm[:wantSamples])
-		twoStage.ProcessPostVAD(curPCM, inputChannels, true, speechProb, p.noiseFloorDB)
+		if isTwoStage && isVoiceChannel {
+			twoStage.ProcessPostVAD(curPCM, inputChannels, true, speechProb, p.noiseFloorDB)
+		}
+		p.applyInputGainAndSoftClipLocked(curPCM, inputChannels, denoised)
 	}
 	switch {
 	case fadeInPending && fadeOutTail:
@@ -702,20 +814,20 @@ func (p *TXProcessor) Close() error {
 	return nil
 }
 
-func (p *TXProcessor) evalVADLocked(rmsDB, snrDB, speechProb float64, frameStep time.Duration) (wantTX, usePreRoll, fadeOutTail bool) {
-	if p.vadMode == storage.VADModeAuto && p.speechDet != nil {
+func (p *TXProcessor) evalVADLocked(rmsDB, snrDB, openProb, holdProb float64, denoised bool, frameStep time.Duration) (wantTX, usePreRoll, fadeOutTail bool) {
+	if p.vadMode == storage.VADModeAuto && (p.speechDet != nil || denoised) {
 		sens := p.vadSensitivity
 		probOpen := 0.65 - 0.35*sens
 		snrOpen := 9.0 - 6.0*sens
 		probHold := probOpen * 0.55
 		snrHold := math.Max(2.0, snrOpen*0.45)
 		aboveFloor := rmsDB > autoVADMinFloorDB
-		warmed := p.detFrames >= autoVADWarmupFrames
+		warmed := denoised || p.detFrames >= autoVADWarmupFrames
 
 		if !p.vadActive {
-			neuralOpen := speechProb >= probOpen && snrDB >= snrOpen*0.5
+			neuralOpen := openProb >= probOpen && snrDB >= snrOpen*0.5
 			warmupFastOpen := !warmed && snrDB >= snrOpen+3.0 && rmsDB > -65.0
-			loudSpeechFastOpen := warmed && snrDB >= snrOpen+6.0 && speechProb >= probOpen*0.55 && rmsDB > -65.0
+			loudSpeechFastOpen := warmed && snrDB >= snrOpen+6.0 && openProb >= probOpen*0.55 && rmsDB > -65.0
 			if aboveFloor && (neuralOpen || warmupFastOpen || loudSpeechFastOpen) {
 				// Require 2 consecutive qualifying frames (40 ms) to reject isolated keyboard/mouse
 				// clicks; frame 1 is preserved in preRoll so zero onset audio is lost when frame 2 confirms.
@@ -735,7 +847,7 @@ func (p *TXProcessor) evalVADLocked(rmsDB, snrDB, speechProb float64, frameStep 
 		// Already active: require neural speech evidence (or moderate speech probability + clear SNR)
 		// to refresh hangover so a newly turned-on loud fan/white noise (prob ~0.01) can never lock VAD open;
 		// brief unvoiced consonants (40-150ms) are smoothly bridged by the 500ms hangover window.
-		if aboveFloor && (speechProb >= probHold || (speechProb >= probHold*0.5 && snrDB >= snrHold)) {
+		if aboveFloor && (holdProb >= probHold || (holdProb >= probHold*0.5 && snrDB >= snrHold)) {
 			p.hangoverElapsed = 0
 			return true, false, false
 		}
@@ -771,13 +883,32 @@ func (p *TXProcessor) advanceHangoverLocked(frameStep time.Duration) (wantTX, us
 	return false, false, false
 }
 
-func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64) {
-	if rmsDB <= -100.0 {
-		// Ignore digital silence so hardware SILENT frames don't drag noise floor to -120 dBFS.
+func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64, denoised bool) {
+	minClamp := -85.0
+	initClamp := -82.0
+	if denoised {
+		minClamp = -95.0
+		initClamp = -95.0
+	}
+	if rmsDB <= -118.0 {
+		// Exact digital silence: ignore raw hardware SILENT buffers, or gently drift toward
+		// the denoised floor when RNNoise suppresses a quiet room all the way to silence.
+		if denoised && !p.vadActive {
+			if !p.hasNoiseFloor {
+				p.noiseFloorDB = -92.0
+				p.hasNoiseFloor = true
+			} else {
+				p.noiseFloorDB += 0.10 * (-95.0 - p.noiseFloorDB)
+			}
+		}
+		return
+	}
+	if !denoised && rmsDB <= -100.0 {
+		// Ignore raw near-zero silence so hardware SILENT frames don't drag noise floor to -120 dBFS.
 		return
 	}
 	if !p.hasNoiseFloor {
-		p.noiseFloorDB = clampFloat64(rmsDB, -82.0, -40.0)
+		p.noiseFloorDB = clampFloat64(rmsDB, initClamp, -40.0)
 		p.hasNoiseFloor = true
 		return
 	}
@@ -786,7 +917,7 @@ func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64) {
 		p.noiseFloorDB += 0.25 * (rmsDB - p.noiseFloorDB)
 		p.nonSpeechStreak = 0
 	} else if !p.vadActive {
-		if p.vadMode == storage.VADModeAuto && p.speechDet != nil && p.detFrames >= autoVADWarmupFrames && speechProb < 0.20 {
+		if p.vadMode == storage.VADModeAuto && (denoised || (p.speechDet != nil && p.detFrames >= autoVADWarmupFrames)) && speechProb < 0.20 {
 			// Require >= 5 consecutive non-speech frames (~100 ms) so isolated keyboard clicks do not
 			// raise the floor, while a newly turned-on fan or AC adapts smoothly.
 			p.nonSpeechStreak++
@@ -803,7 +934,20 @@ func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64) {
 		p.nonSpeechStreak = 0
 	}
 
-	p.noiseFloorDB = clampFloat64(p.noiseFloorDB, -85.0, -35.0)
+	p.noiseFloorDB = clampFloat64(p.noiseFloorDB, minClamp, -35.0)
+}
+
+func (p *TXProcessor) applyInputGainAndSoftClipLocked(pcm []float32, chans int, denoised bool) {
+	if p.inputGainDB != 0 {
+		g := float32(p.inputGainLin)
+		for i := range pcm {
+			pcm[i] *= g
+		}
+	}
+	// Guard against near-full-scale clipping from user input gain or RNNoise STFT synthesis overshoot.
+	if p.inputGainDB > 0 || denoised {
+		codec.SoftClipFloat32(pcm, chans, p.outClipState[:chans])
+	}
 }
 
 func (p *TXProcessor) monoForDetectorLocked(pcm []float32, chans int) []float32 {

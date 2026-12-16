@@ -24,11 +24,12 @@ func (c *Client) newVoiceEngine() *voice.Engine {
 	enablePlay := c.cfg.Voice.Enabled && !c.cfg.Voice.DisablePlayback
 
 	return voice.NewEngine(voice.EngineConfig{
-		Settings:       settings,
-		DeviceManager:  c.cfg.Voice.DeviceManager,
-		EnableCapture:    voice.Bool(enableCap),
-		EnablePlayback:   voice.Bool(enablePlay),
-		DisableSpeechDSP: c.cfg.Voice.DisableSpeechDSP,
+		Settings:                settings,
+		DeviceManager:           c.cfg.Voice.DeviceManager,
+		EnableCapture:           voice.Bool(enableCap),
+		EnablePlayback:          voice.Bool(enablePlay),
+		DisableNoiseSuppression: c.cfg.Voice.DisableNoiseSuppression,
+		DisableSpeechDSP:        c.cfg.Voice.DisableSpeechDSP,
 		UIDResolver: func(clid protocol.ClientId) string {
 			if cl, ok := c.book.Client(clid); ok && cl.Uid != nil {
 				return string(*cl.Uid)
@@ -208,9 +209,19 @@ func (c *Client) SetVADMode(mode storage.VADMode, sensitivity float64) {
 	c.voice.SetVADMode(mode, sensitivity)
 }
 
-// SetSpeechDSP enables or disables the built-in TX HPF/AGC speech preprocessor.
+// SetSpeechDSP enables or disables the built-in TX upward/downward AGC speech preprocessor.
 func (c *Client) SetSpeechDSP(enabled bool) {
 	c.voice.SetSpeechDSP(enabled)
+}
+
+// SetNoiseSuppression updates the pure-Go RNNoise neural noise suppressor preset (off|low|medium|high).
+func (c *Client) SetNoiseSuppression(level storage.NoiseSuppressionLevel) error {
+	return c.voice.SetNoiseSuppression(level)
+}
+
+// SetInputGainDB sets the TX microphone trim gain in dB [-24, +24].
+func (c *Client) SetInputGainDB(db float64) {
+	c.voice.SetInputGainDB(db)
 }
 
 // SetPTT toggles Push-To-Talk state (turning off flushes an explicit TS3 end-of-stream packet).
