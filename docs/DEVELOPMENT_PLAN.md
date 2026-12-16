@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 5 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 ~ Milestone 6 — M0~M5 已完成，M6 主体已落地）
 
-截至 Milestone 5 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅），以及 M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）、`cmd/ts3cli` 全面纯 `service/` 化迁移（含 `/stats` 连接统计）与稳定性/并发/goroutine 泄露加固。全量 18 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）、`windows/amd64`/`linux/amd64`/`darwin/arm64` 交叉编译，以及真实 Linux TS3 `3.13.7` 服务端 `service/` + `cmd/ts3cli` 全链路联调均已通过：
+截至 Milestone 6 主体合入（`45b9ac1`），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的纯 Go 原生桌面客户端 `cmd/ts3gui`、离线试麦（`MicTester`）、本地提示音播放器（`SoundPlayer`）与传输/Jitter 丢包修复。M0~M5 已完成全量离线单测、三平台交叉编译与真实 Linux TS3 `3.13.7` 服务端联调；M6 已配套 AST 契约门禁与无 GPU 渲染回归单测（尚余 `.gitignore` 导致提示音 `.wav` 未入库等少量收尾项）：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
@@ -43,10 +43,11 @@
 | 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
 | 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、纯 Go RNNoise 降噪、Automatic/Manual VAD、TX 增益与下压限幅/AGC、PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + 非 Windows 占位 + Windows `github.com/moutend/go-wca` WASAPI）；`voice.Engine` 协调器（受 `wg` 追踪的防重入设备失效自动恢复） |
 | 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、按需异步通知等待查询（`FetchClientConnectionInfo`/`FetchServerConnectionInfo`/`FetchChannelDescription`/`FetchClientVariables`/`FetchServerVariables`）、语音生命周期与频道加密/编解码热切换、防抖合并及带 `524` 退避重试的硬件上报、非阻塞多订阅者强类型事件总线、指数退避自动重连与重连后 `Book`/`Voice`/静音状态重建 |
-| 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ 7 大纯 JSON `camelCase` DTO 服务（`ConnectionService`/`ChannelService`/`ChatService`/`VoiceService`/`IdentityService`/`BookmarkService`/`AudioDeviceService`）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
+| 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ 7 大纯 JSON `camelCase` DTO 服务（`ConnectionService`/`ChannelService`/`ChatService`/`VoiceService`/`IdentityService`/`BookmarkService`/`AudioDeviceService`，M6 增补 `StartMicTest`/`StopMicTest` 离线试麦、`PlaySound` 本地提示音与 `ConfigDir`）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
 | 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 已全面迁移为纯 `service/` 消费端（AST 静态导入单测守护零核心层耦合），覆盖全部离线管理子命令（`devices`/`identity`/`bookmark`/`settings`）、书签/持久化/一次性身份连接与完整在线 REPL（频道树、聊天/戳一戳、改状态、全套语音/RNNoise/VAD/PTT/Whisper 控制，以及新增 `/stats` `/net` 连接统计查询）；保留 `cmd/ts3login` 用于底层排查 |
+| 原生桌面客户端 | `cmd/ts3gui/` | 基于 `github.com/egoist/mygo`（`v0.11.1`）的 100% 纯 Go 零 CGO Native UI 桌面端：含 5 大视图（工作区/书签/身份/音频/设置）、自绘标题栏/频道树/多标签聊天/三态详情栏/语音底座/GPU 试麦电平条/延迟曲线/`Ctrl+K` 面板、16ms 批合并 `EventBridge` 与独立 20Hz `AudioLevelSignal`、系统托盘、全局快捷键、Windows 零 CGO `HoldKeyMonitor` 按住热键、29 类本地事件提示音，以及 AST 边界/去技术黑话文案/无 GPU 渲染契约测试 |
 
-### 2.1 M0~M5 真机实测结论与避坑记录（后续里程碑须知）
+### 2.1 M0~M6 实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
 2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited`、`notifyclientpoke` 以及 `getconnectioninfo` 返回的 `notifyconnectioninfo` 均经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
 3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 与 `book/` 均保持宽容解析。
@@ -55,6 +56,7 @@
 6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
 7. **`github.com/moutend/go-wca v0.3.0` Windows COM 实查避坑**：`v0.3.0` 中 `IMMDeviceEnumerator.GetDevice()` 与 `UnregisterEndpointNotificationCallback()` 返回 `E_NOTIMPL`，`AUDCLNT_E_*` 常量缺少高位 `0x88890000`、`IMMDevice.Activate` 误传 `&ctx`、`IMMDevice.GetId` 在失败分支解引用空指针、`PROPVARIANT.String()` 在空值崩溃且自带 `CoTaskMemFree`；`voice/audio/wasapi_windows.go` 已通过安全 VTable 封装与完整 HRESULT 常量彻底规避。
 8. **`ConnectionInfo` 访客权限差异（M5 实测确认）**：在真实 TS3 `3.13.7` 上，默认访客对自身执行 `getconnectioninfo` 可正常收到 `notifyconnectioninfo`（含服务端视角 C2S 丢包率与 `idle_time`），但无权调用 `serverrequestconnectioninfo`（服务端全局统计）；`ConnectionService.GetStats` 已设计为本地实时 `transport` + `voice RX` 指标必返、服务端客户端/全局统计按需 TTL 刷新并优雅降级（不因权限不足导致整体报错）。
+9. **`cmd/ts3gui` 嵌入式提示音 `.wav` 打包注意（M6 待收尾）**：`cmd/ts3gui/internal/sounds/sounds.go` 通过 `//go:embed assets/*.wav` 嵌入 29 个提示音，但根目录 `.gitignore` 全局忽略了 `*.wav`，导致 `assets/` 未随 `45b9ac1` 提交至远端仓库；新克隆环境直接构建 `cmd/ts3gui` 会触发 embed 匹配失败，后续需补充开源/自制提示音并放行该目录例外规则（或改为运行时可选加载）。
 
 ---
 
@@ -106,13 +108,14 @@
 ```text
 ts3client/
 ├── docs/
-│   └── DEVELOPMENT_PLAN.md    # 本文档
+│   ├── DEVELOPMENT_PLAN.md    # 本文档
+│   └── M6_GUI_DESIGN.md       # [M6] 纯 Go mygo 桌面客户端设计方案
 ├── tsdeclarations/            # 外部协议声明参考仓库（由 .gitignore 排除，供 tsgen 读取）
 ├── cmd/
 │   ├── tsgen/                 # [M1] 从 tsdeclarations 生成 protocol/ 与 book/ 代码
 │   ├── ts3login/              # [M0] 最小握手登录调试工具（保留用于底层排查）
 │   ├── ts3cli/                # [M2~M5] 完整无界面交互终端（覆盖状态、聊天、语音、书签）
-│   └── ts3gui/                # [M6] 基于 egoist/mygo 的跨平台桌面 GUI（后期开发）
+│   └── ts3gui/                # [M6] 基于 egoist/mygo 的纯 Go 零 CGO 原生桌面 GUI（主体已落地）
 ├── internal/
 │   ├── command/               # [M0] TS3 命令行编解码与转义
 │   ├── crypto/                # [M0] EAX / P-256 / Hashcash / ECQV License / RSA Puzzle
@@ -274,19 +277,27 @@ ts3client/
 
 ---
 
-### Milestone 6：基于 `egoist/mygo` 的桌面图形界面（基本功能全部完善后启动）
+### Milestone 6：基于 `egoist/mygo` 的纯 Go 原生桌面图形界面（`cmd/ts3gui/` + `service/` 扩展）— 🟡 主体已落地（`45b9ac1`）
 
-**目标**：在 M1~M5 全部稳定达标后，以极薄表现层接入 [`github.com/egoist/mygo`](https://github.com/egoist/mygo)，构建现代轻量的跨平台 TeamSpeak 客户端。
+**目标**：以极薄表现层接入 [`github.com/egoist/mygo`](https://github.com/egoist/mygo)（详见 [`docs/M6_GUI_DESIGN.md`](M6_GUI_DESIGN.md)），构建 100% 纯 Go、零 CGO、零 WebView 的现代轻量桌面 TeamSpeak 3 客户端。
 
-- **技术集成方向（届时细化 UI 方案）**
-  - 引入 `github.com/egoist/mygo`（纯 Go 零 CGO，采用系统原生 WebView2 / WKWebView / WebKitGTK 或原生 UI 模式）。
-  - 将 `service/` 各服务直接注册到 `mygo.Bind(...)`，通过 `mygo generate` 生成强类型前端调用客户端，并通过 `mygo.NewEvent(...)` 实时推送状态变更、说话指示灯和音量条电平。
-  - 利用 `mygo` 原生桌面能力实现：
-    - **系统托盘**：后台常驻、托盘菜单一键静音/闭麦/退出。
-    - **全局快捷键（Global Hotkeys）**：窗口失焦或游戏中依然可用的按键说话（PTT）、密语快捷键、一键闭麦/静音。
-- **核心视图规划**
-  - 主界面：左侧频道树与成员列表（实时蓝灯/红灯/静音/闭麦/离开状态）、右侧信息与多标签聊天区（服务器 / 频道 / 私聊）、顶部快捷工具栏。
-  - 弹窗/页面：连接与书签管理、身份管理（创建/安全等级挖矿进度/导入导出 `.ini`）、音频设置（输入输出设备、实时麦克风测试电平条、VAD 阈值滑块、PTT/密语按键绑定）。
+- **已完成交付（`45b9ac1`）**
+  1. **纯 Go `mygo` Native UI 架构与状态中心（`cmd/ts3gui/internal/{store,theme}/`）**：
+     - 采用 `github.com/egoist/mygo v0.11.1` 原生 GPU 绘制，进程内直接强类型调用 `service.App.*`，零 IPC 序列化与前端构建链；
+     - 实现 `AppStore`、`EventBridge`（16ms 批量合并频道/成员增量事件 + 独立 20Hz `AudioLevelSignal` 局部重绘）、`gui_prefs.json` 界面偏好持久化，以及深/浅色语义 Token、嵌入式 SVG 图标与去技术化中文文案表。
+  2. **完整 5 大视图与核心交互组件（`cmd/ts3gui/internal/{views,components}/`）**：
+     - 覆盖未连接欢迎页/已连接三栏工作区（`workspace_view`）、书签页（`bookmarks_view`）、身份与安全等级提升页（`identities_view`）、音频与试麦设置页（`audio_view`）、通用设置页（`settings_view`）；
+     - 配套自绘无边框标题栏、左侧导航栏、虚拟化频道树、多标签聊天与频道动态分离舞台、三态上下文详情栏（成员独立音量 0%~400% / 频道 / 服务器）、底部语音底座、GPU 实时试麦电平条、网络延迟气泡、`Ctrl+K` 快捷命令面板及各类业务弹窗。
+  3. **原生桌面集成与本地提示音（`cmd/ts3gui/internal/{desktop,sounds}/` + `service/`）**：
+     - 系统托盘（后台常驻、动态状态与快捷菜单）、`mygo.GlobalShortcut` 触发型全局热键、纯 Go 零 CGO `HoldKeyMonitor`（Windows 下支持键盘与鼠标侧键按下/松开 PTT/密语监听，非 Windows 提供 `holdkey_other.go` 占位）；
+     - 在 `service/` 增量扩展 `AudioDeviceService.StartMicTest`/`StopMicTest`（`service/mic_tester.go` 离线试麦与可选耳返）、`AudioDeviceService.PlaySound`（`service/sound_player.go` 本地 WAV 提示音播放，提前落地 M7 Sound Pack 基础能力）与 `ConfigDir` 字段；
+     - 同步修复 `transport/` Ping 丢包统计与握手细节（`ping_loss_test.go`）及 `voice/pipeline/` Jitter Buffer 丢包恢复（`jitter_loss_test.go`）。
+  4. **契约门禁与自动化测试**：
+     - `cmd/ts3gui/contract_test.go`：AST 静态导入守卫（仅允许依赖 `ts3client/service`）、AST 文案扫描守卫（禁止内部技术黑话泄露至 UI 控件）及基于 `ui.NewTester` 的无 GPU 全页面渲染测试；
+     - 配套 `components/stability_test.go`、`store/store_test.go`、`desktop/holdkey_test.go`、`sounds/sounds_test.go`、`service/mic_tester_test.go`、`service/sound_player_test.go`。
+- **M6 待收尾项**
+  - 修复 `.gitignore` 全局忽略 `*.wav` 导致 `cmd/ts3gui/internal/sounds/assets/*.wav` 未提交至仓库的问题（补充开源/自制提示音并添加例外规则，或改为运行时可选加载），确保全新克隆仓库后 `go build ./cmd/ts3gui` 与全量 `go test ./...` 通过。
+  - 补充 macOS / Linux 平台的音频采集播放后端（替换 `voice/audio/stub_other.go`）与按住型全局热键实现（替换 `holdkey_other.go`）。
 
 ---
 
@@ -296,7 +307,7 @@ ts3client/
 - **文件与图标传输（TCP FileTransfer，默认端口 30033）**：用户头像、服务器/频道图标本地缓存、频道文件浏览器上传与下载。
 - **服务器管理与权限系统**：频道增删改、踢人/封禁/移动成员、服务器组与频道组编辑、Token 密钥管理、完整权限列表查看与修改。
 - **多服务器标签页**：同时维持多个 `client.Client` 实例与独立语音焦点切换。
-- **高级音频 DSP**：回声消除（AEC）、环境降噪（NS/RNNoise）、本地语音提示音（Sound Pack）。
+- **高级音频 DSP 与音效包扩展**：回声消除（AEC）、自定义外部提示音包切换（纯 Go RNNoise 降噪已于 M4 完成，内置基础提示音播放已于 M6 提前落地）。
 - **历史协议兼容**：旧版 TS3 `< 3.1` 握手实测验证与 TeaSpeak 等第三方服务端细化适配。
 
 ---
@@ -309,7 +320,7 @@ ts3client/
 | 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | **Windows 已收敛（M4）**：基于 `github.com/moutend/go-wca v0.3.0` + 零锁 SPSC 环缓冲/帧池 + `AUTOCONVERTPCM`/原生回退 + 失效自动重连；macOS / Linux 后续沿用 `voice/audio` 抽象接口无改动扩展 |
 | UDP 乱序、丢包与 16-bit `PacketId`/`VId` 回绕 | 长时间通话或高负载命令断流、解密失败 | 为 `Command`/`CommandLow`/`Voice`/`VoiceWhisper` 编写 `0xFFFE -> 0x0002` 回绕边界单测与丢包乱序模糊测试 |
 | 服务端版本演进导致 `Messages.toml` 未收录的新字段/新消息 | 解析崩溃或断连 | `protocol/` 解析器默认宽容忽略未知字段与未知消息并输出 Debug 日志，绝不中断主循环 |
-| `mygo` 自身处于快速迭代期 | 后期 GUI 接入产生适配成本 | M1~M5 核心代码完全不引入 `mygo` 依赖，通过 `service/` 纯 DTO 接口彻底隔离 |
+| `mygo` 自身处于快速迭代期 | GUI 适配与升级成本 | M6 已锁定 `github.com/egoist/mygo v0.11.1` Native UI，且 `cmd/ts3gui/contract_test.go` 通过 AST 门禁保证核心 `service/` 与 `mygo` 零耦合 |
 
 ---
 
