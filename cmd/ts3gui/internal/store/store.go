@@ -47,31 +47,31 @@ const (
 
 // ChatMessage represents one message or poke card in a chat tab.
 type ChatMessage struct {
-	ID           uint64
-	At           time.Time
-	SenderID     uint16
-	SenderName   string
-	SenderUID    string
-	Text         string
-	IsSelf       bool
-	IsPoke       bool
-	IsSystem     bool
-	TargetMode   string
+	ID         uint64
+	At         time.Time
+	SenderID   uint16
+	SenderName string
+	SenderUID  string
+	Text       string
+	IsSelf     bool
+	IsPoke     bool
+	IsSystem   bool
+	TargetMode string
 }
 
 // ChatTab represents one tab (channel, server, or private message conversation).
 type ChatTab struct {
-	ID             string // "channel" | "server" | "pm:<uid-or-id>"
-	Title          string
-	Kind           string // service.ChatTargetChannel | ChatTargetServer | ChatTargetClient
-	PeerClientID   uint16
-	PeerUID        string
-	PeerName       string
-	Closable       bool
-	Unread         int
-	Messages       []ChatMessage
-	Draft          string
-	ListState      ui.ListState
+	ID           string // "channel" | "server" | "pm:<uid-or-id>"
+	Title        string
+	Kind         string // service.ChatTargetChannel | ChatTargetServer | ChatTargetClient
+	PeerClientID uint16
+	PeerUID      string
+	PeerName     string
+	Closable     bool
+	Unread       int
+	Messages     []ChatMessage
+	Draft        string
+	ListState    ui.ListState
 }
 
 // ActivityEntry represents a channel/server system event separated from chat text.
@@ -97,14 +97,15 @@ type SessionState struct {
 	ReconnectDelayMs int64
 	StatusBanner     string
 
-	Address      string
-	BookmarkID   string
-	BookmarkName string
+	Address          string
+	BookmarkID       string
+	BookmarkName     string
+	ConnectReq       *service.ConnectReq
 	OwnClientID      uint16
 	OwnChannelID     uint64
 	JoiningChannelID uint64
 	Revision         uint64
-	ReadyAt      time.Time
+	ReadyAt          time.Time
 
 	Server        service.ServerSummaryDTO
 	Tree          []service.ChannelTreeNodeDTO
@@ -169,18 +170,18 @@ func NewSessionState() *SessionState {
 	srvTab.ListState.FollowEnd = true
 
 	s := &SessionState{
-		State:           service.ConnectionStateDisconnected,
-		ChannelsByID:    make(map[uint64]service.ChannelDTO),
-		ClientsByID:     make(map[uint16]service.ClientDTO),
-		ClientsByCh:     make(map[uint64][]service.ClientDTO),
-		ServerGroups:    make(map[uint64]service.ServerGroupDTO),
-		ChannelGroups:   make(map[uint64]service.ChannelGroupDTO),
-		Talkers:           make(map[uint16]TalkerState),
-		TreeCollapsed:     make(map[uint64]bool),
-		TreeSelectedRow:   -1,
-		FilterSelectedRow: -1,
-		ChatTabs:          []*ChatTab{chTab, srvTab},
-		ActiveChatTabID: "channel",
+		State:              service.ConnectionStateDisconnected,
+		ChannelsByID:       make(map[uint64]service.ChannelDTO),
+		ClientsByID:        make(map[uint16]service.ClientDTO),
+		ClientsByCh:        make(map[uint64][]service.ClientDTO),
+		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
+		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
+		Talkers:            make(map[uint16]TalkerState),
+		TreeCollapsed:      make(map[uint64]bool),
+		TreeSelectedRow:    -1,
+		FilterSelectedRow:  -1,
+		ChatTabs:           []*ChatTab{chTab, srvTab},
+		ActiveChatTabID:    "channel",
 		Composing:          make(map[uint16]time.Time),
 		InspectorKind:      InspectServer,
 		ClientDetailsCache: make(map[uint16]service.ClientDetailDTO),
@@ -322,8 +323,9 @@ type AppStore struct {
 	// Persisted GUI preferences
 	Prefs GUIPrefs
 
-	// Session state bucketed by sessionId (M7 multi-server tab slot)
+	// Session state bucketed by sessionId (ordered multi-server tabs)
 	Sessions        map[string]*SessionState
+	SessionOrder    []string
 	ActiveSessionID string
 	DefaultSession  *SessionState
 
@@ -451,18 +453,140 @@ func (s *AppStore) Session() *SessionState {
 	return s.DefaultSession
 }
 
+// DisplayTitle returns a user-friendly server label for tabs and banners.
+func (s *SessionState) DisplayTitle() string {
+	if s == nil {
+		return "语音服务器"
+	}
+	if s.Server.Name != "" {
+		return s.Server.Name
+	}
+	if s.BookmarkName != "" {
+		return s.BookmarkName
+	}
+	if s.Address != "" {
+		return s.Address
+	}
+	return "连接中…"
+}
+
 // SessionByID returns or creates a session bucket for sessionID.
 func (s *AppStore) SessionByID(sessionID string) *SessionState {
 	if sessionID == "" {
 		return s.Session()
 	}
 	if sess, ok := s.Sessions[sessionID]; ok && sess != nil {
+		if !slices.Contains(s.SessionOrder, sessionID) {
+			s.SessionOrder = append(s.SessionOrder, sessionID)
+		}
 		return sess
 	}
 	sess := NewSessionState()
 	sess.SessionID = sessionID
 	s.Sessions[sessionID] = sess
+	s.SessionOrder = append(s.SessionOrder, sessionID)
 	return sess
+}
+
+// SessionTabs returns all retained server tabs in display order.
+func (s *AppStore) SessionTabs() []*SessionState {
+	tabs := make([]*SessionState, 0, len(s.SessionOrder))
+	seen := make(map[string]bool, len(s.SessionOrder))
+	for _, id := range s.SessionOrder {
+		if sess, ok := s.Sessions[id]; ok && sess != nil {
+			tabs = append(tabs, sess)
+			seen[id] = true
+		}
+	}
+	if len(seen) < len(s.Sessions) {
+		extra := make([]string, 0, len(s.Sessions)-len(seen))
+		for id, sess := range s.Sessions {
+			if sess != nil && !seen[id] {
+				extra = append(extra, id)
+			}
+		}
+		slices.Sort(extra)
+		for _, id := range extra {
+			tabs = append(tabs, s.Sessions[id])
+		}
+	}
+	return tabs
+}
+
+// HasSelectedSession reports whether a retained server tab is currently selected.
+func (s *AppStore) HasSelectedSession() bool {
+	if s.ActiveSessionID == "" {
+		return false
+	}
+	sess, ok := s.Sessions[s.ActiveSessionID]
+	return ok && sess != nil
+}
+
+// LiveSession returns the currently connected or reconnecting session across all tabs, if any.
+func (s *AppStore) LiveSession() *SessionState {
+	if cur := s.Session(); cur != nil &&
+		(cur.State == service.ConnectionStateConnected || cur.State == service.ConnectionStateReconnecting) {
+		return cur
+	}
+	for _, id := range s.SessionOrder {
+		if sess, ok := s.Sessions[id]; ok && sess != nil &&
+			(sess.State == service.ConnectionStateConnected || sess.State == service.ConnectionStateReconnecting) {
+			return sess
+		}
+	}
+	for _, sess := range s.Sessions {
+		if sess != nil && (sess.State == service.ConnectionStateConnected || sess.State == service.ConnectionStateReconnecting) {
+			return sess
+		}
+	}
+	return nil
+}
+
+func (s *AppStore) markSessionDisconnected(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	sess.State = service.ConnectionStateDisconnected
+	sess.Connecting = false
+	sess.StatusBanner = ""
+	sess.ReadyAt = time.Time{}
+	sess.Talkers = make(map[uint16]TalkerState)
+}
+
+func (s *AppStore) removeSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	delete(s.Sessions, sessionID)
+	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {
+		return id == sessionID
+	})
+}
+
+func (s *AppStore) replaceSessionTabID(oldID, newID string) {
+	if oldID == "" || newID == "" || oldID == newID {
+		return
+	}
+	oldIdx := slices.Index(s.SessionOrder, oldID)
+	if oldIdx < 0 {
+		delete(s.Sessions, oldID)
+		return
+	}
+	// Remove any duplicate newID already appended by event callbacks, then put newID into oldID's slot.
+	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {
+		return id == newID
+	})
+	oldIdx = slices.Index(s.SessionOrder, oldID)
+	if oldIdx >= 0 {
+		s.SessionOrder[oldIdx] = newID
+	} else {
+		s.SessionOrder = append(s.SessionOrder, newID)
+	}
+	delete(s.Sessions, oldID)
 }
 
 // IsConnected reports whether the active session is currently connected.

@@ -198,7 +198,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
-		if p.SessionID != "" {
+		if p.SessionID != "" && p.NewState != service.ConnectionStateDisconnected {
 			s.ActiveSessionID = p.SessionID
 		}
 		sess.State = p.NewState
