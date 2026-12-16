@@ -58,6 +58,9 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 		}
 	}
 
+	// Stop any active offline microphone test before opening session voice streams.
+	s.app.stopMicTest()
+
 	// Reject conflicting explicit identity sources.
 	explicitSources := 0
 	if req.Ephemeral {
@@ -324,6 +327,7 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 		unsubClient:      unsub,
 		forwardDone:      make(chan struct{}),
 		lastClientConnAt: make(map[uint16]time.Time),
+		lastClientVarsAt: make(map[uint16]time.Time),
 	}
 
 	s.app.sessMu.Lock()
@@ -580,6 +584,19 @@ func (s *ConnectionService) GetStats(ctx context.Context, req GetConnectionStats
 	}, nil
 }
 
+func shouldRefreshClientVars(sess *activeSession, clientID uint16, ttl time.Duration) bool {
+	now := time.Now()
+	sess.statsMu.Lock()
+	defer sess.statsMu.Unlock()
+	if ttl > 0 {
+		if last, ok := sess.lastClientVarsAt[clientID]; ok && now.Sub(last) < ttl {
+			return false
+		}
+	}
+	sess.lastClientVarsAt[clientID] = now
+	return true
+}
+
 func shouldRefreshClientConn(sess *activeSession, clientID uint16, ttl time.Duration) bool {
 	now := time.Now()
 	sess.statsMu.Lock()
@@ -686,6 +703,8 @@ func (s *ConnectionService) UpdateSettings(_ context.Context, req UpdateSettings
 	}
 	if sess, _ := s.app.currentSession(""); sess != nil {
 		_ = sess.cli.ApplyAudioSettings(fresh.Audio)
+	} else {
+		s.app.syncMicTestSettings(fresh.Audio)
 	}
 	return SettingsResp{
 		ConfigDir: s.app.store.Dir(),
@@ -708,6 +727,8 @@ func (s *ConnectionService) SetSetting(_ context.Context, req SetSettingReq) (Se
 	if strings.HasPrefix(strings.ToLower(key), "audio.") {
 		if sess, _ := s.app.currentSession(""); sess != nil {
 			_ = sess.cli.ApplyAudioSettings(updated.Audio)
+		} else {
+			s.app.syncMicTestSettings(updated.Audio)
 		}
 	}
 	return SettingsResp{
@@ -724,6 +745,8 @@ func (s *ConnectionService) ResetSettings(_ context.Context, _ ResetSettingsReq)
 	}
 	if sess, _ := s.app.currentSession(""); sess != nil {
 		_ = sess.cli.ApplyAudioSettings(def.Audio)
+	} else {
+		s.app.syncMicTestSettings(def.Audio)
 	}
 	return SettingsResp{
 		ConfigDir: s.app.store.Dir(),

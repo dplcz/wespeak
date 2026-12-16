@@ -1,0 +1,247 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/internal/ts3mock"
+	"ts3client/service"
+)
+
+func TestGUIPrefsPersistenceRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	p := DefaultGUIPrefs()
+	p.ThemeMode = theme.ModeLight
+	p.MinimizeToTray = false
+	p.LeftSplitWidth = 310
+	p.LastQuickAddress = "voice.example.invalid:9987"
+	p.ShowWindowHotkey = "CmdOrCtrl+Shift+V"
+
+	if err := SaveGUIPrefs(dir, p); err != nil {
+		t.Fatalf("SaveGUIPrefs: %v", err)
+	}
+	got := LoadGUIPrefs(dir)
+	if got.ThemeMode != theme.ModeLight || got.MinimizeToTray || got.LeftSplitWidth != 310 ||
+		got.LastQuickAddress != "voice.example.invalid:9987" || got.ShowWindowHotkey != "CmdOrCtrl+Shift+V" {
+		t.Fatalf("loaded prefs mismatch: %+v", got)
+	}
+
+	// Verify explicit v2 MinimizeToTray=true is preserved.
+	p.MinimizeToTray = true
+	if err := SaveGUIPrefs(dir, p); err != nil {
+		t.Fatalf("SaveGUIPrefs v2: %v", err)
+	}
+	got2 := LoadGUIPrefs(dir)
+	if !got2.MinimizeToTray {
+		t.Fatal("expected explicit v2 MinimizeToTray=true to persist")
+	}
+
+	// Verify legacy v0 gui_prefs.json without prefsVersion migrates MinimizeToTray to false.
+	legacyDir := t.TempDir()
+	if err := SaveGUIPrefs(legacyDir, DefaultGUIPrefs()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, prefsFileName), []byte(`{"themeMode":"dark","minimizeToTray":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := LoadGUIPrefs(legacyDir)
+	if migrated.MinimizeToTray || !migrated.EnableSoundEffects || migrated.PrefsVersion != currentPrefsVersion {
+		t.Fatalf("unexpected migrated legacy prefs: %+v", migrated)
+	}
+}
+
+func TestAppStoreAndEventBridgeEndToEndWithMockServer(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	mockAudio.SetFrameInterval(5 * time.Millisecond)
+	mockAudio.SetAmplitude(0.2)
+
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:          t.TempDir(),
+		DeviceManager:      mockAudio,
+		AudioLevelInterval: 10 * time.Millisecond,
+		ServerStatsTTL:     -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	var uiMu sync.Mutex
+	st := NewAppStore(app)
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	st.Bootstrap()
+
+	bridge := NewEventBridge(st)
+	bridge.Start()
+	defer bridge.Stop()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			uiMu.Lock()
+			ok := cond()
+			uiMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s", desc)
+	}
+
+	// 1. Offline mic test updates isolated 20Hz audio level slot without touching connection state.
+	uiMu.Lock()
+	st.StartMicTest()
+	uiMu.Unlock()
+	waitUntil("offline mic test running and level received", func() bool {
+		return st.MicTest.Running && st.AudioLevel().RMSDB > -110
+	})
+	uiMu.Lock()
+	st.StopMicTest()
+	uiMu.Unlock()
+	waitUntil("offline mic test stopped", func() bool {
+		return !st.MicTest.Running
+	})
+
+	// 2. Quick connect to mock TS3 server -> EventReady + ChannelTreeSnapshot populate store.
+	uiMu.Lock()
+	st.QuickConnect.Address = srv.Addr()
+	st.QuickConnect.Nickname = "GuiTester"
+	st.QuickConnect.AutoReconnect = false
+	st.ConnectQuick()
+	uiMu.Unlock()
+
+	waitUntil("connected and tree populated", func() bool {
+		return st.IsConnected() && len(st.Session().ChannelsByID) >= 3 && len(st.Session().ClientsByID) >= 2
+	})
+
+	// 3. Join password-protected channel: wrong password populates modal error; right password succeeds.
+	var lockedCh service.ChannelDTO
+	uiMu.Lock()
+	for _, ch := range st.Session().ChannelsByID {
+		if ch.HasPassword {
+			lockedCh = ch
+			break
+		}
+	}
+	if lockedCh.ID == 0 {
+		uiMu.Unlock()
+		t.Fatal("expected a password-protected channel in ts3mock")
+	}
+	st.RequestJoinChannel(lockedCh)
+	if !st.ChannelPasswordModal.Open {
+		uiMu.Unlock()
+		t.Fatal("expected ChannelPasswordModal to open for locked channel")
+	}
+	st.JoinChannel(lockedCh.ID, "wrong-pw")
+	uiMu.Unlock()
+
+	waitUntil("wrong channel password error shown", func() bool {
+		return !st.ChannelPasswordModal.Submitting && st.ChannelPasswordModal.Error == "密码不正确，请重新输入"
+	})
+
+	uiMu.Lock()
+	st.JoinChannel(lockedCh.ID, "secret")
+	uiMu.Unlock()
+	waitUntil("joined locked channel", func() bool {
+		return !st.ChannelPasswordModal.Open && st.Session().OwnChannelID == lockedCh.ID
+	})
+
+	// 4. Multi-tab chat + ring buffer bounding + Poke card + Talking indicator.
+	uiMu.Lock()
+	sess := st.Session()
+	st.ApplyEvent(service.Event{
+		Name:      service.EventPoke,
+		SessionID: sess.SessionID,
+		At:        time.Now(),
+		Payload: service.PokeEvent{
+			SessionID:   sess.SessionID,
+			InvokerID:   2,
+			InvokerName: "Alice",
+			Message:     "开黑啦",
+		},
+	})
+	st.ApplyEvent(service.Event{
+		Name:      service.EventClientTalkingChanged,
+		SessionID: sess.SessionID,
+		Payload: service.ClientTalkingChangedEvent{
+			SessionID:  sess.SessionID,
+			ClientID:   2,
+			ClientName: "Alice",
+			Talking:    true,
+			Whispering: true,
+		},
+	})
+	if !sess.Talkers[2].Talking || !sess.Talkers[2].Whispering {
+		uiMu.Unlock()
+		t.Fatalf("expected Alice talker state talking+whispering, got %+v", sess.Talkers[2])
+	}
+	if len(st.PendingToasts) == 0 || st.PendingToasts[len(st.PendingToasts)-1].ActionLabel != "回戳" {
+		uiMu.Unlock()
+		t.Fatalf("expected poke toast with 回戳 action, got %+v", st.PendingToasts)
+	}
+
+	// Test 500-message ring buffer cap on PM tab.
+	pmTab := sess.EnsurePMTab(2, "aliceUID123=", "Alice")
+	for i := 0; i < MaxChatMessagesPerTab+35; i++ {
+		st.AppendMessage(sess, pmTab, ChatMessage{SenderID: 2, SenderName: "Alice", Text: "msg"})
+	}
+	if len(pmTab.Messages) != MaxChatMessagesPerTab {
+		uiMu.Unlock()
+		t.Fatalf("expected ring buffer cap %d, got %d", MaxChatMessagesPerTab, len(pmTab.Messages))
+	}
+	uiMu.Unlock()
+
+	// 5. Voice mute / deafen toggles & Bookmark save current server.
+	uiMu.Lock()
+	st.ToggleInputMute()
+	st.SaveCurrentServerAsBookmark()
+	uiMu.Unlock()
+	waitUntil("input muted and bookmark saved", func() bool {
+		return st.Voice.InputMuted && len(st.Bookmarks) >= 1
+	})
+
+	// 6. Disconnect cleanly.
+	uiMu.Lock()
+	st.Disconnect()
+	uiMu.Unlock()
+	waitUntil("disconnected cleanly", func() bool {
+		return !st.IsConnected() && st.ActiveSessionID == ""
+	})
+}
+
+func TestFriendlyErrorPlainLanguage(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&service.Error{Code: service.ErrCodeTS3InvalidPassword}, "密码不正确，请重新输入"},
+		{&service.Error{Code: service.ErrCodeTS3Flooding, RetryAfterMs: 2500}, "操作过于频繁，请 3 秒后再试"},
+		{&service.Error{Code: service.ErrCodeTS3PermissionDenied}, "没有执行此操作的权限"},
+		{&service.Error{Code: service.ErrCodeAudioUnavailable}, "未检测到可用音频设备"},
+		{errors.New("raw internal err"), "操作未能完成，请稍后重试"},
+	}
+	for _, tc := range cases {
+		if got := theme.FriendlyError(tc.err); got != tc.want {
+			t.Errorf("FriendlyError(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+	// Ensure context cancellation is friendly.
+	if got := theme.FriendlyError(&service.Error{Code: service.ErrCodeCanceled, Cause: context.Canceled}); got != "操作已取消" {
+		t.Errorf("unexpected canceled copy: %q", got)
+	}
+}

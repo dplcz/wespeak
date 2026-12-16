@@ -104,6 +104,7 @@ type JitterBuffer struct {
 	lastReceivedSeq uint16
 	hasReceivedSeq  bool
 	consecutiveLoss int
+	pendingLoss     uint64
 
 	buf   map[uint16]JitterPacket
 	stats JitterStats
@@ -126,6 +127,7 @@ func (jb *JitterBuffer) Reset() {
 	jb.priming = false
 	jb.primeTicks = 0
 	jb.consecutiveLoss = 0
+	jb.pendingLoss = 0
 	jb.hasReceivedSeq = false
 }
 
@@ -151,6 +153,7 @@ func (jb *JitterBuffer) Push(pkt JitterPacket) {
 		jb.priming = true
 		jb.primeTicks = 0
 		jb.consecutiveLoss = 0
+		jb.pendingLoss = 0
 		jb.nextSeq = pkt.VoiceID
 		jb.buf[pkt.VoiceID] = pkt
 		return
@@ -180,6 +183,7 @@ func (jb *JitterBuffer) Push(pkt JitterPacket) {
 		jb.priming = true
 		jb.primeTicks = 0
 		jb.consecutiveLoss = 0
+		jb.pendingLoss = 0
 		jb.nextSeq = pkt.VoiceID
 		jb.buf[pkt.VoiceID] = pkt
 		return
@@ -219,6 +223,10 @@ func (jb *JitterBuffer) Pop() PopResult {
 			jb.Reset()
 			return PopResult{Kind: PopEndOfStream, Packet: pkt}
 		}
+		if jb.pendingLoss > 0 {
+			jb.stats.PacketsLost += jb.pendingLoss
+			jb.pendingLoss = 0
+		}
 		jb.stats.PacketsPlayed++
 		jb.cleanStreak++
 		// Gradually tighten adaptive buffer depth after sustained clean delivery (~2s = 100 frames).
@@ -229,14 +237,16 @@ func (jb *JitterBuffer) Pop() PopResult {
 		return PopResult{Kind: PopPacket, Packet: pkt}
 	}
 
-	// Current expected frame is missing.
-	jb.stats.PacketsLost++
+	// Current expected frame is missing. Hold tentative loss in pendingLoss until a later real
+	// packet arrives so end-of-speech silence tailing off without EOS is never miscounted as loss.
 	jb.cleanStreak = 0
 	jb.bumpTargetDepth()
 
 	// Check if the immediate next packet is already buffered and carries Opus in-band FEC (LBRR).
 	nextID := jb.nextSeq + 1
 	if nextPkt, ok := jb.buf[nextID]; ok && !nextPkt.EndOfStream && codec.PacketHasFEC(nextPkt.Data) {
+		jb.stats.PacketsLost += jb.pendingLoss + 1
+		jb.pendingLoss = 0
 		jb.nextSeq++
 		jb.consecutiveLoss++
 		jb.stats.FECRecovered++
@@ -256,11 +266,14 @@ func (jb *JitterBuffer) Pop() PopResult {
 	jb.consecutiveLoss++
 	if jb.consecutiveLoss > jb.cfg.MaxPLCFrames {
 		if len(jb.buf) == 0 {
+			// Speech burst ended cleanly without an EOS packet; discard trailing fadeout ticks.
 			jb.Reset()
 			return PopResult{Kind: PopSilence}
 		}
 		// Jump forward to the earliest buffered packet so we don't stall behind a long burst loss.
 		if earliest, ok := jb.earliestSeq(); ok {
+			jb.stats.PacketsLost += jb.pendingLoss + 1
+			jb.pendingLoss = 0
 			jb.nextSeq = earliest
 			jb.consecutiveLoss = 0
 			pkt := jb.buf[earliest]
@@ -275,6 +288,7 @@ func (jb *JitterBuffer) Pop() PopResult {
 		}
 	}
 
+	jb.pendingLoss++
 	jb.nextSeq++
 	jb.stats.PLCCount++
 	return PopResult{Kind: PopPLC}

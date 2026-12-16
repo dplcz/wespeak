@@ -73,6 +73,11 @@ type App struct {
 	devMgr     audio.DeviceManager
 	ownsDevMgr bool
 
+	micTestMu sync.Mutex
+	micTest   *micTester
+
+	soundPlayer *soundPlayer
+
 	sessMu  sync.RWMutex
 	session *activeSession
 	sessSeq atomic.Uint64
@@ -108,6 +113,7 @@ type activeSession struct {
 
 	statsMu            sync.Mutex
 	lastClientConnAt   map[uint16]time.Time
+	lastClientVarsAt   map[uint16]time.Time
 	lastServerConnAt   time.Time
 	lastServerVarsAt   time.Time
 }
@@ -148,6 +154,7 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.Identity = &IdentityService{app: app}
 	app.Bookmark = &BookmarkService{app: app}
 	app.AudioDevice = &AudioDeviceService{app: app}
+	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
 }
 
@@ -196,6 +203,11 @@ func (a *App) Close() error {
 	sess := a.session
 	a.session = nil
 	a.sessMu.Unlock()
+
+	a.stopMicTest()
+	if a.soundPlayer != nil {
+		a.soundPlayer.Close()
+	}
 
 	var firstErr error
 	if sess != nil {

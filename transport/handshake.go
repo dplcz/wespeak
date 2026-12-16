@@ -159,7 +159,7 @@ func (c *Client) sendAndWaitInit1(ctx context.Context, wire []byte) (*packet.Ini
 	resend := time.NewTicker(500 * time.Millisecond)
 	defer resend.Stop()
 
-	if err := c.writeRaw(wire, false); err != nil {
+	if err := c.writeInitRaw(wire); err != nil {
 		return nil, err
 	}
 	for {
@@ -167,7 +167,7 @@ func (c *Client) sendAndWaitInit1(ctx context.Context, wire []byte) (*packet.Ini
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-resend.C:
-			if err := c.writeRaw(wire, false); err != nil {
+			if err := c.writeInitRaw(wire); err != nil {
 				return nil, err
 			}
 		case pkt := <-c.handshakeCh:
@@ -186,7 +186,7 @@ func (c *Client) sendAndWaitInit3(ctx context.Context, wire []byte) (*packet.Ini
 	resend := time.NewTicker(500 * time.Millisecond)
 	defer resend.Stop()
 
-	if err := c.writeRaw(wire, false); err != nil {
+	if err := c.writeInitRaw(wire); err != nil {
 		return nil, err
 	}
 	for {
@@ -194,7 +194,7 @@ func (c *Client) sendAndWaitInit3(ctx context.Context, wire []byte) (*packet.Ini
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-resend.C:
-			if err := c.writeRaw(wire, false); err != nil {
+			if err := c.writeInitRaw(wire); err != nil {
 				return nil, err
 			}
 		case pkt := <-c.handshakeCh:
@@ -216,7 +216,7 @@ func (c *Client) sendAndWaitInitIvExpand(ctx context.Context, wire []byte) (*pac
 	resend := time.NewTicker(700 * time.Millisecond)
 	defer resend.Stop()
 
-	if err := c.writeRaw(wire, false); err != nil {
+	if err := c.writeInitRaw(wire); err != nil {
 		return nil, nil, err
 	}
 	for {
@@ -224,7 +224,7 @@ func (c *Client) sendAndWaitInitIvExpand(ctx context.Context, wire []byte) (*pac
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
 		case <-resend.C:
-			if err := c.writeRaw(wire, false); err != nil {
+			if err := c.writeInitRaw(wire); err != nil {
 				return nil, nil, err
 			}
 		case pkt := <-c.handshakeCh:

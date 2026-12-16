@@ -1,0 +1,964 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
+
+	"ts3client/cmd/ts3gui/internal/sounds"
+	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/service"
+)
+
+// Page identifies an L1 primary navigation destination.
+type Page string
+
+const (
+	PageWorkspace  Page = "workspace"
+	PageBookmarks  Page = "bookmarks"
+	PageIdentities Page = "identities"
+	PageAudio      Page = "audio"
+	PageSettings   Page = "settings"
+)
+
+// InspectorKind determines which contextual view the right inspector renders.
+type InspectorKind int
+
+const (
+	InspectNone InspectorKind = iota
+	InspectClient
+	InspectChannel
+	InspectServer
+)
+
+const (
+	MaxChatMessagesPerTab = 500
+	MaxActivityEntries    = 300
+	MaxPingSamples        = 60
+)
+
+// ChatMessage represents one message or poke card in a chat tab.
+type ChatMessage struct {
+	ID           uint64
+	At           time.Time
+	SenderID     uint16
+	SenderName   string
+	SenderUID    string
+	Text         string
+	IsSelf       bool
+	IsPoke       bool
+	IsSystem     bool
+	TargetMode   string
+}
+
+// ChatTab represents one tab (channel, server, or private message conversation).
+type ChatTab struct {
+	ID             string // "channel" | "server" | "pm:<uid-or-id>"
+	Title          string
+	Kind           string // service.ChatTargetChannel | ChatTargetServer | ChatTargetClient
+	PeerClientID   uint16
+	PeerUID        string
+	PeerName       string
+	Closable       bool
+	Unread         int
+	Messages       []ChatMessage
+	Draft          string
+	ListState      ui.ListState
+}
+
+// ActivityEntry represents a channel/server system event separated from chat text.
+type ActivityEntry struct {
+	ID      uint64
+	At      time.Time
+	Summary string
+	Kind    string // "join" | "leave" | "move" | "channel" | "server" | "warn"
+}
+
+// TalkerState tracks live speaking/whispering state for one visible client.
+type TalkerState struct {
+	Talking    bool
+	Whispering bool
+}
+
+// SessionState holds all live state for one TS3 server session (bucketed by sessionId for M7 multi-server tabs).
+type SessionState struct {
+	SessionID        string
+	State            string // disconnected | connecting | connected | reconnecting
+	Connecting       bool
+	ReconnectAttempt int
+	ReconnectDelayMs int64
+	StatusBanner     string
+
+	Address      string
+	BookmarkID   string
+	BookmarkName string
+	OwnClientID      uint16
+	OwnChannelID     uint64
+	JoiningChannelID uint64
+	Revision         uint64
+	ReadyAt      time.Time
+
+	Server        service.ServerSummaryDTO
+	Tree          []service.ChannelTreeNodeDTO
+	TreeGen       uint64
+	ChannelsByID  map[uint64]service.ChannelDTO
+	ClientsByID   map[uint16]service.ClientDTO
+	ClientsByCh   map[uint64][]service.ClientDTO
+	ServerGroups  map[uint64]service.ServerGroupDTO
+	ChannelGroups map[uint64]service.ChannelGroupDTO
+	Talkers       map[uint16]TalkerState
+
+	// Channel tree UI state
+	ChannelFilter     string
+	TreeOutline       ui.OutlineState[string]
+	TreeSelectedRow   int
+	FilterOutline     ui.OutlineState[string]
+	FilterSelectedRow int
+	FilterGen         uint64
+	LastFilterQuery   string
+	LastFilterTreeGen uint64
+	TreeCollapsed     map[uint64]bool
+	TreeInitialized   bool
+
+	// Multi-tab chat + separate activity feed
+	ChatTabs         []*ChatTab
+	ActiveChatTabID  string
+	ShowActivityFeed bool
+	ActivityFeed     []ActivityEntry
+	ActivityList     ui.ListState
+	Composing        map[uint16]time.Time
+
+	// Right contextual inspector & context menu state
+	InspectorKind       InspectorKind
+	InspectClientID     uint16
+	InspectChannelID    uint64
+	ClientDetail        *service.ClientDetailDTO
+	ClientDetailsCache  map[uint16]service.ClientDetailDTO
+	ChannelDetail       *service.ChannelDetailDTO
+	ClientContextMenuID uint16
+
+	// Telemetry
+	LatestStats *service.ConnectionStatsDTO
+	PingHistory []float64
+	NetMoreOpen bool
+}
+
+// NewSessionState initializes an empty session container with default Channel and Server chat tabs.
+func NewSessionState() *SessionState {
+	chTab := &ChatTab{
+		ID:       "channel",
+		Title:    "当前频道",
+		Kind:     service.ChatTargetChannel,
+		Closable: false,
+	}
+	chTab.ListState.FollowEnd = true
+	srvTab := &ChatTab{
+		ID:       "server",
+		Title:    "服务器",
+		Kind:     service.ChatTargetServer,
+		Closable: false,
+	}
+	srvTab.ListState.FollowEnd = true
+
+	s := &SessionState{
+		State:           service.ConnectionStateDisconnected,
+		ChannelsByID:    make(map[uint64]service.ChannelDTO),
+		ClientsByID:     make(map[uint16]service.ClientDTO),
+		ClientsByCh:     make(map[uint64][]service.ClientDTO),
+		ServerGroups:    make(map[uint64]service.ServerGroupDTO),
+		ChannelGroups:   make(map[uint64]service.ChannelGroupDTO),
+		Talkers:           make(map[uint16]TalkerState),
+		TreeCollapsed:     make(map[uint64]bool),
+		TreeSelectedRow:   -1,
+		FilterSelectedRow: -1,
+		ChatTabs:          []*ChatTab{chTab, srvTab},
+		ActiveChatTabID: "channel",
+		Composing:          make(map[uint16]time.Time),
+		InspectorKind:      InspectServer,
+		ClientDetailsCache: make(map[uint16]service.ClientDetailDTO),
+	}
+	s.ActivityList.FollowEnd = true
+	return s
+}
+
+// QuickConnectForm holds Welcome page & Quick Connect modal inputs.
+type QuickConnectForm struct {
+	Address          string
+	Nickname         string
+	IdentityID       string
+	ServerPassword   string
+	DefaultChannel   string
+	ChannelPassword  string
+	DefaultToken     string
+	AutoSubscribeAll bool
+	AutoReconnect    bool
+	AdvancedOpen     bool
+	Error            string
+}
+
+// BookmarkModalState drives Create/Edit Bookmark modal.
+type BookmarkModalState struct {
+	Open               bool
+	EditingID          string
+	Name               string
+	Address            string
+	Nickname           string
+	IdentityID         string
+	ServerPassword     string
+	HasServerPassword  bool
+	DefaultChannel     string
+	ChannelPassword    string
+	HasChannelPassword bool
+	DefaultToken       string
+	HasDefaultToken    bool
+	AutoSubscribeAll   bool
+	Notes              string
+	Error              string
+}
+
+// ChannelPasswordModalState drives password entry when joining a locked channel.
+type ChannelPasswordModalState struct {
+	Open        bool
+	ChannelID   uint64
+	ChannelName string
+	Password    string
+	Error       string
+	Submitting  bool
+}
+
+// ProfileModalState edits own nickname, description, and away status.
+type ProfileModalState struct {
+	Open        bool
+	Nickname    string
+	Description string
+	Away        bool
+	AwayMessage string
+	Error       string
+}
+
+// PokeModalState sends a poke message to a specific client.
+type PokeModalState struct {
+	Open       bool
+	ClientID   uint16
+	ClientName string
+	Message    string
+	Error      string
+}
+
+// WhisperModalState configures direct or group whisper targets.
+type WhisperModalState struct {
+	Open            bool
+	GroupMode       bool
+	SelectedClients map[uint16]bool
+	SelectedChans   map[uint64]bool
+	GroupType       string // server_group | channel_group | channel_commander | all_clients
+	GroupTarget     string // all_channels | current_channel | parent_channel | subchannels | channel_family
+	TargetGroupID   uint64
+	Error           string
+}
+
+// IdentityCreateModalState creates a new local identity.
+type IdentityCreateModalState struct {
+	Open            bool
+	Name            string
+	DefaultNickname string
+	MinLevel        float64
+	SetDefault      bool
+	Creating        bool
+	Error           string
+}
+
+// DeleteConfirmState handles destructive confirmation alerts.
+type DeleteConfirmState struct {
+	Open    bool
+	Title   string
+	Message string
+	Confirm string
+	OnOK    func()
+}
+
+// MiningState tracks async cancelable identity security level upgrade.
+type MiningState struct {
+	Active       bool
+	IdentityID   string
+	IdentityName string
+	CurrentLevel int
+	TargetLevel  int
+	Attempts     uint64
+	ElapsedMs    int64
+	Cancel       context.CancelFunc
+}
+
+// ToastNotice queues a user-facing notification for the UI frame.
+type ToastNotice struct {
+	Title       string
+	Description string
+	Type        string // "info" | "success" | "warning" | "error"
+	ActionLabel string
+	OnAction    func()
+}
+
+// AppStore is the centralized state container for cmd/ts3gui.
+// All UI rendering reads/writes on the main UI thread (serialized via Window.Update);
+// high-frequency 20Hz audio levels live in an isolated atomic slot.
+type AppStore struct {
+	App *service.App
+
+	// Active UI navigation & window awareness
+	ActivePage    Page
+	SystemDark    bool
+	WindowActive  bool
+	WindowVisible bool
+	CompactMode   bool
+
+	// Persisted GUI preferences
+	Prefs GUIPrefs
+
+	// Session state bucketed by sessionId (M7 multi-server tab slot)
+	Sessions        map[string]*SessionState
+	ActiveSessionID string
+	DefaultSession  *SessionState
+
+	// Voice, audio settings, and device state
+	Voice           service.VoiceStatusDTO
+	Settings        service.SettingsDTO
+	CaptureDevices  []service.AudioDeviceDTO
+	PlaybackDevices []service.AudioDeviceDTO
+	MicTest         service.MicTestStatusDTO
+	MicTestLoopback bool
+	PTTPressed      bool
+	WhisperPressed  bool
+
+	// Isolated 20Hz audio level slot (written lock-free by EventBridge)
+	audioLevel atomic.Pointer[service.AudioLevelDTO]
+
+	// Bookmarks & Identities
+	Bookmarks          []service.BookmarkDTO
+	BookmarkFilter     string
+	Identities         []service.IdentityDTO
+	SelectedIdentityID string
+	IdentityEditName   string
+	IdentityEditNick   string
+	IdentityTargetLvl  float64
+	Mining             MiningState
+
+	// Overlays, modals, popovers, command palette
+	Palette               command.State
+	QuickConnect          QuickConnectForm
+	QuickConnectModalOpen bool
+	BookmarkModal         BookmarkModalState
+	ChannelPasswordModal  ChannelPasswordModalState
+	ProfileModal          ProfileModalState
+	PokeModal             PokeModalState
+	WhisperModal          WhisperModalState
+	IdentityCreateModal   IdentityCreateModalState
+	DeleteConfirm         DeleteConfirmState
+	NetPopoverOpen        bool
+	QuickAudioPopoverOpen bool
+	RecordingHotkey       string // "" | "ptt" | "whisper" | "mute" | "deafen" | "away" | "show"
+
+	// Transient toast queue drained inside root view
+	PendingToasts []ToastNotice
+
+	// Runtime hooks supplied by main / desktop integration
+	Dispatch       func(fn func())
+	NotifyDesktop  func(title, body string)
+	OnTrayDirty    func()
+	OnHotkeysDirty func()
+	OnThemeDirty   func(mode theme.Mode)
+	OpenFileDialog func(title string, exts []string) (string, error)
+	SaveFileDialog func(title, defaultName string, exts []string) (string, error)
+	OpenFolder     func(path string)
+
+	msgSeq atomic.Uint64
+	actSeq atomic.Uint64
+
+	// Debounce timers for continuous sliders (per-user volume, gain, vad)
+	debounceMu sync.Mutex
+	debouncers map[string]*time.Timer
+
+	// Stats & inspector polling lifecycle
+	statsMu       sync.Mutex
+	statsCancel   context.CancelFunc
+	inspectMu     sync.Mutex
+	inspectCancel context.CancelFunc
+}
+
+// NewAppStore initializes an AppStore backed by a live service.App.
+func NewAppStore(app *service.App) *AppStore {
+	prefs := LoadGUIPrefs(app.ConfigDir())
+	defSess := NewSessionState()
+
+	s := &AppStore{
+		App:               app,
+		ActivePage:        PageWorkspace,
+		WindowActive:      true,
+		WindowVisible:     true,
+		Prefs:             prefs,
+		Sessions:          make(map[string]*SessionState),
+		DefaultSession:    defSess,
+		IdentityTargetLvl: 18,
+		debouncers:        make(map[string]*time.Timer),
+		QuickConnect: QuickConnectForm{
+			Address:          prefs.LastQuickAddress,
+			Nickname:         prefs.LastQuickNickname,
+			IdentityID:       prefs.LastQuickIdentityID,
+			AutoSubscribeAll: prefs.AutoSubscribeOnQuick,
+			AutoReconnect:    prefs.AutoReconnectOnQuick,
+		},
+		WhisperModal: WhisperModalState{
+			SelectedClients: make(map[uint16]bool),
+			SelectedChans:   make(map[uint64]bool),
+			GroupType:       service.WhisperGroupServerGroup,
+			GroupTarget:     service.WhisperTargetAllChannels,
+		},
+	}
+	zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
+	s.audioLevel.Store(&zero)
+	s.Palette.Label = "快捷命令"
+	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
+	s.Palette.EmptyText = "没有找到匹配项"
+	return s
+}
+
+// DispatchUI executes fn on the UI thread (or immediately if Dispatch is unset, e.g. in unit tests).
+func (s *AppStore) DispatchUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if s.Dispatch != nil {
+		s.Dispatch(fn)
+		return
+	}
+	fn()
+}
+
+// Session returns the active session state (or the default disconnected placeholder).
+func (s *AppStore) Session() *SessionState {
+	if s.ActiveSessionID != "" {
+		if sess, ok := s.Sessions[s.ActiveSessionID]; ok && sess != nil {
+			return sess
+		}
+	}
+	return s.DefaultSession
+}
+
+// SessionByID returns or creates a session bucket for sessionID.
+func (s *AppStore) SessionByID(sessionID string) *SessionState {
+	if sessionID == "" {
+		return s.Session()
+	}
+	if sess, ok := s.Sessions[sessionID]; ok && sess != nil {
+		return sess
+	}
+	sess := NewSessionState()
+	sess.SessionID = sessionID
+	s.Sessions[sessionID] = sess
+	return sess
+}
+
+// IsConnected reports whether the active session is currently connected.
+func (s *AppStore) IsConnected() bool {
+	return s.Session().State == service.ConnectionStateConnected
+}
+
+// IsReconnecting reports whether the active session is trying to reconnect.
+func (s *AppStore) IsReconnecting() bool {
+	return s.Session().State == service.ConnectionStateReconnecting
+}
+
+// IsSessionActive reports whether a session is connected or reconnecting (showing workspace).
+func (s *AppStore) IsSessionActive() bool {
+	st := s.Session().State
+	return st == service.ConnectionStateConnected || st == service.ConnectionStateReconnecting
+}
+
+// PaletteTokens returns the currently active Calm Studio visual palette.
+func (s *AppStore) PaletteTokens() *theme.Palette {
+	return theme.ForDark(theme.ResolveDark(s.Prefs.ThemeMode, s.SystemDark))
+}
+
+// SetAudioLevel updates the isolated 20Hz audio level slot without locking UI state.
+func (s *AppStore) SetAudioLevel(lvl service.AudioLevelDTO) {
+	cp := lvl
+	s.audioLevel.Store(&cp)
+}
+
+// AudioLevel reads the latest 20Hz microphone level snapshot lock-free.
+func (s *AppStore) AudioLevel() service.AudioLevelDTO {
+	if p := s.audioLevel.Load(); p != nil {
+		return *p
+	}
+	return service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
+}
+
+// PushToast enqueues a user-facing toast message to be shown on the next frame.
+func (s *AppStore) PushToast(n ToastNotice) {
+	s.PendingToasts = append(s.PendingToasts, n)
+}
+
+// PushErrorToast converts an error via theme.FriendlyError and shows a toast.
+func (s *AppStore) PushErrorToast(err error) {
+	if err == nil {
+		return
+	}
+	s.PlayCue(sounds.CueError)
+	s.PushToast(ToastNotice{
+		Title: theme.FriendlyError(err),
+		Type:  "error",
+	})
+}
+
+// PlayCue plays an embedded TS3 sound effect asynchronously if sound effects are enabled.
+func (s *AppStore) PlayCue(cue sounds.Cue) {
+	s.playCueInternal(cue, false)
+}
+
+// PlayCueAlways plays a sound cue even while output is muted (for mute/unmute confirmation cues).
+func (s *AppStore) PlayCueAlways(cue sounds.Cue) {
+	s.playCueInternal(cue, true)
+}
+
+func (s *AppStore) playCueInternal(cue sounds.Cue, ignoreOutputMute bool) {
+	if s == nil || s.App == nil || !s.Prefs.EnableSoundEffects || s.Prefs.SoundEffectsVolume <= 0 {
+		return
+	}
+	wav := sounds.Bytes(cue)
+	if len(wav) == 0 {
+		return
+	}
+	vol := s.Prefs.SoundEffectsVolume
+	go func() {
+		_, _ = s.App.AudioDevice.PlaySound(context.Background(), service.PlaySoundReq{
+			WAVData:          wav,
+			Volume:           vol,
+			IgnoreOutputMute: ignoreOutputMute,
+		})
+	}()
+}
+
+// SavePrefs persists GUI preferences asynchronously or synchronously.
+func (s *AppStore) SavePrefs() {
+	prefs := s.Prefs
+	dir := s.App.ConfigDir()
+	go func() {
+		_ = SaveGUIPrefs(dir, prefs)
+	}()
+}
+
+// Navigate switches the L1 page and auto-stops offline mic test when leaving Audio.
+func (s *AppStore) Navigate(p Page) {
+	if s.ActivePage == PageAudio && p != PageAudio && s.MicTest.Running {
+		s.StopMicTest()
+	}
+	s.ActivePage = p
+	if p == PageAudio {
+		s.RefreshDevices()
+	} else if p == PageBookmarks {
+		s.RefreshBookmarks()
+	} else if p == PageIdentities {
+		s.RefreshIdentities()
+	}
+}
+
+// TotalUnreadMessages returns unread chat messages across all tabs of the active session.
+func (s *AppStore) TotalUnreadMessages() int {
+	sess := s.Session()
+	total := 0
+	for _, tab := range sess.ChatTabs {
+		total += tab.Unread
+	}
+	return total
+}
+
+// OwnClient returns the local user's ClientDTO if currently visible in the tree.
+func (s *AppStore) OwnClient() (service.ClientDTO, bool) {
+	sess := s.Session()
+	if sess.OwnClientID == 0 {
+		return service.ClientDTO{}, false
+	}
+	cl, ok := sess.ClientsByID[sess.OwnClientID]
+	return cl, ok
+}
+
+// OwnChannel returns the channel the local user currently occupies.
+func (s *AppStore) OwnChannel() (service.ChannelDTO, bool) {
+	sess := s.Session()
+	chID := sess.OwnChannelID
+	if me, ok := s.OwnClient(); ok && me.ChannelID != 0 {
+		chID = me.ChannelID
+	}
+	ch, ok := sess.ChannelsByID[chID]
+	return ch, ok
+}
+
+// ActiveChatTab returns the currently selected chat tab.
+func (sess *SessionState) ActiveChatTab() *ChatTab {
+	for _, t := range sess.ChatTabs {
+		if t.ID == sess.ActiveChatTabID {
+			return t
+		}
+	}
+	if len(sess.ChatTabs) > 0 {
+		sess.ActiveChatTabID = sess.ChatTabs[0].ID
+		return sess.ChatTabs[0]
+	}
+	return nil
+}
+
+// EnsurePMTab returns an existing private-message tab or creates one for the given client.
+func (sess *SessionState) EnsurePMTab(clientID uint16, uid, name string) *ChatTab {
+	key := pmTabID(clientID, uid)
+	for _, t := range sess.ChatTabs {
+		if t.ID == key || (uid != "" && t.PeerUID == uid) || (clientID != 0 && t.PeerClientID == clientID) {
+			if name != "" {
+				t.PeerName = name
+				t.Title = name
+			}
+			if clientID != 0 {
+				t.PeerClientID = clientID
+			}
+			if uid != "" {
+				t.PeerUID = uid
+			}
+			return t
+		}
+	}
+	if name == "" {
+		name = fmt.Sprintf("成员 %d", clientID)
+	}
+	tab := &ChatTab{
+		ID:           key,
+		Title:        name,
+		Kind:         service.ChatTargetClient,
+		PeerClientID: clientID,
+		PeerUID:      uid,
+		PeerName:     name,
+		Closable:     true,
+	}
+	tab.ListState.FollowEnd = true
+	sess.ChatTabs = append(sess.ChatTabs, tab)
+	return tab
+}
+
+// CloseChatTab closes a closable PM tab and moves focus back to Channel tab if needed.
+func (sess *SessionState) CloseChatTab(tabID string) {
+	for i, t := range sess.ChatTabs {
+		if t.ID == tabID && t.Closable {
+			sess.ChatTabs = append(sess.ChatTabs[:i], sess.ChatTabs[i+1:]...)
+			if sess.ActiveChatTabID == tabID {
+				sess.ActiveChatTabID = "channel"
+			}
+			return
+		}
+	}
+}
+
+// SelectChatTab activates tabID and clears its unread badge.
+func (sess *SessionState) SelectChatTab(tabID string) {
+	sess.ShowActivityFeed = false
+	sess.ActiveChatTabID = tabID
+	if tab := sess.ActiveChatTab(); tab != nil {
+		tab.Unread = 0
+	}
+}
+
+// AppendMessage appends a message to a tab using a bounded 500-message ring buffer.
+func (s *AppStore) AppendMessage(sess *SessionState, tab *ChatTab, msg ChatMessage) {
+	if tab == nil {
+		return
+	}
+	if msg.ID == 0 {
+		msg.ID = s.msgSeq.Add(1)
+	}
+	if msg.At.IsZero() {
+		msg.At = time.Now()
+	}
+	tab.Messages = append(tab.Messages, msg)
+	if len(tab.Messages) > MaxChatMessagesPerTab {
+		tab.Messages = append([]ChatMessage(nil), tab.Messages[len(tab.Messages)-MaxChatMessagesPerTab:]...)
+	}
+	if !msg.IsSelf && (sess.ShowActivityFeed || sess.ActiveChatTabID != tab.ID || s.ActivePage != PageWorkspace) {
+		tab.Unread++
+	}
+}
+
+// AppendActivity appends a system/channel event to the separate activity log.
+func (s *AppStore) AppendActivity(sess *SessionState, kind, summary string) {
+	if sess == nil || strings.TrimSpace(summary) == "" {
+		return
+	}
+	entry := ActivityEntry{
+		ID:      s.actSeq.Add(1),
+		At:      time.Now(),
+		Kind:    kind,
+		Summary: summary,
+	}
+	sess.ActivityFeed = append(sess.ActivityFeed, entry)
+	if len(sess.ActivityFeed) > MaxActivityEntries {
+		sess.ActivityFeed = append([]ActivityEntry(nil), sess.ActivityFeed[len(sess.ActivityFeed)-MaxActivityEntries:]...)
+	}
+}
+
+// ApplySnapshot replaces the session's channel/client/group snapshot atomically.
+func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
+	sess.SessionID = snap.SessionID
+	sess.Revision = snap.Revision
+	sess.OwnClientID = snap.OwnClientID
+	sess.Server = snap.Server
+	sess.Tree = snap.Tree
+	sess.TreeGen++
+
+	sess.ChannelsByID = make(map[uint64]service.ChannelDTO)
+	sess.ClientsByID = make(map[uint16]service.ClientDTO)
+	sess.ClientsByCh = make(map[uint64][]service.ClientDTO)
+
+	var walk func(nodes []service.ChannelTreeNodeDTO)
+	walk = func(nodes []service.ChannelTreeNodeDTO) {
+		for _, n := range nodes {
+			sess.ChannelsByID[n.Channel.ID] = n.Channel
+			if !sess.TreeInitialized {
+				sess.TreeOutline.Open.Add(fmt.Sprintf("ch:%d", n.Channel.ID))
+			}
+			if len(n.Clients) > 0 {
+				cls := make([]service.ClientDTO, len(n.Clients))
+				copy(cls, n.Clients)
+				sess.ClientsByCh[n.Channel.ID] = cls
+				for _, cl := range cls {
+					sess.ClientsByID[cl.ID] = cl
+					if cl.ID == sess.OwnClientID {
+						sess.OwnChannelID = cl.ChannelID
+					}
+					if cl.IsTalking || cl.IsWhispering {
+						sess.Talkers[cl.ID] = TalkerState{Talking: cl.IsTalking, Whispering: cl.IsWhispering}
+					}
+				}
+			}
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(snap.Tree)
+	sess.TreeInitialized = true
+
+	if len(snap.ServerGroups) > 0 {
+		sess.ServerGroups = make(map[uint64]service.ServerGroupDTO, len(snap.ServerGroups))
+		for _, g := range snap.ServerGroups {
+			sess.ServerGroups[g.ID] = g
+		}
+	}
+	if len(snap.ChannelGroups) > 0 {
+		sess.ChannelGroups = make(map[uint64]service.ChannelGroupDTO, len(snap.ChannelGroups))
+		for _, g := range snap.ChannelGroups {
+			sess.ChannelGroups[g.ID] = g
+		}
+	}
+}
+
+// OrderedChannels returns all known channels in deterministic TS3 tree order,
+// appending any delta-only channels sorted by ID so UI lists never jitter across frames.
+func (sess *SessionState) OrderedChannels() []service.ChannelDTO {
+	if sess == nil || len(sess.ChannelsByID) == 0 {
+		return nil
+	}
+	out := make([]service.ChannelDTO, 0, len(sess.ChannelsByID))
+	seen := make(map[uint64]bool, len(sess.ChannelsByID))
+	var walk func(nodes []service.ChannelTreeNodeDTO)
+	walk = func(nodes []service.ChannelTreeNodeDTO) {
+		for _, n := range nodes {
+			if ch, ok := sess.ChannelsByID[n.Channel.ID]; ok {
+				if !seen[ch.ID] {
+					seen[ch.ID] = true
+					out = append(out, ch)
+				}
+			}
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(sess.Tree)
+	if len(out) < len(sess.ChannelsByID) {
+		var extra []service.ChannelDTO
+		for id, ch := range sess.ChannelsByID {
+			if !seen[id] {
+				extra = append(extra, ch)
+			}
+		}
+		slices.SortFunc(extra, func(a, b service.ChannelDTO) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+		out = append(out, extra...)
+	}
+	return out
+}
+
+// OrderedClients returns all visible clients in deterministic TS3 tree display order,
+// appending any delta-only clients sorted by TalkPower desc, Name asc, ID asc.
+func (sess *SessionState) OrderedClients() []service.ClientDTO {
+	if sess == nil || len(sess.ClientsByID) == 0 {
+		return nil
+	}
+	out := make([]service.ClientDTO, 0, len(sess.ClientsByID))
+	seen := make(map[uint16]bool, len(sess.ClientsByID))
+	var walk func(nodes []service.ChannelTreeNodeDTO)
+	walk = func(nodes []service.ChannelTreeNodeDTO) {
+		for _, n := range nodes {
+			for _, cl := range n.Clients {
+				if cur, ok := sess.ClientsByID[cl.ID]; ok {
+					if !seen[cur.ID] {
+						seen[cur.ID] = true
+						out = append(out, cur)
+					}
+				}
+			}
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(sess.Tree)
+	if len(out) < len(sess.ClientsByID) {
+		var extra []service.ClientDTO
+		for id, cl := range sess.ClientsByID {
+			if !seen[id] {
+				extra = append(extra, cl)
+			}
+		}
+		slices.SortFunc(extra, func(a, b service.ClientDTO) int {
+			if a.TalkPower != b.TalkPower {
+				return cmp.Compare(b.TalkPower, a.TalkPower)
+			}
+			if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.Name, b.Name); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
+		out = append(out, extra...)
+	}
+	return out
+}
+
+// OrderedServerGroups returns server groups sorted deterministically by SortID then ID.
+func (sess *SessionState) OrderedServerGroups() []service.ServerGroupDTO {
+	if sess == nil || len(sess.ServerGroups) == 0 {
+		return nil
+	}
+	out := make([]service.ServerGroupDTO, 0, len(sess.ServerGroups))
+	for _, g := range sess.ServerGroups {
+		out = append(out, g)
+	}
+	slices.SortFunc(out, func(a, b service.ServerGroupDTO) int {
+		if a.SortID != b.SortID {
+			return cmp.Compare(a.SortID, b.SortID)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// OrderedChannelGroups returns channel groups sorted deterministically by SortID then ID.
+func (sess *SessionState) OrderedChannelGroups() []service.ChannelGroupDTO {
+	if sess == nil || len(sess.ChannelGroups) == 0 {
+		return nil
+	}
+	out := make([]service.ChannelGroupDTO, 0, len(sess.ChannelGroups))
+	for _, g := range sess.ChannelGroups {
+		out = append(out, g)
+	}
+	slices.SortFunc(out, func(a, b service.ChannelGroupDTO) int {
+		if a.SortID != b.SortID {
+			return cmp.Compare(a.SortID, b.SortID)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// ClientServerGroupNames resolves human-readable server group labels for a client.
+func (sess *SessionState) ClientServerGroupNames(cl service.ClientDTO) []string {
+	out := make([]string, 0, len(cl.ServerGroups))
+	for _, gid := range cl.ServerGroups {
+		if g, ok := sess.ServerGroups[gid]; ok && g.Name != "" {
+			out = append(out, g.Name)
+		}
+	}
+	return out
+}
+
+// ClientChannelGroupName resolves the channel group label for a client.
+func (sess *SessionState) ClientChannelGroupName(cl service.ClientDTO) string {
+	if g, ok := sess.ChannelGroups[cl.ChannelGroupID]; ok {
+		return g.Name
+	}
+	return ""
+}
+
+// RecordPing appends one RTT sample to the 60-second sparkline buffer.
+func (sess *SessionState) RecordPing(ms float64) {
+	if ms <= 0 {
+		return
+	}
+	sess.PingHistory = append(sess.PingHistory, ms)
+	if len(sess.PingHistory) > MaxPingSamples {
+		sess.PingHistory = append([]float64(nil), sess.PingHistory[len(sess.PingHistory)-MaxPingSamples:]...)
+	}
+}
+
+// UserVolumeFor returns the saved or default [0.0, 4.0] playback volume for uid.
+func (s *AppStore) UserVolumeFor(uid string) float64 {
+	if uid != "" && s.Settings.Audio.UserVolumes != nil {
+		if v, ok := s.Settings.Audio.UserVolumes[uid]; ok {
+			return v
+		}
+	}
+	return 1.0
+}
+
+// HasCustomUserVolume reports whether uid has a non-default volume override.
+func (s *AppStore) HasCustomUserVolume(uid string) bool {
+	if uid == "" || s.Settings.Audio.UserVolumes == nil {
+		return false
+	}
+	v, ok := s.Settings.Audio.UserVolumes[uid]
+	return ok && (v < 0.99 || v > 1.01)
+}
+
+func pmTabID(clientID uint16, uid string) string {
+	if strings.TrimSpace(uid) != "" {
+		return "pm:" + strings.TrimSpace(uid)
+	}
+	return fmt.Sprintf("pm:%d", clientID)
+}
+
+// debounce runs fn after delay, resetting if key is triggered again before firing.
+func (s *AppStore) debounce(key string, delay time.Duration, fn func()) {
+	s.debounceMu.Lock()
+	defer s.debounceMu.Unlock()
+	if t, ok := s.debouncers[key]; ok {
+		t.Stop()
+	}
+	s.debouncers[key] = time.AfterFunc(delay, fn)
+}
+
+// CancelDebouncers cancels all pending slider debounce timers during shutdown.
+func (s *AppStore) CancelDebouncers() {
+	s.debounceMu.Lock()
+	defer s.debounceMu.Unlock()
+	for k, t := range s.debouncers {
+		t.Stop()
+		delete(s.debouncers, k)
+	}
+}

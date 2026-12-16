@@ -109,6 +109,9 @@ func (s *AudioDeviceService) SetInputDevice(_ context.Context, req SetAudioDevic
 		}
 		resp.Persisted = true
 	}
+	if sess == nil {
+		s.app.restartMicTestIfRunning()
+	}
 	return resp, nil
 }
 
@@ -151,5 +154,31 @@ func (s *AudioDeviceService) SetOutputDevice(_ context.Context, req SetAudioDevi
 		}
 		resp.Persisted = true
 	}
+	if sess == nil {
+		s.app.restartMicTestIfRunning()
+	}
+	if s.app.soundPlayer != nil {
+		s.app.soundPlayer.NotifyOutputDeviceChanged()
+	}
 	return resp, nil
+}
+
+// StartMicTest starts an offline microphone level test (with optional self-monitoring loopback).
+// When a session voice engine is already running, it reports UsingActiveSession=true without
+// stealing the audio device.
+func (s *AudioDeviceService) StartMicTest(_ context.Context, req StartMicTestReq) (MicTestStatusDTO, error) {
+	return s.app.startMicTest(req.SessionID, req.Loopback)
+}
+
+// StopMicTest stops any active offline microphone test and releases audio hardware.
+func (s *AudioDeviceService) StopMicTest(_ context.Context, _ StopMicTestReq) (MicTestStatusDTO, error) {
+	return s.app.stopMicTest(), nil
+}
+
+// PlaySound decodes and mixes an uncompressed PCM WAV cue onto the user's selected playback device.
+func (s *AudioDeviceService) PlaySound(ctx context.Context, req PlaySoundReq) (PlaySoundResp, error) {
+	if s.app.soundPlayer == nil {
+		return PlaySoundResp{Played: false}, nil
+	}
+	return s.app.soundPlayer.Play(ctx, req)
 }

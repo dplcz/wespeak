@@ -8,6 +8,7 @@ import (
 const (
 	trafficWindowSeconds = 60
 	maxPingSamples       = 20
+	pingLossWindowSize   = 60
 	defaultPingExpire    = 10 * time.Second
 )
 
@@ -92,7 +93,7 @@ func (r *trafficRing) rates(now, connectedAt time.Time) (lastSec, lastMin traffi
 }
 
 // pingTracker tracks pending keepalive pings (pruning expired entries to prevent map leaks),
-// rolling RTT jitter/deviation, and keepalive loss ratio.
+// rolling RTT jitter/deviation, and a sliding-window keepalive loss ratio.
 type pingTracker struct {
 	samples   [maxPingSamples]float64
 	count     int
@@ -102,6 +103,27 @@ type pingTracker struct {
 	pingsSent uint64
 	pongsRecv uint64
 	pingsLost uint64
+
+	// Sliding window of the last pingLossWindowSize completed pings (true = lost, false = received).
+	outcomeRing  [pingLossWindowSize]bool
+	outcomeCount int
+	outcomeIdx   int
+	outcomeLost  int
+}
+
+func (t *pingTracker) recordOutcome(lost bool) {
+	if t.outcomeCount == pingLossWindowSize {
+		if t.outcomeRing[t.outcomeIdx] {
+			t.outcomeLost--
+		}
+	} else {
+		t.outcomeCount++
+	}
+	t.outcomeRing[t.outcomeIdx] = lost
+	if lost {
+		t.outcomeLost++
+	}
+	t.outcomeIdx = (t.outcomeIdx + 1) % pingLossWindowSize
 }
 
 func newPingTracker() pingTracker {
@@ -118,6 +140,7 @@ func (t *pingTracker) prune(now time.Time, expireAfter time.Duration) {
 		if now.Sub(sentAt) >= expireAfter {
 			delete(t.pending, pid)
 			t.pingsLost++
+			t.recordOutcome(true)
 		}
 	}
 }
@@ -126,6 +149,7 @@ func (t *pingTracker) recordSend(pID uint16, now time.Time, expireAfter time.Dur
 	t.prune(now, expireAfter)
 	if _, overwriting := t.pending[pID]; overwriting {
 		t.pingsLost++
+		t.recordOutcome(true)
 	}
 	t.pending[pID] = now
 	t.pingsSent++
@@ -148,6 +172,7 @@ func (t *pingTracker) recordPong(pID uint16, now time.Time) (float64, bool) {
 		t.count++
 	}
 	t.pongsRecv++
+	t.recordOutcome(false)
 	return rttMs, true
 }
 
@@ -169,9 +194,8 @@ func (t *pingTracker) deviationMs() float64 {
 }
 
 func (t *pingTracker) lossRate() float32 {
-	completed := t.pongsRecv + t.pingsLost
-	if completed == 0 {
+	if t.outcomeCount == 0 {
 		return 0
 	}
-	return float32(float64(t.pingsLost) / float64(completed))
+	return float32(float64(t.outcomeLost) / float64(t.outcomeCount))
 }

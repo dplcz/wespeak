@@ -1,0 +1,552 @@
+package components
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"ts3client/cmd/ts3gui/internal/store"
+	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/service"
+)
+
+// Modals renders all active L3 modal dialogs and alert confirmations for the window.
+func Modals(c *ui.Context, st *store.AppStore) {
+	quickConnectModal(c, st)
+	bookmarkModal(c, st)
+	channelPasswordModal(c, st)
+	profileModal(c, st)
+	pokeModal(c, st)
+	whisperModal(c, st)
+	identityCreateModal(c, st)
+	deleteConfirmAlert(c, st)
+}
+
+func quickConnectModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	ui.Modal(c, &st.QuickConnectModalOpen, func() {
+		ui.Column(c).Width(420).Gap(14).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "快速连接服务器").FontSize(17).Bold().Grow(1)
+				if ui.ButtonBase(c).Size(28, 28).Radius(6).Center().Cursor(ui.CursorPointer).
+					Children(func() { ui.Icon(c, theme.IconClose).Size(15, 15).TextColor(p.TextMuted) }).Clicked() {
+					st.QuickConnectModalOpen = false
+				}
+			})
+
+			QuickConnectFormBody(c, st)
+		})
+	})
+}
+
+// QuickConnectFormBody renders the shared quick-connect form used both on Welcome page and QuickConnect modal.
+func QuickConnectFormBody(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	f := &st.QuickConnect
+	sess := st.Session()
+
+	ui.Column(c).Gap(10).Children(func() {
+		labeledField(c, p, "服务器地址", func() {
+			in := ui.TextInput(c, &f.Address).Placeholder("例如 voice.example.com 或 地址:端口").WidthPercent(100)
+			if in.Submitted() {
+				st.ConnectQuick()
+			}
+		})
+		labeledField(c, p, "显示昵称", func() {
+			in := ui.TextInput(c, &f.Nickname).Placeholder("输入你在频道中的昵称").WidthPercent(100)
+			if in.Submitted() {
+				st.ConnectQuick()
+			}
+		})
+
+		if len(st.Identities) > 0 {
+			labeledField(c, p, "使用身份", func() {
+				names := make([]string, 0, len(st.Identities)+1)
+				names = append(names, "默认身份")
+				selected := "默认身份"
+				for _, id := range st.Identities {
+					label := fmt.Sprintf("%s（安全等级 %d）", id.Name, id.SecurityLevel)
+					names = append(names, label)
+					if id.ID == f.IdentityID {
+						selected = label
+					}
+				}
+				if ui.Select(c, &selected, names).WidthPercent(100).Changed() {
+					if selected == "默认身份" {
+						f.IdentityID = ""
+					} else {
+						for _, id := range st.Identities {
+							label := fmt.Sprintf("%s（安全等级 %d）", id.Name, id.SecurityLevel)
+							if label == selected {
+								f.IdentityID = id.ID
+								break
+							}
+						}
+					}
+				}
+			})
+		}
+
+		ui.Collapsible(c, "更多连接选项", &f.AdvancedOpen, func() {
+			ui.Column(c).Gap(8).Padding(6, 0, 0, 0).Children(func() {
+				labeledField(c, p, "服务器密码", func() {
+					ui.TextInput(c, &f.ServerPassword).Password().Placeholder("无密码请留空").WidthPercent(100)
+				})
+				labeledField(c, p, "默认进入频道", func() {
+					ui.TextInput(c, &f.DefaultChannel).Placeholder("例如 大厅 或 /1").WidthPercent(100)
+				})
+				labeledField(c, p, "频道密码", func() {
+					ui.TextInput(c, &f.ChannelPassword).Password().Placeholder("无密码请留空").WidthPercent(100)
+				})
+				labeledField(c, p, "权限密钥", func() {
+					ui.TextInput(c, &f.DefaultToken).Password().Placeholder("可选").WidthPercent(100)
+				})
+				ui.Checkbox(c, &f.AutoSubscribeAll, "连接后显示全部频道成员")
+				ui.Checkbox(c, &f.AutoReconnect, "断线后自动重连")
+			})
+		})
+
+		if f.Error != "" {
+			ui.Row(c).Padding(8, 10).Radius(8).Background(p.DangerSoft).Children(func() {
+				ui.Text(c, f.Error).FontSize(12.5).TextColor(p.Danger)
+			})
+		}
+
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
+			btnLabel := "立即连接"
+			if sess.Connecting {
+				btnLabel = "正在连接…"
+			}
+			if ui.PrimaryButton(c, btnLabel).Disabled(sess.Connecting || strings.TrimSpace(f.Address) == "").Grow(1).Height(38).Clicked() {
+				st.ConnectQuick()
+			}
+		})
+	})
+}
+
+func bookmarkModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.BookmarkModal
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(450).Gap(12).Children(func() {
+			title := "新建书签"
+			if m.EditingID != "" {
+				title = "编辑书签"
+			}
+			ui.Text(c, title).FontSize(17).Bold()
+
+			ui.Grid(c).Columns(2).Gap(10).Children(func() {
+				labeledField(c, p, "书签名称", func() {
+					ui.TextInput(c, &m.Name).Placeholder("例如 好友开黑房").WidthPercent(100)
+				})
+				labeledField(c, p, "服务器地址", func() {
+					ui.TextInput(c, &m.Address).Placeholder("地址或 地址:端口").WidthPercent(100)
+				})
+				labeledField(c, p, "昵称", func() {
+					ui.TextInput(c, &m.Nickname).Placeholder("留空使用默认昵称").WidthPercent(100)
+				})
+				labeledField(c, p, "默认进入频道", func() {
+					ui.TextInput(c, &m.DefaultChannel).Placeholder("可选").WidthPercent(100)
+				})
+			})
+
+			if len(st.Identities) > 0 {
+				labeledField(c, p, "绑定身份", func() {
+					names := make([]string, 0, len(st.Identities)+1)
+					names = append(names, "使用默认身份")
+					selected := "使用默认身份"
+					for _, id := range st.Identities {
+						names = append(names, id.Name)
+						if id.ID == m.IdentityID {
+							selected = id.Name
+						}
+					}
+					if ui.Select(c, &selected, names).WidthPercent(100).Changed() {
+						if selected == "使用默认身份" {
+							m.IdentityID = ""
+						} else {
+							for _, id := range st.Identities {
+								if id.Name == selected {
+									m.IdentityID = id.ID
+									break
+								}
+							}
+						}
+					}
+				})
+			}
+
+			srvPwHint := "无密码请留空"
+			if m.HasServerPassword {
+				srvPwHint = "已设置密码，留空保持不变"
+			}
+			chPwHint := "无密码请留空"
+			if m.HasChannelPassword {
+				chPwHint = "已设置密码，留空保持不变"
+			}
+			tokHint := "可选"
+			if m.HasDefaultToken {
+				tokHint = "已设置密钥，留空保持不变"
+			}
+			ui.Grid(c).Columns(2).Gap(10).Children(func() {
+				labeledField(c, p, "服务器密码", func() {
+					ui.TextInput(c, &m.ServerPassword).Password().Placeholder(srvPwHint).WidthPercent(100)
+				})
+				labeledField(c, p, "频道密码", func() {
+					ui.TextInput(c, &m.ChannelPassword).Password().Placeholder(chPwHint).WidthPercent(100)
+				})
+			})
+			labeledField(c, p, "权限密钥", func() {
+				ui.TextInput(c, &m.DefaultToken).Password().Placeholder(tokHint).WidthPercent(100)
+			})
+			labeledField(c, p, "备注", func() {
+				ui.TextInput(c, &m.Notes).Placeholder("可选说明").WidthPercent(100)
+			})
+			ui.Checkbox(c, &m.AutoSubscribeAll, "连接后显示全部频道成员")
+
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+				}
+				if ui.PrimaryButton(c, "保存书签").Clicked() {
+					st.SubmitBookmarkModal()
+				}
+			})
+		})
+	})
+}
+
+func channelPasswordModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.ChannelPasswordModal
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(360).Gap(12).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconLock).Size(18, 18).TextColor(p.Away)
+				ui.Text(c, "输入频道密码").FontSize(16).Bold()
+			})
+			ui.Text(c, "加入「"+m.ChannelName+"」需要输入频道密码").FontSize(13).TextColor(p.TextSecondary)
+			in := ui.TextInput(c, &m.Password).Password().Placeholder("请输入密码").AutoFocus().WidthPercent(100)
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+				}
+				label := "进入频道"
+				if m.Submitting {
+					label = "正在验证…"
+				}
+				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
+					st.JoinChannel(m.ChannelID, m.Password)
+				}
+			})
+		})
+	})
+}
+
+func profileModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.ProfileModal
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(400).Gap(12).Children(func() {
+			ui.Text(c, "个人资料与状态").FontSize(17).Bold()
+			labeledField(c, p, "昵称", func() {
+				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
+			})
+			labeledField(c, p, "个人简介", func() {
+				ui.TextInput(c, &m.Description).Placeholder("向大家介绍一下自己").WidthPercent(100)
+			})
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Switch(c, &m.Away).Label("离开状态")
+				ui.Text(c, "设为离开状态").FontSize(13.5)
+			})
+			if m.Away {
+				labeledField(c, p, "离开说明", func() {
+					ui.TextInput(c, &m.AwayMessage).Placeholder("例如 吃饭中、稍后回来").WidthPercent(100)
+				})
+			}
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+				}
+				if ui.PrimaryButton(c, "保存").Clicked() {
+					st.SubmitProfileModal()
+				}
+			})
+		})
+	})
+}
+
+func pokeModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.PokeModal
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(360).Gap(12).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconPoke).Size(18, 18).TextColor(p.Whisper)
+				ui.Text(c, "戳一戳 "+m.ClientName).FontSize(16).Bold()
+			})
+			in := ui.TextInput(c, &m.Message).Placeholder("输入提醒内容（可留空）").AutoFocus().WidthPercent(100)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+				}
+				if ui.PrimaryButton(c, "发送").Clicked() || in.Submitted() {
+					cid, name, msg := m.ClientID, m.ClientName, m.Message
+					m.Open = false
+					st.SendPoke(cid, name, msg)
+				}
+			})
+		})
+	})
+}
+
+func whisperModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.WhisperModal
+	sess := st.Session()
+
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(460).Gap(12).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconWhisper).Size(18, 18).TextColor(p.Whisper)
+				ui.Text(c, "选择悄悄话对象").FontSize(17).Bold()
+			})
+
+			modeIdx := 0
+			if m.GroupMode {
+				modeIdx = 1
+			}
+			if ui.Segmented(c, &modeIdx, "指定成员与频道", "按分组发送").FillEqually().Changed() {
+				m.GroupMode = modeIdx == 1
+			}
+
+			if !m.GroupMode {
+				clients := sess.OrderedClients()
+				channels := sess.OrderedChannels()
+				ui.Scroll(c).Height(230).Padding(8).Radius(8).Background(p.Surface).Border(1, p.Border).Gap(10).Children(func() {
+					ui.Text(c, "在线成员").FontSize(12).Bold().TextColor(p.TextMuted)
+					if len(clients) == 0 {
+						ui.Text(c, "暂无可选成员，请先连接服务器").FontSize(12.5).TextColor(p.TextMuted)
+					}
+					for _, cl := range clients {
+						if cl.ID == sess.OwnClientID {
+							continue
+						}
+						checked := m.SelectedClients[cl.ID]
+						if ui.Checkbox(c.Key(fmt.Sprintf("wc-%d", cl.ID)), &checked, cl.Name).Changed() {
+							m.SelectedClients[cl.ID] = checked
+						}
+					}
+					ui.Divider(c)
+					ui.Text(c, "频道").FontSize(12).Bold().TextColor(p.TextMuted)
+					for _, ch := range channels {
+						checked := m.SelectedChans[ch.ID]
+						if ui.Checkbox(c.Key(fmt.Sprintf("wch-%d", ch.ID)), &checked, ch.Name).Changed() {
+							m.SelectedChans[ch.ID] = checked
+						}
+					}
+				})
+			} else {
+				ui.Column(c).Gap(10).Padding(10).Radius(8).Background(p.Surface).Border(1, p.Border).Children(func() {
+					groupTypes := []struct {
+						val, label string
+					}{
+						{service.WhisperGroupServerGroup, "服务器分组"},
+						{service.WhisperGroupChannelGroup, "频道分组"},
+						{service.WhisperGroupChannelCommander, "频道指挥官"},
+						{service.WhisperGroupAllClients, "范围内全部成员"},
+					}
+					typeLabels := make([]string, len(groupTypes))
+					selType := groupTypes[0].label
+					for i, gt := range groupTypes {
+						typeLabels[i] = gt.label
+						if gt.val == m.GroupType {
+							selType = gt.label
+						}
+					}
+					labeledField(c, p, "对象类型", func() {
+						if ui.Select(c, &selType, typeLabels).WidthPercent(100).Changed() {
+							for _, gt := range groupTypes {
+								if gt.label == selType {
+									m.GroupType = gt.val
+								}
+							}
+						}
+					})
+
+					scopes := []struct {
+						val, label string
+					}{
+						{service.WhisperTargetAllChannels, "全部频道"},
+						{service.WhisperTargetCurrentChannel, "当前频道"},
+						{service.WhisperTargetParentChannel, "上级频道"},
+						{service.WhisperTargetSubchannels, "子频道"},
+						{service.WhisperTargetChannelFamily, "同族频道"},
+					}
+					scopeLabels := make([]string, len(scopes))
+					selScope := scopes[0].label
+					for i, sc := range scopes {
+						scopeLabels[i] = sc.label
+						if sc.val == m.GroupTarget {
+							selScope = sc.label
+						}
+					}
+					labeledField(c, p, "频道范围", func() {
+						if ui.Select(c, &selScope, scopeLabels).WidthPercent(100).Changed() {
+							for _, sc := range scopes {
+								if sc.label == selScope {
+									m.GroupTarget = sc.val
+								}
+							}
+						}
+					})
+
+					if m.GroupType == service.WhisperGroupServerGroup && len(sess.ServerGroups) > 0 {
+						labeledField(c, p, "目标服务器分组", func() {
+							groups := sess.OrderedServerGroups()
+							opts := make([]string, 0, len(groups))
+							sel := ""
+							for _, g := range groups {
+								opts = append(opts, g.Name)
+								if g.ID == m.TargetGroupID {
+									sel = g.Name
+								}
+							}
+							if sel == "" && len(groups) > 0 {
+								sel = groups[0].Name
+								m.TargetGroupID = groups[0].ID
+							}
+							if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+								for _, g := range groups {
+									if g.Name == sel {
+										m.TargetGroupID = g.ID
+										break
+									}
+								}
+							}
+						})
+					}
+					if m.GroupType == service.WhisperGroupChannelGroup && len(sess.ChannelGroups) > 0 {
+						labeledField(c, p, "目标频道分组", func() {
+							groups := sess.OrderedChannelGroups()
+							opts := make([]string, 0, len(groups))
+							sel := ""
+							for _, g := range groups {
+								opts = append(opts, g.Name)
+								if g.ID == m.TargetGroupID {
+									sel = g.Name
+								}
+							}
+							if sel == "" && len(groups) > 0 {
+								sel = groups[0].Name
+								m.TargetGroupID = groups[0].ID
+							}
+							if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+								for _, g := range groups {
+									if g.Name == sel {
+										m.TargetGroupID = g.ID
+										break
+									}
+								}
+							}
+						})
+					}
+				})
+			}
+
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "清除设置").Clicked() {
+					st.ClearWhisper()
+					m.Open = false
+				}
+				ui.Spacer(c)
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+				}
+				if ui.PrimaryButton(c, "确认设置").Clicked() {
+					st.SubmitWhisperModal()
+				}
+			})
+		})
+	})
+}
+
+func identityCreateModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.IdentityCreateModal
+	ui.Modal(c, &m.Open, func() {
+		ui.Column(c).Width(390).Gap(12).Children(func() {
+			ui.Text(c, "新建身份").FontSize(17).Bold()
+			labeledField(c, p, "身份名称", func() {
+				ui.TextInput(c, &m.Name).Placeholder("例如 常用账号").WidthPercent(100)
+			})
+			labeledField(c, p, "默认昵称", func() {
+				ui.TextInput(c, &m.DefaultNickname).Placeholder("连接时默认使用的昵称").WidthPercent(100)
+			})
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Row(c).Children(func() {
+					ui.Text(c, "初始安全等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+					ui.Textf(c, "%.0f", m.MinLevel).FontSize(12.5).Bold().FontFeatures("tnum")
+				})
+				ui.Slider(c, &m.MinLevel, 8, 22).WidthPercent(100)
+			})
+			ui.Checkbox(c, &m.SetDefault, "设为默认身份")
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Creating).Clicked() {
+					m.Open = false
+				}
+				label := "创建身份"
+				if m.Creating {
+					label = "正在生成…"
+				}
+				if ui.PrimaryButton(c, label).Disabled(m.Creating).Clicked() {
+					st.SubmitCreateIdentity()
+				}
+			})
+		})
+	})
+}
+
+func deleteConfirmAlert(c *ui.Context, st *store.AppStore) {
+	d := &st.DeleteConfirm
+	if !d.Open {
+		return
+	}
+	confirmLabel := d.Confirm
+	if confirmLabel == "" {
+		confirmLabel = "删除"
+	}
+	choice := ui.AlertDialogWith(c, &d.Open, d.Title, d.Message,
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: confirmLabel, Destructive: true},
+	)
+	if choice == 1 && d.OnOK != nil {
+		fn := d.OnOK
+		d.OnOK = nil
+		fn()
+	}
+}
+
+func labeledField(c *ui.Context, p *theme.Palette, label string, field func()) {
+	ui.Column(c).Gap(4).Children(func() {
+		ui.Text(c, label).FontSize(12.5).TextColor(p.TextSecondary)
+		field()
+	})
+}

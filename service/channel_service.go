@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"ts3client/book"
@@ -110,17 +111,29 @@ func (s *ChannelService) GetClient(ctx context.Context, req GetClientReq) (Clien
 		}
 	}
 
-	if req.RefreshVariables {
-		fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if fresh, err := sess.cli.FetchClientVariables(fetchCtx, cl.Id); err == nil && fresh != nil {
-			cl = fresh
+	doVars := req.RefreshVariables && (cl.OptionalData == nil || shouldRefreshClientVars(sess, uint16(cl.Id), max(15*time.Second, s.app.serverStatsTTL)))
+	doConn := req.RefreshConnectionInfo && shouldRefreshClientConn(sess, uint16(cl.Id), s.app.serverStatsTTL)
+	if doVars || doConn {
+		var wg sync.WaitGroup
+		if doVars {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fetchCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				defer cancel()
+				_, _ = sess.cli.FetchClientVariables(fetchCtx, cl.Id)
+			}()
 		}
-		cancel()
-	}
-	if req.RefreshConnectionInfo && shouldRefreshClientConn(sess, uint16(cl.Id), s.app.serverStatsTTL) {
-		fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, _ = sess.cli.FetchClientConnectionInfo(fetchCtx, cl.Id)
-		cancel()
+		if doConn {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fetchCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				defer cancel()
+				_, _ = sess.cli.FetchClientConnectionInfo(fetchCtx, cl.Id)
+			}()
+		}
+		wg.Wait()
 		if fresh, ok := b.Client(cl.Id); ok {
 			cl = fresh
 		}

@@ -436,7 +436,8 @@ func (c *Client) SendTextMessage(targetMode int, targetClientID uint16, msg stri
 	return c.SendMessage(m)
 }
 
-// Disconnect gracefully sends clientdisconnect and closes the UDP connection.
+// Disconnect gracefully sends clientdisconnect, waits briefly for server UDP Ack
+// (with ARQ retransmit fallback), and closes the UDP connection.
 func (c *Client) Disconnect(reasonMsg string) error {
 	c.mu.Lock()
 	alreadyClosed := c.closed
@@ -450,11 +451,49 @@ func (c *Client) Disconnect(reasonMsg string) error {
 		if reasonMsg != "" {
 			m.ReasonMessage = protocol.Ptr(reasonMsg)
 		}
-		_ = c.SendMessage(m)
-		// Brief grace window for clientdisconnect to reach server before closing socket.
-		time.Sleep(150 * time.Millisecond)
+		if keys, err := c.sendMessageTracked(m); err == nil && len(keys) > 0 {
+			c.waitPendingAcked(keys, 600*time.Millisecond)
+		} else {
+			time.Sleep(150 * time.Millisecond)
+		}
 	}
 	return c.Close()
+}
+
+func (c *Client) sendMessageTracked(msg protocol.C2SMessage) ([]uint32, error) {
+	if msg == nil {
+		return nil, errors.New("ts3: nil C2S message")
+	}
+	pType := packet.TypeCommand
+	if msg.IsLow() {
+		pType = packet.TypeCommandLow
+	}
+	return c.sendCommandRawTracked(pType, []byte(msg.EncodeString()), false)
+}
+
+func (c *Client) waitPendingAcked(keys []uint32, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		c.mu.Lock()
+		closed := c.closed
+		remaining := 0
+		for _, k := range keys {
+			if _, ok := c.pending[k]; ok {
+				remaining++
+			}
+		}
+		c.mu.Unlock()
+		if closed || remaining == 0 || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Close immediately closes the client socket and background goroutines.
@@ -572,6 +611,13 @@ func (c *Client) writeVoiceRaw(wire []byte) error {
 	return err
 }
 
+// writeInitRaw transmits a pre-session TypeInit handshake datagram without counting it
+// toward post-session control packet statistics reported via setconnectioninfo.
+func (c *Client) writeInitRaw(wire []byte) error {
+	_, err := c.conn.Write(wire)
+	return err
+}
+
 func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
 	_, err := c.conn.Write(wire)
 	if err == nil {
@@ -593,6 +639,11 @@ func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
 }
 
 func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake bool) error {
+	_, err := c.sendCommandRawTracked(pType, payload, useFake)
+	return err
+}
+
+func (c *Client) sendCommandRawTracked(pType packet.PacketType, payload []byte, useFake bool) ([]uint32, error) {
 	data := payload
 	compressed := false
 	if !useFake && !c.cfg.DisableOutCompress && len(payload) > packet.MaxC2SPayload {
@@ -608,11 +659,12 @@ func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return errors.New("ts3: client closed")
+		return nil, errors.New("ts3: client closed")
 	}
 	cid := c.clientID
 
 	var toSend []*pendingPacket
+	keys := make([]uint32, 0, len(frags))
 	for _, f := range frags {
 		pID, genID := c.nextOutIDLocked(pType)
 		hdr := packet.C2SHeader{
@@ -625,7 +677,7 @@ func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake
 		ct, mac, err := c.session.EncryptC2S(byte(pType), pID, genID, meta[:], f.Data, useFake)
 		if err != nil {
 			c.mu.Unlock()
-			return fmt.Errorf("ts3: encrypt %s pid=%d: %w", pType, pID, err)
+			return nil, fmt.Errorf("ts3: encrypt %s pid=%d: %w", pType, pID, err)
 		}
 		hdr.MAC = mac
 		wire := hdr.Encode(ct)
@@ -638,7 +690,9 @@ func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake
 			lastSent:  now,
 			backoff:   300 * time.Millisecond,
 		}
-		c.pending[pendingKey(pType, pID)] = pp
+		k := pendingKey(pType, pID)
+		c.pending[k] = pp
+		keys = append(keys, k)
 		toSend = append(toSend, pp)
 	}
 	c.mu.Unlock()
@@ -648,10 +702,10 @@ func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake
 			c.cfg.Logger.Printf("[tx] %s pid=%d len=%d fake=%v", pp.pType, pp.pID, len(pp.wire), useFake)
 		}
 		if err := c.writeRaw(pp.wire, false); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return keys, nil
 }
 
 func (c *Client) sendAck(ackType packet.PacketType, ackedPId uint16, useFake bool) error {

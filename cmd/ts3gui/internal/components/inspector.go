@@ -1,0 +1,340 @@
+package components
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"ts3client/cmd/ts3gui/internal/store"
+	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/service"
+)
+
+// InspectorPane renders the collapsible 3-state right contextual details panel:
+// Member detail, Channel detail, or Server detail.
+func InspectorPane(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	sess := st.Session()
+
+	ui.Column(c).Fill().Background(p.Surface).BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle).Children(func() {
+		// Inspector header
+		headerTitle := "服务器详情"
+		switch sess.InspectorKind {
+		case store.InspectClient:
+			headerTitle = "成员详情"
+		case store.InspectChannel:
+			headerTitle = "频道详情"
+		}
+		ui.Row(c).Height(52).Shrink(0).Padding(0, 12, 0, 16).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
+			ui.Text(c, headerTitle).FontSize(14).Bold().TextColor(p.Text).Grow(1)
+			closeBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
+				Tooltip("收起详情栏").Label("收起详情栏")
+			if closeBtn.Hovered() {
+				closeBtn.Background(p.Hover)
+			}
+			closeBtn.Children(func() {
+				ui.Icon(c, theme.IconClose).Size(14, 14).TextColor(p.TextMuted)
+			})
+			if closeBtn.Clicked() {
+				st.Prefs.InspectorOpen = false
+				st.SavePrefs()
+			}
+		})
+
+		ui.Scroll(c).Grow(1).Padding(16).Gap(16).Children(func() {
+			switch sess.InspectorKind {
+			case store.InspectClient:
+				if cl, ok := sess.ClientsByID[sess.InspectClientID]; ok {
+					renderClientInspector(c, st, p, sess, cl)
+					return
+				}
+				renderServerInspector(c, p, sess)
+			case store.InspectChannel:
+				if ch, ok := sess.ChannelsByID[sess.InspectChannelID]; ok {
+					renderChannelInspector(c, st, p, sess, ch)
+					return
+				}
+				renderServerInspector(c, p, sess)
+			default:
+				renderServerInspector(c, p, sess)
+			}
+		})
+	})
+}
+
+func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
+	isSelf := cl.ID == sess.OwnClientID
+	talk := sess.Talkers[cl.ID]
+	talking := cl.IsTalking || talk.Talking
+	whispering := cl.IsWhispering || talk.Whispering
+
+	// Hero profile header
+	ui.Column(c).AlignItems(ui.Center).Gap(8).Padding(8, 0).Children(func() {
+		AvatarBadge(c, p, cl.UID, cl.IconID, cl.Name, 58, talking, whispering)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, cl.Name).FontSize(16).Bold().TextColor(p.Text)
+			if cl.CountryCode != "" {
+				ui.Text(c, strings.ToUpper(cl.CountryCode)).FontSize(10.5).Bold().TextColor(p.TextMuted).
+					Padding(1, 5).Radius(4).Background(p.Elevated)
+			}
+		})
+		status := clientStatusLine(cl, talking, whispering)
+		ui.Text(c, status).FontSize(12).TextColor(p.TextMuted)
+	})
+
+	// Quick actions
+	if !isSelf {
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.PrimaryButton(c, "发私聊").Grow(1).Height(30).Clicked() {
+				st.OpenPrivateChat(cl)
+			}
+			if ui.Button(c, "戳一戳").Grow(1).Height(30).Clicked() {
+				st.OpenPokeModal(cl)
+			}
+			if ui.Button(c, "悄悄话").Grow(1).Height(30).Clicked() {
+				st.QuickSetWhisperClient(cl)
+			}
+		})
+
+		// Per-user playback volume slider (0% ~ 400% + Reset)
+		inspectorCard(c, p, "TA 的通话音量", func() {
+			vol := st.UserVolumeFor(cl.UID)
+			pct := math.Round(vol * 100)
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Textf(c, "%.0f%%", pct).FontSize(14).Bold().FontFeatures("tnum").TextColor(p.Text).Grow(1)
+				if ui.Button(c, "复位").Disabled(!st.HasCustomUserVolume(cl.UID)).Height(24).Clicked() {
+					st.ResetUserVolume(cl)
+				}
+			})
+			if ui.Slider(c, &vol, 0, 4.0).WidthPercent(100).Changed() {
+				st.SetUserVolume(cl, vol)
+			}
+			ui.Row(c).Children(func() {
+				ui.Text(c, "0%").FontSize(11).TextColor(p.TextMuted)
+				ui.Spacer(c)
+				ui.Text(c, "200%").FontSize(11).TextColor(p.TextMuted)
+				ui.Spacer(c)
+				ui.Text(c, "400%").FontSize(11).TextColor(p.TextMuted)
+			})
+		})
+	} else {
+		if ui.Button(c, "编辑个人资料与离开状态").WidthPercent(100).Height(32).Clicked() {
+			st.OpenProfileModal()
+		}
+	}
+
+	// Groups & roles
+	srvGroups := sess.ClientServerGroupNames(cl)
+	chGroup := sess.ClientChannelGroupName(cl)
+	if len(srvGroups) > 0 || chGroup != "" {
+		inspectorCard(c, p, "所属分组", func() {
+			ui.Row(c).Wrap().Gap(6).Children(func() {
+				for _, g := range srvGroups {
+					ui.Text(c, g).FontSize(11.5).FontWeight(500).TextColor(p.Accent).
+						Padding(3, 8).Radius(6).Background(p.AccentSoft)
+				}
+				if chGroup != "" {
+					ui.Text(c, chGroup).FontSize(11.5).TextColor(p.TextSecondary).
+						Padding(3, 8).Radius(6).Background(p.Elevated).Border(1, p.BorderSubtle)
+				}
+			})
+		})
+	}
+
+	// Description & identity info
+	inspectorCard(c, p, "基本资料", func() {
+		if strings.TrimSpace(cl.Description) != "" {
+			ui.Text(c, cl.Description).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+			ui.Divider(c)
+		}
+		if cl.UID != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "身份标识").FontSize(12).TextColor(p.TextMuted).Width(64)
+				ui.Text(c, theme.ShortUID(cl.UID)).FontSize(12).TextColor(p.TextSecondary).Grow(1).SingleLine()
+				copyBtn := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().Cursor(ui.CursorPointer).Tooltip("复制完整身份标识").Label("复制")
+				if copyBtn.Hovered() {
+					copyBtn.Background(p.Hover)
+				}
+				copyBtn.Children(func() { ui.Icon(c, theme.IconCopy).Size(12, 12).TextColor(p.TextMuted) })
+				if copyBtn.Clicked() {
+					c.WriteClipboard(cl.UID)
+					st.PushToast(store.ToastNotice{Title: "已复制身份标识", Type: "info"})
+				}
+			})
+		}
+		if sess.ClientDetail != nil && sess.ClientDetail.Client.ID == cl.ID {
+			if sess.ClientDetail.ChannelName != "" {
+				kvRow(c, p, "所在频道", sess.ClientDetail.ChannelName)
+			}
+			if cs := sess.ClientDetail.ConnectionStats; cs != nil {
+				if cs.ConnectedMs != nil && *cs.ConnectedMs > 0 {
+					kvRow(c, p, "在线时长", theme.FormatDurationShort(*cs.ConnectedMs))
+				}
+				if cs.PingMs != nil && *cs.PingMs > 0 {
+					kvRow(c, p, "当前延迟", theme.FormatLatency(*cs.PingMs))
+				}
+				if cs.C2SPacketlossTotal > 0 {
+					kvRow(c, p, "丢包率", fmt.Sprintf("%.1f%%", cs.C2SPacketlossTotal*100))
+				}
+			}
+		}
+		if cl.Platform != "" {
+			kvRow(c, p, "设备平台", cl.Platform)
+		}
+	})
+}
+
+func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
+	isCurrent := ch.ID == sess.OwnChannelID
+	members := len(sess.ClientsByCh[ch.ID])
+
+	ui.Column(c).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, theme.IconChannel).Size(18, 18).TextColor(p.Accent)
+			ui.Text(c, ch.Name).FontSize(16).Bold().TextColor(p.Text).Grow(1)
+		})
+		if strings.TrimSpace(ch.Topic) != "" {
+			ui.Text(c, ch.Topic).FontSize(13).TextColor(p.TextSecondary)
+		}
+		// Concise capability pills
+		ui.Row(c).Wrap().Gap(6).Padding(4, 0, 0, 0).Children(func() {
+			if ch.VoiceEncrypted {
+				ui.Text(c, "语音已加密").FontSize(11).TextColor(p.Encrypted).Padding(2, 8).Radius(999).Background(p.EncryptedSoft)
+			}
+			if ch.HasPassword {
+				ui.Text(c, "需要密码").FontSize(11).TextColor(p.Away).Padding(2, 8).Radius(999).Background(p.AwaySoft)
+			}
+			if theme.IsMusicChannel(ch.Codec) {
+				ui.Text(c, "音乐模式").FontSize(11).TextColor(p.Accent).Padding(2, 8).Radius(999).Background(p.AccentSoft)
+			}
+			if ch.NeededTalkPower > 0 {
+				ui.Text(c, "需申请发言").FontSize(11).TextColor(p.Away).Padding(2, 8).Radius(999).Background(p.AwaySoft)
+			}
+		})
+	})
+
+	// Quick actions
+	ui.Column(c).Gap(8).Children(func() {
+		if !isCurrent {
+			if ui.PrimaryButton(c, "加入此频道").WidthPercent(100).Height(32).Clicked() {
+				st.RequestJoinChannel(ch)
+			}
+		}
+		ui.Row(c).Gap(8).Children(func() {
+			subLbl := "显示成员"
+			if ch.Subscribed {
+				subLbl = "收起成员"
+			}
+			if ui.Button(c, subLbl).Grow(1).Height(30).Clicked() {
+				st.ToggleChannelSubscription(ch)
+			}
+			if ui.Button(c, "设为悄悄话频道").Grow(1).Height(30).Clicked() {
+				st.QuickSetWhisperChannel(ch)
+			}
+		})
+	})
+
+	inspectorCard(c, p, "频道概况", func() {
+		kvRow(c, p, "当前成员", fmt.Sprintf("%d 人", members))
+		if ch.MaxClients != "" && ch.MaxClients != "-1" {
+			kvRow(c, p, "人数上限", ch.MaxClients+" 人")
+		} else {
+			kvRow(c, p, "人数上限", "不限")
+		}
+	})
+
+	desc := ch.Description
+	if sess.ChannelDetail != nil && sess.ChannelDetail.Channel.ID == ch.ID && sess.ChannelDetail.Channel.Description != "" {
+		desc = sess.ChannelDetail.Channel.Description
+	}
+	if strings.TrimSpace(desc) != "" {
+		inspectorCard(c, p, "频道说明", func() {
+			ui.Text(c, desc).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+		})
+	}
+}
+
+func renderServerInspector(c *ui.Context, p *theme.Palette, sess *store.SessionState) {
+	srv := sess.Server
+	name := srv.Name
+	if name == "" {
+		name = "语音服务器"
+	}
+	ui.Column(c).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, theme.IconServer).Size(18, 18).TextColor(p.Accent)
+			ui.Text(c, name).FontSize(16).Bold().TextColor(p.Text).Grow(1)
+		})
+		if srv.Platform != "" {
+			ui.Text(c, srv.Platform).FontSize(12).TextColor(p.TextMuted)
+		}
+	})
+
+	inspectorCard(c, p, "服务器概况", func() {
+		online := srv.VisibleClientCount
+		if srv.OnlineClients != nil && int(*srv.OnlineClients) > online {
+			online = int(*srv.OnlineClients)
+		}
+		if srv.MaxClients > 0 {
+			kvRow(c, p, "在线人数", fmt.Sprintf("%d / %d", online, srv.MaxClients))
+		} else {
+			kvRow(c, p, "在线人数", fmt.Sprintf("%d 人", online))
+		}
+		kvRow(c, p, "频道总数", fmt.Sprintf("%d 个", srv.ChannelCount))
+		if srv.UptimeMs != nil && *srv.UptimeMs > 0 {
+			kvRow(c, p, "运行时长", theme.FormatDurationShort(*srv.UptimeMs))
+		}
+		ping := srv.PingMs
+		if sess.LatestStats != nil && sess.LatestStats.Local.PingMs > 0 {
+			ping = sess.LatestStats.Local.PingMs
+		}
+		kvRow(c, p, "当前延迟", theme.FormatLatency(ping))
+	})
+
+	if strings.TrimSpace(srv.WelcomeMessage) != "" {
+		inspectorCard(c, p, "欢迎消息", func() {
+			ui.Text(c, srv.WelcomeMessage).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+		})
+	}
+	if strings.TrimSpace(srv.HostMessage) != "" {
+		inspectorCard(c, p, "服务器公告", func() {
+			ui.Text(c, srv.HostMessage).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+		})
+	}
+}
+
+func inspectorCard(c *ui.Context, p *theme.Palette, title string, body func()) {
+	ui.Column(c).Padding(12).Gap(8).Radius(10).Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
+		ui.Text(c, title).FontSize(12).Bold().TextColor(p.TextMuted)
+		body()
+	})
+}
+
+func kvRow(c *ui.Context, p *theme.Palette, key, value string) {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, key).FontSize(12).TextColor(p.TextMuted).Width(64).Shrink(0)
+		ui.Text(c, value).FontSize(12.5).TextColor(p.Text).FontFeatures("tnum").Grow(1).SingleLine()
+	})
+}
+
+func clientStatusLine(cl service.ClientDTO, talking, whispering bool) string {
+	switch {
+	case whispering:
+		return "正在发送悄悄话"
+	case talking:
+		return "正在说话"
+	case cl.IsAway && cl.AwayMessage != "":
+		return "离开：" + cl.AwayMessage
+	case cl.IsAway:
+		return "离开状态"
+	case cl.OutputMuted:
+		return "已全静音"
+	case cl.InputMuted:
+		return "已闭麦"
+	default:
+		return "在线"
+	}
+}

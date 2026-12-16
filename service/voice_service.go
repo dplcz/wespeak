@@ -133,11 +133,13 @@ func (s *VoiceService) SetCaptureMode(ctx context.Context, req SetCaptureModeReq
 		sess.cli.SetCaptureMode(m)
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.CaptureMode = m
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
@@ -200,7 +202,7 @@ func (s *VoiceService) SetVAD(ctx context.Context, req SetVADReq) (VoiceStatusDT
 		sess.cli.SetVAD(thr, time.Duration(hangMs)*time.Millisecond)
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.VADMode = mode
 			cfg.Audio.VADSensitivity = sens
 			cfg.Audio.VADThresholdDB = thr
@@ -208,6 +210,8 @@ func (s *VoiceService) SetVAD(ctx context.Context, req SetVADReq) (VoiceStatusDT
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
@@ -239,11 +243,13 @@ func (s *VoiceService) SetNoiseSuppression(ctx context.Context, req SetNoiseSupp
 		}
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.NoiseSuppression = level
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
@@ -262,11 +268,13 @@ func (s *VoiceService) SetInputGain(ctx context.Context, req SetInputGainReq) (V
 		sess.cli.SetInputGainDB(req.GainDB)
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.InputGainDB = req.GainDB
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
@@ -291,11 +299,13 @@ func (s *VoiceService) SetSpeechDSP(ctx context.Context, req SetSpeechDSPReq) (V
 		sess.cli.SetSpeechDSP(next)
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.SpeechDSPEnabled = next
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
@@ -324,11 +334,13 @@ func (s *VoiceService) SetMasterVolume(ctx context.Context, req SetMasterVolumeR
 		sess.cli.SetMasterVolume(req.Volume)
 	}
 	if shouldPersist(req.Persist) {
-		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
 			cfg.Audio.MasterVolume = req.Volume
 			return nil
 		}); err != nil {
 			return VoiceStatusDTO{}, mapError(err)
+		} else if sess == nil {
+			s.app.syncMicTestSettings(cfg.Audio)
 		}
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})

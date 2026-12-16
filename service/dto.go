@@ -764,6 +764,26 @@ type SetAudioDeviceResp struct {
 	Persisted bool          `json:"persisted"`
 }
 
+// StartMicTestReq starts an offline local microphone test (optionally with self-monitoring loopback).
+type StartMicTestReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Loopback  bool   `json:"loopback,omitempty"`
+}
+
+// StopMicTestReq stops an active local microphone test and releases audio hardware.
+type StopMicTestReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// MicTestStatusDTO reports the state of local microphone testing.
+type MicTestStatusDTO struct {
+	Running            bool           `json:"running"`
+	Loopback           bool           `json:"loopback"`
+	UsingActiveSession bool           `json:"usingActiveSession"`
+	InputDevice        AudioDeviceDTO `json:"inputDevice"`
+	OutputDevice       AudioDeviceDTO `json:"outputDevice"`
+}
+
 // --- Identity DTOs ---
 
 // IdentityDTO is the public metadata of a stored identity (private key material is never returned).
@@ -974,4 +994,19 @@ type ResetSettingsReq struct{}
 type SettingsResp struct {
 	ConfigDir string      `json:"configDir"`
 	Settings  SettingsDTO `json:"settings"`
+}
+
+// --- Sound Cue Playback DTOs ---
+
+// PlaySoundReq plays a short uncompressed PCM WAV notification cue through the output device.
+type PlaySoundReq struct {
+	WAVData          []byte  `json:"wavData"`
+	Volume           float64 `json:"volume,omitempty"`
+	IgnoreOutputMute bool    `json:"ignoreOutputMute,omitempty"`
+	Wait             bool    `json:"wait,omitempty"`
+}
+
+// PlaySoundResp reports whether the sound cue was accepted for playback.
+type PlaySoundResp struct {
+	Played bool `json:"played"`
 }

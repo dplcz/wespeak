@@ -1,0 +1,374 @@
+package main
+
+import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"image/png"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"ts3client/cmd/ts3gui/internal/store"
+	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/cmd/ts3gui/internal/views"
+	"ts3client/internal/ts3mock"
+	"ts3client/service"
+)
+
+// TestGUIConsumesOnlyServicePackage enforces the M5/M6 architectural boundary via AST:
+// production files anywhere under cmd/ts3gui may ONLY import ts3client/service and
+// ts3client/cmd/ts3gui/... from this module — never client/, book/, protocol/, storage/,
+// transport/, voice/, or internal/.
+func TestGUIConsumesOnlyServicePackage(t *testing.T) {
+	fset := token.NewFileSet()
+	fileCount := 0
+
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fileCount++
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, imp := range f.Imports {
+			impPath := strings.Trim(imp.Path.Value, `"`)
+			if !strings.HasPrefix(impPath, "ts3client/") {
+				continue
+			}
+			if impPath == "ts3client/service" || strings.HasPrefix(impPath, "ts3client/cmd/ts3gui/") {
+				continue
+			}
+			t.Errorf("%s directly imports forbidden internal layer %q (must consume ts3client/service)", path, impPath)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileCount < 10 {
+		t.Fatalf("expected >= 10 production Go files under cmd/ts3gui, got %d", fileCount)
+	}
+}
+
+// TestNoTechnicalJargonInUserFacingUI scans string literals in components/ and views/ to prevent
+// internal protocol/DSP jargon or redundant implementation copy from leaking into user-facing widgets.
+func TestNoTechnicalJargonInUserFacingUI(t *testing.T) {
+	forbidden := []string{
+		"RNNoise",
+		"WASAPI",
+		"gopus",
+		"AES-EAX",
+		"Hashcash",
+		"KeyOffset",
+		"dBFS",
+		"FEC/PLC",
+		"TS3_FLOODING",
+		"OpusVoice",
+		"NP=0",
+		"NP=1",
+		"在线实时生效",
+		"修改自动落盘",
+		"支持在线热切换",
+	}
+
+	fset := token.NewFileSet()
+	for _, root := range []string{"internal/components", "internal/views"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				val, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return true
+				}
+				for _, bad := range forbidden {
+					if strings.Contains(val, bad) {
+						t.Errorf("%s:%d contains forbidden jargon/redundant copy %q in literal %q",
+							path, fset.Position(lit.Pos()).Line, bad, val)
+					}
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestHeadlessRenderAllPages exercises mygo's headless ui.NewTester across every major page,
+// modal, compact breakpoint, and connected workspace state with zero GPU requirement.
+func TestHeadlessRenderAllPages(t *testing.T) {
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: mockAudio,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	ctx := context.Background()
+	_, _ = app.Identity.Create(ctx, service.CreateIdentityReq{
+		Name:             "默认账号",
+		DefaultNickname:  "TestUser",
+		MinSecurityLevel: 8,
+		SetDefault:       true,
+	})
+	_, _ = app.Bookmark.Create(ctx, service.CreateBookmarkReq{
+		Name:     "示例语音服",
+		Host:     "voice.example.invalid",
+		Port:     9987,
+		Nickname: "TestUser",
+	})
+
+	st := store.NewAppStore(app)
+	st.Bootstrap()
+
+	// Helper to build one full frame cleanly without panics or duplicate keys.
+	renderAt := func(w, h int) {
+		t.Helper()
+		tester := ui.NewTester(func(c *ui.Context) {
+			views.AppView(c, st)
+		}, w, h)
+		tester.Frame()
+	}
+
+	// 1. Disconnected Welcome Hub, Bookmarks, Identities, Audio, Settings
+	for _, pg := range []store.Page{
+		store.PageWorkspace,
+		store.PageBookmarks,
+		store.PageIdentities,
+		store.PageAudio,
+		store.PageSettings,
+	} {
+		st.ActivePage = pg
+		renderAt(1200, 760)
+	}
+
+	// 2. Connected 3-column Workspace + Compact breakpoint + Modals + Command Palette
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+	autoRec := false
+	resp, err := app.Connection.Connect(ctx, service.ConnectReq{
+		Address:       srv.Addr(),
+		Nickname:      "TestUser",
+		AutoReconnect: &autoRec,
+	})
+	if err != nil {
+		t.Fatalf("connect mock server: %v", err)
+	}
+	snap, err := app.Channel.GetTree(ctx, service.GetChannelTreeReq{SessionID: resp.SessionID})
+	if err != nil {
+		t.Fatalf("get tree: %v", err)
+	}
+	st.ActiveSessionID = resp.SessionID
+	sess := st.SessionByID(resp.SessionID)
+	sess.State = service.ConnectionStateConnected
+	sess.ApplySnapshot(snap)
+	st.ActivePage = store.PageWorkspace
+
+	// Wide 3-column layout (Server, Channel, and Client inspector modes)
+	sess.InspectorKind = store.InspectServer
+	renderAt(1200, 760)
+	sess.InspectorKind = store.InspectChannel
+	sess.InspectChannelID = 1
+	renderAt(1200, 760)
+	for cid := range sess.ClientsByID {
+		sess.InspectorKind = store.InspectClient
+		sess.InspectClientID = cid
+		renderAt(1200, 760)
+		break
+	}
+
+	// Activity feed toggle & Compact width (< 1120px)
+	sess.ShowActivityFeed = true
+	renderAt(960, 640)
+	sess.ShowActivityFeed = false
+
+	// Command Palette & Popovers & Modals
+	st.Palette.Open = true
+	renderAt(1200, 760)
+	st.Palette.Open = false
+
+	st.NetPopoverOpen = true
+	renderAt(1200, 760)
+	st.NetPopoverOpen = false
+
+	st.QuickConnectModalOpen = true
+	renderAt(1200, 760)
+	st.QuickConnectModalOpen = false
+
+	st.WhisperModal.Open = true
+	renderAt(1200, 760)
+	st.WhisperModal.Open = false
+
+	// Channel tree filtering
+	sess.ChannelFilter = "lobby"
+	renderAt(1200, 760)
+	sess.ChannelFilter = ""
+	renderAt(1200, 760)
+
+	// Optional visual QA screenshot export when TS3GUI_SNAPSHOT_DIR is set.
+	if outDir := os.Getenv("TS3GUI_SNAPSHOT_DIR"); outDir != "" {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatalf("mkdir snapshot dir: %v", err)
+		}
+		saveShot := func(name string, w, h int) {
+			t.Helper()
+			img := ui.Render(func(c *ui.Context) { views.AppView(c, st) }, w, h, 1.5)
+			f, err := os.Create(filepath.Join(outDir, name+".png"))
+			if err != nil {
+				t.Fatalf("create %s: %v", name, err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, img); err != nil {
+				t.Fatalf("encode %s: %v", name, err)
+			}
+		}
+
+		// Populate realistic chat messages, poke card, talking state, ping history, and mic level.
+		tab := sess.ActiveChatTab()
+		st.AppendMessage(sess, tab, store.ChatMessage{
+			At: time.Now().Add(-2 * time.Minute), SenderID: 2, SenderName: "Alice", SenderUID: "aliceUID123=",
+			Text: "大家晚上好，等会开一把吗？",
+		})
+		st.AppendMessage(sess, tab, store.ChatMessage{
+			At: time.Now().Add(-1 * time.Minute), SenderID: sess.OwnClientID, SenderName: "TestUser",
+			Text: "来啦，刚调好麦克风，声音清晰吗？", IsSelf: true,
+		})
+		st.AppendMessage(sess, tab, store.ChatMessage{
+			At: time.Now(), SenderID: 2, SenderName: "Alice", SenderUID: "aliceUID123=",
+			Text: "非常清楚，快进大厅开黑！", IsPoke: true,
+		})
+		sess.Talkers[2] = store.TalkerState{Talking: true}
+		for _, ms := range []float64{24, 26, 25, 29, 27, 24, 23, 28, 31, 26, 25, 24, 26} {
+			sess.RecordPing(ms)
+		}
+		sess.Server.PingMs = 26
+		st.SetAudioLevel(service.AudioLevelDTO{
+			RMSDB: -28, PeakDB: -18, NoiseFloorDB: -62, DynamicThresholdDB: -46, SpeechProb: 0.91, Active: true,
+		})
+
+		// 1. Connected Workspace (Dark)
+		st.Prefs.ThemeMode = theme.ModeDark
+		st.ActivePage = store.PageWorkspace
+		sess.InspectorKind = store.InspectClient
+		for cid, cl := range sess.ClientsByID {
+			if cid != sess.OwnClientID {
+				sess.InspectClientID = cl.ID
+				sess.Talkers[cl.ID] = store.TalkerState{Talking: true}
+				break
+			}
+		}
+		saveShot("01_workspace_dark", 1200, 760)
+		if sess.InspectClientID != 0 {
+			sess.ClientContextMenuID = sess.InspectClientID
+			saveShot("07_client_context_menu", 1200, 760)
+			sess.ClientContextMenuID = 0
+		}
+
+		// 2. Connected Workspace (Light)
+		st.Prefs.ThemeMode = theme.ModeLight
+		saveShot("02_workspace_light", 1200, 760)
+
+		// 3. Audio Settings (Dark + Live Mic Meter)
+		st.Prefs.ThemeMode = theme.ModeDark
+		st.ActivePage = store.PageAudio
+		st.MicTest.Running = true
+		saveShot("03_audio_settings", 1200, 760)
+		st.MicTest.Running = false
+
+		// 4. Identities & Security Level Upgrade
+		st.ActivePage = store.PageIdentities
+		saveShot("04_identities", 1200, 760)
+
+		// 5. General Settings
+		st.ActivePage = store.PageSettings
+		saveShot("05_settings", 1200, 760)
+
+		// 6. Disconnected Welcome Hub
+		st.ActiveSessionID = ""
+		st.ActivePage = store.PageWorkspace
+		saveShot("06_welcome_hub", 1200, 760)
+	}
+}
+
+// TestNoUnorderedMapIterationInUIViews enforces via AST that UI rendering code under
+// internal/components and internal/views never ranges directly over unordered session maps
+// (which would cause lists to reshuffle on every 20Hz audio-level repaint).
+func TestNoUnorderedMapIterationInUIViews(t *testing.T) {
+	forbiddenMaps := map[string]bool{
+		"ChannelsByID":    true,
+		"ClientsByID":     true,
+		"ServerGroups":    true,
+		"ChannelGroups":   true,
+		"SelectedClients": true,
+		"SelectedChans":   true,
+		"Talkers":         true,
+		"Composing":       true,
+		"Sessions":        true,
+	}
+
+	fset := token.NewFileSet()
+	for _, root := range []string{"internal/components", "internal/views"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				rs, ok := n.(*ast.RangeStmt)
+				if !ok {
+					return true
+				}
+				sel, ok := rs.X.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if forbiddenMaps[sel.Sel.Name] {
+					t.Errorf("%s:%d ranges directly over unordered map field %q; use a deterministically ordered accessor instead",
+						path, fset.Position(rs.Pos()).Line, sel.Sel.Name)
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
