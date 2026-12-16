@@ -190,17 +190,59 @@ func (c *Client) SetAway(ctx context.Context, away bool, message string) error {
 	})
 }
 
-// SetInputMuted toggles our microphone mute status.
+// SetInputMuted toggles our microphone mute status (syncs local voice TX and server clientupdate).
 func (c *Client) SetInputMuted(ctx context.Context, muted bool) error {
-	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+	prev := false
+	if c.voice != nil {
+		prev = c.voice.Status().InputMuted
+		if muted {
+			c.voice.SetInputMuted(true)
+		}
+	}
+	if err := c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
 		InputMuted: protocol.Ptr(muted),
-	})
+	}); err != nil {
+		if c.voice != nil && muted {
+			c.voice.SetInputMuted(prev)
+		}
+		return err
+	}
+	if c.voice != nil {
+		c.voice.SetInputMuted(muted)
+	}
+	return nil
 }
 
 // SetOutputMuted toggles our speaker/headphone mute (deafen) status.
+// Per official TS3 semantics, OutputMuted locally silences playback and blocks TX transmission
+// without modifying the server's client_input_muted flag.
 func (c *Client) SetOutputMuted(ctx context.Context, muted bool) error {
-	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+	prev := false
+	if c.voice != nil {
+		prev = c.voice.Status().OutputMuted
+		if muted {
+			c.voice.SetOutputMuted(true)
+		}
+	}
+	if err := c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
 		OutputMuted: protocol.Ptr(muted),
+	}); err != nil {
+		if c.voice != nil && muted {
+			c.voice.SetOutputMuted(prev)
+		}
+		return err
+	}
+	if c.voice != nil {
+		c.voice.SetOutputMuted(muted)
+	}
+	return nil
+}
+
+// SetAudioHardware reports both client_input_hardware and client_output_hardware in one clientupdate.
+func (c *Client) SetAudioHardware(ctx context.Context, inputEnabled, outputEnabled bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+		InputHardwareEnabled:  protocol.Ptr(inputEnabled),
+		OutputHardwareEnabled: protocol.Ptr(outputEnabled),
 	})
 }
 

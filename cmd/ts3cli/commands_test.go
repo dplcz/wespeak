@@ -305,3 +305,119 @@ func TestREPLBookmarkSaveAndInfoIdentity(t *testing.T) {
 		t.Fatalf("saved REPL bookmark mismatch: %+v err=%v", bm, err)
 	}
 }
+
+func TestREPLVoiceCommandsAndSettingsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	st, err := storage.Open(storage.Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify -no-audio / -input-device / -output-device plan resolution.
+	var stderr bytes.Buffer
+	plan, err := resolveConnectPlan(context.Background(), dir, []string{
+		"-addr", "voice.example.invalid",
+		"-ephemeral",
+		"-no-audio",
+		"-input-device", "MicA",
+		"-output-device", "SpkB",
+	}, &stderr)
+	if err != nil {
+		t.Fatalf("resolveConnectPlan voice flags: %v", err)
+	}
+	if !plan.NoAudio || plan.AudioSettings.InputDevice != "MicA" || plan.AudioSettings.OutputDevice != "SpkB" {
+		t.Fatalf("unexpected voice plan fields: noAudio=%v audio=%+v", plan.NoAudio, plan.AudioSettings)
+	}
+
+	cli, err := client.New(client.Config{
+		Address:  "voice.example.invalid:9987",
+		Nickname: "VoiceCLI",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	// Populate Book with sample channels & clients so /whisper and /vol can resolve by name/id.
+	cli.Book().Apply(&protocol.ChannelList{ChannelId: 2, Name: "饥", IsUnencrypted: false})
+	aliceUID := protocol.Uid("aliceUID123=")
+	cli.Book().Apply(&protocol.ClientEnterView{
+		ClientId:        15,
+		TargetChannelId: 2,
+		Name:            "Alice",
+		Uid:             aliceUID,
+	})
+
+	sess := &sessionContext{Store: st}
+	ctx := context.Background()
+
+	// /mode ptt -> persisted
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/mode ptt"); err != nil || !strings.Contains(out, "ptt") {
+		t.Fatalf("/mode ptt failed: out=%q err=%v", out, err)
+	}
+	if cli.VoiceStatus().CaptureMode != storage.CaptureModePTT {
+		t.Fatalf("expected CaptureModePTT, got %s", cli.VoiceStatus().CaptureMode)
+	}
+
+	// /vad -38.5 250 -> persisted
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vad -38.5 250"); err != nil || !strings.Contains(out, "-38.5") {
+		t.Fatalf("/vad failed: out=%q err=%v", out, err)
+	}
+	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.VADThresholdDB != -38.5 || stCfg.Audio.VADHangoverMs != 250 || stCfg.Audio.CaptureMode != storage.CaptureModePTT {
+		t.Fatalf("settings persistence mismatch: %+v err=%v", stCfg.Audio, err)
+	}
+
+	// /ptt on & /ptt off
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/ptt on"); err != nil || !strings.Contains(out, "PTT=on") {
+		t.Fatalf("/ptt on failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/ptt off"); err != nil || !strings.Contains(out, "PTT=off") {
+		t.Fatalf("/ptt off failed: out=%q err=%v", out, err)
+	}
+
+	// /vol master 1.5 & /vol user Alice 0.75 & /vol reset Alice
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vol master 1.5"); err != nil || !strings.Contains(out, "1.50") {
+		t.Fatalf("/vol master failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/vol user Alice 0.75"); err != nil || !strings.Contains(out, "0.75") {
+		t.Fatalf("/vol user failed: out=%q err=%v", out, err)
+	}
+	if stCfg, err := st.Settings.Load(); err != nil || stCfg.Audio.MasterVolume != 1.5 || stCfg.Audio.UserVolumes[string(aliceUID)] != 0.75 {
+		t.Fatalf("persisted volume mismatch: %+v err=%v", stCfg.Audio, err)
+	}
+	if _, _, err := executeLineWithSession(ctx, cli, sess, "/vol reset Alice"); err != nil {
+		t.Fatalf("/vol reset failed: %v", err)
+	}
+
+	// /whisper client, channel, group, on, off, clear
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/whisper client Alice"); err != nil || !strings.Contains(out, "NP=0") {
+		t.Fatalf("/whisper client failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/whisper on"); err != nil || !strings.Contains(out, "Whisper=on") {
+		t.Fatalf("/whisper on failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/whisper off"); err != nil || !strings.Contains(out, "Whisper=off") {
+		t.Fatalf("/whisper off failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/whisper channel 饥"); err != nil || !strings.Contains(out, "#2") {
+		t.Fatalf("/whisper channel failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/whisper group servergroup all 6"); err != nil || !strings.Contains(out, "NP=1") {
+		t.Fatalf("/whisper group failed: out=%q err=%v", out, err)
+	}
+	if _, _, err := executeLineWithSession(ctx, cli, sess, "/whisper clear"); err != nil {
+		t.Fatalf("/whisper clear failed: %v", err)
+	}
+
+	// /voice status, /voice log on, /voice meter
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice status"); err != nil || !strings.Contains(out, "Voice Status") {
+		t.Fatalf("/voice status failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice log on"); err != nil || !sess.isVoiceLogEnabled() || !strings.Contains(out, "true") {
+		t.Fatalf("/voice log on failed: out=%q err=%v", out, err)
+	}
+	if _, out, err := executeLineWithSession(ctx, cli, sess, "/voice meter"); err != nil || !strings.Contains(out, "dBFS") {
+		t.Fatalf("/voice meter failed: out=%q err=%v", out, err)
+	}
+	sess.cancelTimers()
+}

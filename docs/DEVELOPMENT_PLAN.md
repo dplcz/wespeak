@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 3 — 已完成并真机验证通过）
+## 2. 当前基线（Milestone 0 ~ Milestone 4 — 已完成并真机验证通过）
 
-截至 Milestone 3 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK，以及 M3 本地持久化存储（身份、书签、设置）与 `cmd/ts3cli` 集成。全量 11 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）与真实 Linux TS3 `3.13.7` 服务端联调测试（`go test -tags=live ./transport ./client ./cmd/ts3cli`）均已通过：
+截至 Milestone 4 完成，已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储，以及 M4 纯 Go 零 CGO 实时语音通话子系统（`voice/` + `transport/` + `client/` + `cmd/ts3cli`）。全量 16 个包离线测试（`go vet` / `go build` / `go test -count=1 ./...`，`CGO_ENABLED=0`）、`linux/amd64` 与 `darwin/arm64` 交叉编译、Windows WASAPI 实机设备冒烟测试，以及真实 Linux TS3 `3.13.7` 服务端加密语音/密语中继联调均已通过：
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
@@ -37,19 +37,21 @@
 | 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
 | 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（支持 `-target protocol` 与 `-target book`，`go generate ./...` 幂等，`TestGeneratorIdempotent` 双向守护） |
 | 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
-| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`ackGenTracker` 处理 16-bit `GenId` 回绕、`SendCommandAndWait`/`SendMessageAndWait`、静默心跳超时检测与 `initserver` 先投递保障 |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、`SetConnectionInfo` 语音流量统计、静默心跳超时检测与 `initserver` 先投递保障 |
 | 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
 | 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
-| 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态修改（昵称/离开/静音/闭麦/简介/发言权）、非阻塞多订阅者强类型事件总线、指数退避自动重连（保留 UID 并重建 `Book`；默认不重连被踢/封禁） |
-| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 无界面交互 REPL（自动持久化默认身份、书签一键登录、`-ephemeral` 临时身份、`identity`/`bookmark`/`settings` 离线管理子命令、`/bookmark save`、`/info identity`、频道树、聊天、戳一戳、改状态、支持 `-env .env.local` 脱敏加载）；保留 `cmd/ts3login` 用于底层排查 |
+| 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、dBFS 能量 VAD/PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + 非 Windows 占位 + Windows `github.com/moutend/go-wca` WASAPI 事件驱动采集/播放与自动回退/设备热切换）；`voice.Engine` 协调器 |
+| 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、语音生命周期与频道加密/编解码热切换、非阻塞多订阅者强类型事件总线（含 `ClientTalkingChangedEvent`/`AudioLevelEvent`/`VoiceDeviceEvent`）、指数退避自动重连 |
+| 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 无界面交互 REPL（自动持久化默认身份、书签一键登录、`-ephemeral`、`-no-audio`、`devices`/`identity`/`bookmark`/`settings` 离线子命令、频道树、聊天、戳一戳、改状态，以及 `/devices` `/voice` `/input` `/output` `/mode` `/vad` `/ptt` `/vol` `/whisper` 实时语音交互控制）；保留 `cmd/ts3login` 用于底层排查 |
 
-### 2.1 M0~M2 真机实测结论与避坑记录（后续里程碑须知）
+### 2.1 M0~M4 真机实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
 2. **`CommandLow` 实测分发**：`channelgetdescription` 返回的 `notifychanneledited` 与 `notifyclientpoke` 均经 `PacketTypeCommandLow` 下发；`protocol.DecodeS2C` 依赖 `cmd.IsLow` 自动区分 `*ChannelEditedLow` 与 `*ChannelEdited`。
 3. **线协议宽容解析**：服务端会对无符号语义字段下发负数（例如 `IconId` 的负 `int32`、`channel_storage_quota=-1`），以及在未声明扩展字段时附加新键；`protocol/` 与 `book/` 均保持宽容解析。
-4. **语音加密测试频道 `"饥"` 实测确认**：已确认测试频道 `"饥"` 为 `OpusVoice`（`quality=6`）、启用语音加密（`channel_codec_is_unencrypted=0` 且服务器 `CodecEncryptionMode=PerChannel`）、无进入密码（`channel_flag_password=0`）；M2 已完成切入、`IsCurrentChannelVoiceEncrypted() == true`、订阅状态与频道消息联调，M4 语音阶段将直接复用该频道验证加密 Voice 包收发。
+4. **语音加密测试频道 `"饥"` 实测确认**：已确认测试频道 `"饥"` 为 `OpusVoice`（`quality=6`）、启用语音加密（`channel_codec_is_unencrypted=0` 且服务器 `CodecEncryptionMode=PerChannel`）、无进入密码（`channel_flag_password=0`）；M4 已完成双客户端在该频道内真实服务端加密 `Voice` 与 `NP=0 VoiceWhisper` 双向加解密中继、`gopus` 零错解码、空包结束帧及蓝灯/红灯同步验证。
 5. **TS3 Guest 反刷屏限流（`ErrClientIsFlooding` / 524）与权限差异**：以全新访客身份在极短时间内连续下发十余条写命令会触发服务端反刷屏桶（错误码 `524`，`extra_msg` 含 `retry in <ms>`），且默认访客无 `b_client_modify_own_description`（返回 `ErrPermissionsClientInsufficient` / `2568`）；自动化联调与后续高频 UI 操作需对 `524` 做好节流或退避重试。
 6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
+7. **`github.com/moutend/go-wca v0.3.0` Windows COM 实查避坑**：`v0.3.0` 中 `IMMDeviceEnumerator.GetDevice()` 与 `UnregisterEndpointNotificationCallback()` 返回 `E_NOTIMPL`，`AUDCLNT_E_*` 常量缺少高位 `0x88890000`、`IMMDevice.Activate` 误传 `&ctx`、`IMMDevice.GetId` 在失败分支解引用空指针、`PROPVARIANT.String()` 在空值崩溃且自带 `CoTaskMemFree`；`voice/audio/wasapi_windows.go` 已通过安全 VTable 封装与完整 HRESULT 常量彻底规避。
 
 ---
 
@@ -193,58 +195,41 @@ ts3client/
 
 ---
 
-### Milestone 4：实时语音通话（`voice/` — 零 CGO 优先）
+### Milestone 4：实时语音通话（`voice/` — 纯 Go 零 CGO）— ✅ 已完成
 
 **目标**：完整实现 TS3 双向实时语音通话、Opus 48kHz 编解码、音频设备采集播放、VAD/PTT、静音/闭麦及 Whisper 密语。
 
-由于“跨平台 + 零 CGO”下 **Opus 编码（含 SILK/Hybrid）** 和 **麦克风音频采集** 是全项目最大的技术风险点，本里程碑拆分为 **4 个子阶段**，先做最小 POC 验证再集成，避免后期返工：
-
 #### 4.1 语音数据包层与加密控制（`transport/` + `voice/protocol/`）
 - 按 `ts3protocol.md` §1.8.1 ~ §1.8.2 实现收发封包：
-  - `Voice` C2S：`VId(u16) + Codec(u8) + Data`
-  - `Voice` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
-  - `VoiceWhisper` C2S：
-    - 经典模式（`NP=0`）：指定目标频道列表 `ChannelIDs` 与目标用户列表 `ClientIDs`
-    - 新协议模式（`NP=1`）：`GroupWhisperType`（服务器组/频道组/频道指挥官/全服）+ `GroupWhisperTarget`（当前频道/子频道/全频道等）+ `TargetId`
-  - `VoiceWhisper` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
-- 语音加密自动切换：依据 `Server.CodecEncryptionMode`（`PerChannel` / `ForcedOff` / `ForcedOn`）和当前 `Channel.IsUnencrypted`，正确决定包头是否置位 `FlagUnencrypted (0x80)`，并与 `transport` 的 `Voice`/`VoiceWhisper` 独立 `GenId` 密钥派生联动。
-- 说话结束帧与状态联动：停止说话时发送空 `Data` 语音包（§4.6）；收到其他客户端语音包及结束包（或超时 300ms 未续包）时更新 `Book` 中成员的 `IsTalking` / `IsWhispering` 状态并派发事件。
-- 硬件/静音状态同步：通过 `clientupdate` 正确上报 `client_input_hardware`、`client_output_hardware`、`client_input_muted`、`client_output_muted`。
+  - `Voice` C2S：`VId(u16) + Codec(u8) + Data`；`Voice` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
+  - `VoiceWhisper` C2S：经典模式（`NP=0`，`ChannelIDs` + `ClientIDs`）与新协议模式（`NP=1`，`GroupWhisperType` + `GroupWhisperTarget` + `TargetId`）；`VoiceWhisper` S2C：`VId(u16) + ClientId(u16) + Codec(u8) + Data`
+- 语音加密自动切换：依据 `Server.CodecEncryptionMode`（`PerChannel` / `ForcedOff` / `ForcedOn`）和当前 `Channel.IsUnencrypted`，自动切换 AES-128-EAX 加密或 `FlagUnencrypted (0x80)` + `SharedMac` 明文模式，并与 `transport/` 中 `TypeVoice`/`TypeVoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕追踪联动。
+- 说话结束帧与状态联动：停止说话时自动发送空 `Data` 语音包（§4.6）；收到他人语音包、空结束包或 300ms 超时时同步 `Book` 中 `IsTalking` / `IsWhispering` 状态并派发 `ClientTalkingChangedEvent`。
+- 硬件/静音状态同步：通过 `clientinit` 与 `clientupdate` 正确上报 `client_input_hardware`、`client_output_hardware`、`client_input_muted`、`client_output_muted`，并完善 `SetConnectionInfo` 语音包/字节统计。
 
-#### 4.2 零 CGO Opus 编解码选型 POC 与实现（`voice/codec/`）
-- 抽象接口：`Encoder` / `Decoder`（48kHz PCM，20ms 帧 = 960 样本/声道；支持 `OpusVoice (Codec=4, Mono)` 与 `OpusMusic (Codec=5, Stereo)`，支持丢包隐藏 PLC 与带宽/码率随频道 `CodecQuality` 动态调整）。
-- **前置 POC 验证（必须与官方 TS3 客户端互通 SILK / Hybrid / CELT 全模式）**：
-  1. **候选 A（优先评估）：`wazero`（纯 Go WASM 运行时）加载官方 `libopus` WASM**
-     - 优势：100% 零 CGO、跨 Win/macOS/Linux 及 amd64/arm64 行为完全一致、完整支持 SILK + Hybrid + CELT 编解码及 FEC/PLC。
-     - 需实测：单帧 20ms 编解码耗时（目标 < 1ms）、多路并发解码 CPU 与内存开销。
-  2. **候选 B：`purego` 动态加载/内嵌预编译 `libopus`**
-     - 优势：`go build` 全程 `CGO_ENABLED=0`，性能与原生 C 一致。
-     - 代价：需通过 CI/Zig 维护各平台预编译库。
-  3. **候选 C：纯 Go 原生/转译库**（如 `github.com/kazzmir/opus-go` 等）
-     - 需重点验证全架构（尤其 Windows amd64 / macOS arm64）下 SILK + Hybrid 编解码稳定性；注意纯 CELT 库（如 `tphakala/go-opus`）无法解码官方客户端在 `OpusVoice` 下的 SILK 语音，故不能单独作为默认实现。
-- 保留可选 build tag（`//go:build cgo_opus`）仅作测试对照，不作为默认构建依赖。
+#### 4.2 纯 Go 零 CGO Opus 编解码实现（`voice/codec/`）
+- **最终选型（POC + Benchmark 锁定）**：采用纯 Go 实现的 **`github.com/thesyncim/gopus`（`v0.2.11`）**，全链路 `CGO_ENABLED=0`、原生支持 SILK / Hybrid / CELT 全模式及与官方 `libopus` 双向互通。
+- 抽象 `Encoder` / `Decoder` 接口并基于 `gopus` 封装：全管线统一 48kHz 交错 `float32` PCM（20ms = 960 样本/声道），支持 `OpusVoice`（Mono、`ApplicationVoIP`、`SignalVoice`，默认开启 In-Band FEC 10% 丢包预期、`Complexity=5`、关闭 DTX）与 `OpusMusic`（Stereo、`ApplicationAudio`、`SignalMusic`），按频道 `CodecQuality (0..10)` 动态调整目标码率与最大带宽（`OpusVoice`: `6~64 kbps`，`OpusMusic`: `16~128 kbps`），支持 PLC、In-Band FEC 恢复及状态化 `PCMSoftClip` 软限幅。
 
 #### 4.3 跨平台零 CGO 音频设备采集与播放（`voice/audio/`）
-- 抽象接口：`DeviceManager`（枚举输入/输出设备、监听或切换默认设备）、`CaptureStream`（48kHz 麦克风采集）、`PlaybackStream`（48kHz 扬声器输出）。
-- **零 CGO 实现方案（优先 POC 验证）**：
-  1. **首选方案：`purego` + 预编译/内嵌 `miniaudio`**：单 C 文件统一封装 Windows WASAPI、macOS CoreAudio、Linux ALSA / PulseAudio / PipeWire，同时支持设备枚举、采集、播放与自动重采样；Go 侧保持 `CGO_ENABLED=0`。
-  2. **备选方案（分平台纯 Go 系统调用）**：播放侧参考 `ebitengine/oto`（纯 Go/purego），采集侧分平台封装 Windows WASAPI（COM syscall）、macOS CoreAudio（purego）、Linux PulseAudio/ALSA。
-- 实时线程约束：音频回调线程采用**无锁环形缓冲 + 预分配帧池**，严禁在回调内做锁竞争或高频堆分配，避免 GC 或阻塞导致爆音。
+- 抽象平台无关接口：`DeviceManager`、`CaptureStream`、`PlaybackStream`，提供零锁 SPSC `Float32Ring` 环形缓冲、`FramePool` 帧池与纯 Go 多格式/声道/线性流式重采样器（`convert.go`），非 Windows 平台提供 `//go:build !windows` 占位实现以保证跨平台编译通过（后续可扩展 macOS / Linux 后端）。
+- **Windows 最终选型与深度实现**：采用纯 Go 零 CGO 的 **`github.com/moutend/go-wca`（`v0.3.0`）** 驱动 WASAPI / Core Audio：
+  - 独立 `runtime.LockOSThread()` + MTA COM 初始化/释放与可选 MMCSS `"Pro Audio"` 线程优先级提升；
+  - 默认角色 `EConsole`、共享模式事件驱动（`EVENTCALLBACK`）+ `WaitForMultipleObjects` 双事件瞬时停止；
+  - 播放固定 48kHz Stereo、采集随频道切换 1ch/2ch，共享缓冲 `max(defaultPeriod, 20ms)`；
+  - 主路径使用 `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`，失败自动回退硬件原生 `GetMixFormat()` + 纯 Go 重采样转换；
+  - 规避 `go-wca v0.3.0` 的 `GetId`/`Activate`/`PROPVARIANT`/HRESULT 缺陷，设备失效（`0x88890004`）时自动尝试恢复/回退默认设备并同步硬件状态。
 
-#### 4.4 语音处理管线（`voice/pipeline/`）
-- **接收端（RX）**：
-  - 按 `ClientId` 维护独立 **Jitter Buffer（抖动缓冲）**：按 `VId`（16-bit 回绕安全）排序，自适应 20~60ms 缓冲，丢包调用 Opus PLC，空闲超时自动回收解码器。
-  - **多路混音器（Mixer）**：支持多人同时讲话混音、每用户独立音量增益、输出总音量调节、防削波软限幅（Soft Limiter）。
-- **发送端（TX）**：
-  - 支持三种发送模式：**VAD（语音激活检测，dBFS 能量阈值 + 200~400ms 尾音保持 Hangover）**、**PTT（按键说话外部开关触发）**、**持续发送**。
-  - 实时计算输入电平（Peak/RMS dBFS），通过节流事件输出给 CLI / 未来 GUI 的音量条。
-  - 静音（Input Muted）与闭麦/禁听（Output Muted）控制；发送端预留降噪（NS）/自动增益（AGC）处理接口。
-  - **Whisper 密语管理器**：配置并切换密语目标列表（频道 / 成员 / 权限组），按下密语触发时切换至 `VoiceWhisper` 发送路径。
+#### 4.4 语音处理管线与集成（`voice/pipeline/` + `voice/` + `client/` + `cmd/ts3cli/`）
+- **接收端（RX）**：按 `ClientId` 维护支持 16-bit `VId` 回绕的自适应 Jitter Buffer（20~60ms），优先利用下一帧 In-Band FEC 恢复单包丢失、不足时回退 Opus PLC，空闲超时自动回收解码器；多路立体声混音器支持每用户 UID 独立音量（`storage.AudioSettings.UserVolumes`）、主音量、防削波软限幅及对旧 Speex/CELT 编解码器的优雅告警跳过。
+- **发送端（TX）**：支持能量阈值 VAD（`VADThresholdDB` + `VADHangoverMs`）、PTT、持续发送模式，实时计算 RMS/Peak dBFS 电平并节流派发 `AudioLevelEvent`，Deafen（`OutputMuted`）本地阻断 TX 而不篡改服务端 `client_input_muted`，预留 `Preprocessor`（NS/AGC）扩展接口，完整支持 `NP=0`/`NP=1` Whisper 路由与正常/密语切换自动补发 EOS。
+- **`client/` & `cmd/ts3cli` 集成**：接入 `storage.AudioSettings`，支持 `-no-audio` / `-input-device` / `-output-device`、`ts3cli devices` 及 `/devices` `/voice` `/input` `/output` `/mode` `/vad` `/ptt` `/vol` `/whisper` 全套 REPL 语音交互命令。
 
-- **Milestone 4 验收标准**
-  1. 离线音频回环测试：本地 WAV 注入 → Opus 编码 → TS3 加密语音包 → 解密解包 → Jitter Buffer → 解码混音 → 导出 WAV，听感清晰无明显丢帧爆音。
-  2. 真实 TS3 服务器双向语音实测：与官方 TS3 客户端互通 `OpusVoice` 与 `OpusMusic` 频道；多人同时说话混音正常；VAD 触发、PTT 触发、静音/闭麦切换、Whisper 密语均工作正常，官方客户端蓝灯/红灯及静音图标反馈准确。
-  3. 确认在 `CGO_ENABLED=0` 下可正常编译运行。
+- **Milestone 4 验收结果（已达成）**
+  1. 全量 16 个包离线测试通过（`CGO_ENABLED=0`）：覆盖 Voice/`NP=0`/`NP=1` Whisper、加密自动切换、`0xFFFE -> 0x0002` 16-bit `PId`/`GenId` 与 `VId` 回绕、`gopus` `OpusVoice`/`OpusMusic` 编解码与 FEC/PLC、双说话人加密回环 WAV 端到端验证，以及无声卡环境下的环形缓冲/格式转换/重采样单测；`windows/amd64`、`linux/amd64`、`darwin/arm64` 交叉编译全部通过。
+  2. Windows 实机 WASAPI 冒烟验证通过（`go test -tags=live -v ./voice/audio -run TestLiveWASAPIDeviceAndStreamSmoke`：48kHz 采集与立体声播放 0 overrun / 0 underflow）。
+  3. 真实 TS3 `3.13.7` 服务器联调通过（`go test -tags=live -v ./client -run TestLiveM4`）：在加密频道 `"饥"`（`OpusVoice`, `quality=6`, `PerChannel`）验证了单端及双端加密 `Voice` 与 `VoiceWhisper` 实测中继、`gopus` 零错解码、空结束帧、蓝灯/红灯及硬件/静音状态同步，无目录污染。
+  4. 实机人工交叉测试：可通过 `cmd/ts3cli` 在 Windows 下配合官方 TS3 客户端交互验证双向语音、多人混音、VAD/PTT、静音/闭麦与 Whisper 密语。
 
 ---
 
@@ -300,8 +285,8 @@ ts3client/
 
 | 风险项 | 影响 | 应对措施 |
 |---|---|---|
-| 零 CGO 下 Opus 编解码对 SILK/Hybrid 模式支持不全或延迟过高 | 无法正常听见或发送官方 TS3 `OpusVoice` 语音 | M4 启动时第一时间做 POC，用真实 TS3 语音抓包实测 `wazero(libopus)` 与 `purego(libopus)` 的兼容性、延迟和 CPU 占用后再锁定默认实现 |
-| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | 优先封装统一的 `miniaudio`（via `purego`）；音频线程使用无锁环缓冲 + 预分配对象池，避免 GC 停顿；针对 macOS 麦克风权限、Linux PipeWire/ALSA 做专项验证 |
+| 零 CGO 下 Opus 编解码对 SILK/Hybrid 模式支持不全或延迟过高 | 无法正常听见或发送官方 TS3 `OpusVoice` 语音 | **已收敛（M4）**：锁定纯 Go `github.com/thesyncim/gopus v0.2.11`，实测 SILK/Hybrid/CELT、In-Band FEC、PLC 及真实 TS3 `3.13.7` 加密语音互通正常 |
+| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | **Windows 已收敛（M4）**：基于 `github.com/moutend/go-wca v0.3.0` + 零锁 SPSC 环缓冲/帧池 + `AUTOCONVERTPCM`/原生回退 + 失效自动重连；macOS / Linux 后续沿用 `voice/audio` 抽象接口无改动扩展 |
 | UDP 乱序、丢包与 16-bit `PacketId`/`VId` 回绕 | 长时间通话或高负载命令断流、解密失败 | 为 `Command`/`CommandLow`/`Voice`/`VoiceWhisper` 编写 `0xFFFE -> 0x0002` 回绕边界单测与丢包乱序模糊测试 |
 | 服务端版本演进导致 `Messages.toml` 未收录的新字段/新消息 | 解析崩溃或断连 | `protocol/` 解析器默认宽容忽略未知字段与未知消息并输出 Debug 日志，绝不中断主循环 |
 | `mygo` 自身处于快速迭代期 | 后期 GUI 接入产生适配成本 | M1~M5 核心代码完全不引入 `mygo` 依赖，通过 `service/` 纯 DTO 接口彻底隔离 |

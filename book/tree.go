@@ -228,11 +228,10 @@ func FormatChannelTree(roots []*ChannelNode, ownClientID protocol.ClientId) stri
 					marker = "*"
 				}
 				var ctags []string
-				if cl.IsTalking {
-					ctags = append(ctags, "TALK")
-				}
 				if cl.IsWhispering {
 					ctags = append(ctags, "WHISP")
+				} else if cl.IsTalking {
+					ctags = append(ctags, "TALK")
 				}
 				if cl.InputMuted {
 					ctags = append(ctags, "M")

@@ -69,13 +69,23 @@ type mockTS3Server struct {
 	curSharedIV  [64]byte
 	curSharedMac [8]byte
 	curHasShared bool
-	s2cCmdPId    uint16
-	s2cCmdLowPId uint16
-	s2cAckPId    uint16
-	s2cAckLowPId uint16
+	s2cCmdPId      uint16
+	s2cCmdLowPId   uint16
+	s2cAckPId      uint16
+	s2cAckLowPId   uint16
+	s2cVoicePId    uint16
+	s2cWhisperPId  uint16
+	rxVoices       []mockVoiceRx
 
 	stopCh chan struct{}
 	doneCh chan struct{}
+}
+
+type mockVoiceRx struct {
+	pType     packet.PacketType
+	flags     uint8
+	encrypted bool
+	payload   []byte
 }
 
 func startMockTS3Server(t *testing.T) *mockTS3Server {
@@ -237,6 +247,27 @@ func (m *mockTS3Server) pushCmd(raw string, low bool) {
 	}
 }
 
+func (m *mockTS3Server) pushVoice(pType packet.PacketType, encrypted bool, payload []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.curHasShared || m.curAddr == nil {
+		return
+	}
+	var flags uint8
+	if !encrypted {
+		flags = packet.FlagUnencrypted
+	}
+	var pid uint16
+	if pType == packet.TypeVoiceWhisper {
+		m.s2cWhisperPId++
+		pid = m.s2cWhisperPId
+	} else {
+		m.s2cVoicePId++
+		pid = m.s2cVoicePId
+	}
+	m.sendS2CLocked(pType, flags, pid, payload, false)
+}
+
 func (m *mockTS3Server) serve() {
 	defer close(m.doneCh)
 	buf := make([]byte, 2048)
@@ -281,6 +312,29 @@ func (m *mockTS3Server) serve() {
 
 		m.mu.Lock()
 		switch pType {
+		case packet.TypeVoice, packet.TypeVoiceWhisper:
+			flags := buf[12] & 0xF0
+			var pt []byte
+			encrypted := (flags & packet.FlagUnencrypted) == 0
+			if !encrypted {
+				if mac == m.curSharedMac {
+					pt = append([]byte(nil), payload...)
+				}
+			} else if m.curHasShared {
+				k, nonce := m.deriveKey(crypto.DirC2S, byte(pType), pID, m.curSharedIV)
+				if dec, derr := crypto.EAXDecrypt(k[:], nonce[:], meta, payload, mac); derr == nil {
+					pt = dec
+				}
+			}
+			if pt != nil {
+				m.rxVoices = append(m.rxVoices, mockVoiceRx{
+					pType:     pType,
+					flags:     flags,
+					encrypted: encrypted,
+					payload:   pt,
+				})
+			}
+
 		case packet.TypeInit:
 			if len(payload) < 5 {
 				m.mu.Unlock()
@@ -529,6 +583,12 @@ func (m *mockTS3Server) serve() {
 				}
 				if v, ok := row.Get("client_output_muted"); ok {
 					ub.Param("client_output_muted", v)
+				}
+				if v, ok := row.Get("client_input_hardware"); ok {
+					ub.Param("client_input_hardware", v)
+				}
+				if v, ok := row.Get("client_output_hardware"); ok {
+					ub.Param("client_output_hardware", v)
 				}
 				if v, ok := row.Get("client_talk_request"); ok {
 					if v == "1" {

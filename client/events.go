@@ -6,6 +6,8 @@ import (
 
 	"ts3client/book"
 	"ts3client/protocol"
+	"ts3client/voice/audio"
+	"ts3client/voice/pipeline"
 )
 
 // Event is implemented by all strongly-typed events emitted by Client.
@@ -241,6 +243,34 @@ type ReconnectingEvent struct {
 }
 
 func (ReconnectingEvent) EventType() string { return "reconnecting" }
+
+// ClientTalkingChangedEvent is emitted whenever a client starts or stops talking/whispering.
+type ClientTalkingChangedEvent struct {
+	BaseEvent
+	ClientID   protocol.ClientId `json:"clientId"`
+	Talking    bool              `json:"talking"`
+	Whispering bool              `json:"whispering"`
+}
+
+func (ClientTalkingChangedEvent) EventType() string { return "client_talking_changed" }
+
+// AudioLevelEvent carries throttled TX microphone RMS/Peak dBFS levels for UI meters.
+type AudioLevelEvent struct {
+	BaseEvent
+	Level pipeline.AudioLevel `json:"level"`
+}
+
+func (AudioLevelEvent) EventType() string { return "audio_level" }
+
+// VoiceDeviceEvent is emitted when an audio capture or playback device is opened, switched, or lost.
+type VoiceDeviceEvent struct {
+	BaseEvent
+	Kind   audio.DeviceKind `json:"kind"`
+	Device audio.DeviceInfo `json:"device"`
+	Err    error            `json:"-"`
+}
+
+func (VoiceDeviceEvent) EventType() string { return "voice_device" }
 
 // --- Non-blocking multi-subscriber event bus ---
 

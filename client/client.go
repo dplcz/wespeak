@@ -13,6 +13,7 @@ import (
 	"ts3client/internal/crypto"
 	"ts3client/protocol"
 	"ts3client/transport"
+	"ts3client/voice"
 )
 
 var (
@@ -29,9 +30,10 @@ var (
 // Client is the high-level TeamSpeak 3 SDK managing connection lifecycle, Book state
 // synchronization, typed events, channel/chat/profile actions, and auto-reconnection.
 type Client struct {
-	cfg  Config
-	book *book.Book
-	bus  *eventBus
+	cfg   Config
+	book  *book.Book
+	bus   *eventBus
+	voice *voice.Engine
 
 	mu            sync.Mutex
 	state         ConnectionState
@@ -54,14 +56,16 @@ func New(cfg Config) (*Client, error) {
 		return nil, errors.New("ts3client: Config.Address is required")
 	}
 	cfg.applyDefaults()
-	return &Client{
+	c := &Client{
 		cfg:      cfg,
 		book:     book.New(),
 		bus:      newEventBus(),
 		state:    StateDisconnected,
 		identity: cfg.Identity,
 		stopCh:   make(chan struct{}),
-	}, nil
+	}
+	c.voice = c.newVoiceEngine()
+	return c, nil
 }
 
 // Dial constructs a Client and connects it synchronously until Book sync & ReadyEvent complete.
@@ -186,9 +190,18 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 		OnCommand: func(cmd *command.Command) {
 			c.handleCommand(gen, cmd, &initialListDone, chanListDone, ownEnteredDone)
 		},
+		OnVoice: func(pkt transport.IncomingVoicePacket) {
+			c.handleVoicePacket(gen, pkt)
+		},
 		OnDisconnect: func(err error) {
 			go c.handleTransportLost(gen, protocol.ReasonLostConnection, "", "", nil, err)
 		},
+	}
+	if c.cfg.Voice.Enabled {
+		inInit := !c.cfg.Voice.DisableCapture
+		outInit := !c.cfg.Voice.DisablePlayback
+		trCfg.InitialInputHardware = &inInit
+		trCfg.InitialOutputHardware = &outInit
 	}
 
 	tr, err := transport.Dial(ctx, trCfg)
@@ -284,6 +297,16 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 	c.mu.Unlock()
 
 	c.setState(StateConnected, nil)
+
+	// Attach transport & channel codec/encryption state to voice engine and start runtime loops.
+	if c.voice != nil {
+		c.voice.AttachSession(tr, c.book.OwnClientID())
+		c.syncVoiceChannelState(false)
+		if err := c.voice.Start(); err != nil {
+			c.cfg.Logger.Printf("[client] voice.Start non-fatal error: %v", err)
+		}
+	}
+
 	c.bus.publish(ReadyEvent{
 		BaseEvent:   nowBase(),
 		OwnClientID: c.book.OwnClientID(),
@@ -309,6 +332,12 @@ func (c *Client) Disconnect(reasonMsg string) error {
 	c.state = StateDisconnected
 	close(c.stopCh)
 	c.mu.Unlock()
+
+	// Flush any active speech EOS and stop audio hardware before sending clientdisconnect.
+	if c.voice != nil {
+		c.voice.DetachSession(true)
+		_ = c.voice.Close()
+	}
 
 	var err error
 	if tr != nil {
@@ -349,6 +378,11 @@ func (c *Client) Close() error {
 	c.state = StateDisconnected
 	close(c.stopCh)
 	c.mu.Unlock()
+
+	if c.voice != nil {
+		c.voice.DetachSession(false)
+		_ = c.voice.Close()
+	}
 
 	var err error
 	if tr != nil {
@@ -480,6 +514,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 
 		case *protocol.ChannelEdited:
 			if ch, ok := c.book.Channel(m.ChannelId); ok {
+				if me, okMe := c.book.OwnClient(); okMe && me.Channel == ch.Id {
+					c.syncVoiceChannelState(false)
+				}
 				c.bus.publish(ChannelUpdatedEvent{
 					BaseEvent:          nowBase(),
 					Channel:            ch,
@@ -577,6 +614,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 				d := (*m.BanTime).Duration()
 				banDur = &d
 			}
+			if c.voice != nil {
+				c.voice.OnClientLeft(m.ClientId)
+			}
 			c.bus.publish(ClientLeftEvent{
 				BaseEvent:     nowBase(),
 				ClientID:      m.ClientId,
@@ -600,6 +640,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 
 		case *protocol.ClientMoved:
 			if cl, ok := c.book.Client(m.ClientId); ok {
+				if m.ClientId == ownID {
+					c.syncVoiceChannelState(true)
+				}
 				var reasonMsg string
 				if m.ReasonMessage != nil {
 					reasonMsg = *m.ReasonMessage
@@ -671,6 +714,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 			}
 
 		case *protocol.ServerEdited:
+			if m.CodecEncryptionMode != nil {
+				c.syncVoiceChannelState(false)
+			}
 			invID := m.InvokerId
 			invName := m.InvokerName
 			c.bus.publish(ServerUpdatedEvent{

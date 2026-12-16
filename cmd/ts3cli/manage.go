@@ -12,6 +12,7 @@ import (
 
 	"ts3client/internal/crypto"
 	"ts3client/storage"
+	"ts3client/voice/audio"
 )
 
 const rootUsage = `ts3cli - Headless TeamSpeak 3 CLI client
@@ -19,12 +20,55 @@ const rootUsage = `ts3cli - Headless TeamSpeak 3 CLI client
 Usage:
   ts3cli [connect-flags]                      Connect to a TS3 server (default persistent identity)
   ts3cli connect [connect-flags]              Same as above
+  ts3cli devices                              List active OS audio capture & playback devices
   ts3cli [-config-dir <dir>] identity <cmd>   Manage local identities & TS3 .ini import/export
   ts3cli [-config-dir <dir>] bookmark <cmd>   Manage saved server bookmarks
   ts3cli [-config-dir <dir>] settings <cmd>   Inspect or modify application settings
 
 Run "ts3cli <identity|bookmark|settings|connect> -h" for subcommand options.
 Config directory precedence: -config-dir > TS3CLIENT_CONFIG_DIR > <exe dir>/data (fallback: OS user config dir/gots3client).`
+
+func runDevicesCommand(stdout io.Writer) error {
+	mgr, err := audio.NewDeviceManager()
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+
+	caps, capErr := mgr.ListCaptureDevices()
+	plays, playErr := mgr.ListPlaybackDevices()
+
+	fmt.Fprintln(stdout, "Capture devices (Microphone):")
+	if capErr != nil {
+		fmt.Fprintf(stdout, "  (unavailable: %v)\n", capErr)
+	} else if len(caps) == 0 {
+		fmt.Fprintln(stdout, "  (none)")
+	} else {
+		for i, d := range caps {
+			defTag := ""
+			if d.IsDefault {
+				defTag = " [default]"
+			}
+			fmt.Fprintf(stdout, "  #%d  %s%s\n       id=%s\n", i, d.Name, defTag, d.ID)
+		}
+	}
+
+	fmt.Fprintln(stdout, "Playback devices (Speaker/Headphone):")
+	if playErr != nil {
+		fmt.Fprintf(stdout, "  (unavailable: %v)\n", playErr)
+	} else if len(plays) == 0 {
+		fmt.Fprintln(stdout, "  (none)")
+	} else {
+		for i, d := range plays {
+			defTag := ""
+			if d.IsDefault {
+				defTag = " [default]"
+			}
+			fmt.Fprintf(stdout, "  #%d  %s%s\n       id=%s\n", i, d.Name, defTag, d.ID)
+		}
+	}
+	return nil
+}
 
 // extractLeadingConfigDir peels an optional leading "-config-dir <dir>" or "-config-dir=<dir>"
 // from args before subcommand dispatch so the flag works either before or after a subcommand.

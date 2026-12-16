@@ -7,8 +7,30 @@ import (
 	"time"
 
 	"ts3client/internal/crypto"
+	"ts3client/storage"
 	"ts3client/transport"
+	"ts3client/voice/audio"
 )
+
+// VoiceConfig configures the client's real-time voice subsystem.
+type VoiceConfig struct {
+	// Enabled activates audio hardware capture/playback and automatic hardware status reporting.
+	// When false (default), the client stays signaling-only and never touches OS audio devices,
+	// while still tracking remote talking/whispering states from incoming voice packets.
+	Enabled bool
+	// DisableCapture disables opening a microphone capture stream even when Enabled is true.
+	DisableCapture bool
+	// DisablePlayback disables opening a speaker playback stream even when Enabled is true.
+	DisablePlayback bool
+	// AudioSettings supplies initial device preferences, VAD/PTT mode, and volume overrides.
+	AudioSettings *storage.AudioSettings
+	// DeviceManager optionally overrides the platform audio backend (useful for offline tests).
+	DeviceManager audio.DeviceManager
+	// TalkTimeout overrides the remote speaking inactivity timeout (default 300ms).
+	TalkTimeout time.Duration
+	// LevelInterval throttles AudioLevelEvent emission (default 50ms = 20Hz).
+	LevelInterval time.Duration
+}
 
 // Bool returns a pointer to v for optional boolean config fields.
 func Bool(v bool) *bool { return &v }
@@ -90,6 +112,8 @@ type Config struct {
 	ChannelListTimeout time.Duration
 	// Reconnect configures automatic reconnect behavior after unexpected disconnections.
 	Reconnect ReconnectConfig
+	// Voice configures real-time audio capture, playback, Opus codec, and Whisper handling.
+	Voice VoiceConfig
 }
 
 func (c *Config) applyDefaults() {

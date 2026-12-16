@@ -111,8 +111,10 @@ type Client struct {
 	pending     map[uint32]*pendingPacket // key = (uint32(pType)<<16) | uint32(pID)
 	cmdIn       *commandStream
 	cmdLowIn    *commandStream
-	ackIn       ackGenTracker
-	ackLowIn    ackGenTracker
+	ackIn        ackGenTracker
+	ackLowIn     ackGenTracker
+	voiceInGen   ackGenTracker
+	whisperInGen ackGenTracker
 	pingFlags          uint8
 	connected          bool
 	closed             bool
@@ -132,16 +134,20 @@ type Client struct {
 	inHandshake atomic.Bool
 
 	// Basic stats for setconnectioninfo
-	statsMu          sync.Mutex
-	connectedAt      time.Time
-	packetsSentCtrl  uint64
-	bytesSentCtrl    uint64
-	packetsSentKeep  uint64
-	bytesSentKeep    uint64
-	packetsRecvCtrl  uint64
-	bytesRecvCtrl    uint64
-	packetsRecvKeep  uint64
-	bytesRecvKeep    uint64
+	statsMu           sync.Mutex
+	connectedAt       time.Time
+	packetsSentSpeech uint64
+	bytesSentSpeech   uint64
+	packetsSentCtrl   uint64
+	bytesSentCtrl     uint64
+	packetsSentKeep   uint64
+	bytesSentKeep     uint64
+	packetsRecvSpeech uint64
+	bytesRecvSpeech   uint64
+	packetsRecvCtrl   uint64
+	bytesRecvCtrl     uint64
+	packetsRecvKeep   uint64
+	bytesRecvKeep     uint64
 	lastPingSentAt   map[uint16]time.Time
 	pingRTTMs        float64
 	lastServerPongAt time.Time
@@ -255,6 +261,27 @@ func (c *Client) PingRTT() time.Duration {
 	ms := c.pingRTTMs
 	c.statsMu.Unlock()
 	return time.Duration(ms * float64(time.Millisecond))
+}
+
+// Stats returns a snapshot of speech, control, and keepalive UDP packet/byte counters.
+func (c *Client) Stats() ConnectionStats {
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
+	return ConnectionStats{
+		PingRTT:           time.Duration(c.pingRTTMs * float64(time.Millisecond)),
+		PacketsSentSpeech: c.packetsSentSpeech,
+		BytesSentSpeech:   c.bytesSentSpeech,
+		PacketsRecvSpeech: c.packetsRecvSpeech,
+		BytesRecvSpeech:   c.bytesRecvSpeech,
+		PacketsSentCtrl:   c.packetsSentCtrl,
+		BytesSentCtrl:     c.bytesSentCtrl,
+		PacketsRecvCtrl:   c.packetsRecvCtrl,
+		BytesRecvCtrl:     c.bytesRecvCtrl,
+		PacketsSentKeep:   c.packetsSentKeep,
+		BytesSentKeep:     c.bytesSentKeep,
+		PacketsRecvKeep:   c.packetsRecvKeep,
+		BytesRecvKeep:     c.bytesRecvKeep,
+	}
 }
 
 // Identity returns the client's P-256 identity.
@@ -420,6 +447,88 @@ func (c *Client) nextOutIDLocked(pType packet.PacketType) (uint16, uint32) {
 		c.outGenID[pType]++
 	}
 	return id, gen
+}
+
+// SendVoice sends a C2S Voice (0x00) payload, automatically encrypting with SharedIV
+// or stamping FlagUnencrypted + SharedMac depending on encrypted.
+func (c *Client) SendVoice(payload []byte, encrypted bool) (uint16, error) {
+	return c.SendVoicePayload(packet.TypeVoice, 0, payload, encrypted)
+}
+
+// SendVoiceWhisper sends a C2S VoiceWhisper (0x01) payload with FlagNewProtocol set when newProtocol is true.
+func (c *Client) SendVoiceWhisper(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
+	var flags uint8
+	if newProtocol {
+		flags |= packet.FlagNewProtocol
+	}
+	return c.SendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted)
+}
+
+// SendVoicePayload sends a C2S Voice or VoiceWhisper UDP datagram using the packet type's
+// independent PId/GenId counter without ARQ retransmission (ts3protocol.md §1.11).
+func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload []byte, encrypted bool) (uint16, error) {
+	if pType != packet.TypeVoice && pType != packet.TypeVoiceWhisper {
+		return 0, fmt.Errorf("ts3: SendVoicePayload requires Voice or VoiceWhisper type, got %s", pType)
+	}
+	if len(payload) > packet.MaxC2SPayload {
+		return 0, fmt.Errorf("ts3: voice payload %dB exceeds max %dB", len(payload), packet.MaxC2SPayload)
+	}
+
+	// Preserve only valid voice flags (NewProtocol for NP=1 Whisper); encryption bit is controlled by encrypted.
+	cleanFlags := flags & packet.FlagNewProtocol
+	if !encrypted {
+		cleanFlags |= packet.FlagUnencrypted
+	}
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, ErrConnectionClosed
+	}
+	cid := c.clientID
+	pID, genID := c.nextOutIDLocked(pType)
+	c.mu.Unlock()
+
+	hdr := packet.C2SHeader{
+		PId:   pID,
+		CId:   cid,
+		Flags: cleanFlags,
+		Type:  pType,
+	}
+
+	var wire []byte
+	if !encrypted {
+		hdr.MAC = c.session.SharedMac()
+		wire = hdr.Encode(payload)
+	} else {
+		meta := hdr.Meta()
+		ct, mac, err := c.session.EncryptC2S(byte(pType), pID, genID, meta[:], payload, false)
+		if err != nil {
+			return 0, fmt.Errorf("ts3: encrypt %s pid=%d gen=%d: %w", pType, pID, genID, err)
+		}
+		hdr.MAC = mac
+		wire = hdr.Encode(ct)
+	}
+
+	if c.cfg.DebugPackets {
+		c.cfg.Logger.Printf("[tx] %s pid=%d gen=%d flags=0x%02x enc=%v payload=%dB",
+			pType, pID, genID, cleanFlags, encrypted, len(payload))
+	}
+	if err := c.writeVoiceRaw(wire); err != nil {
+		return 0, err
+	}
+	return pID, nil
+}
+
+func (c *Client) writeVoiceRaw(wire []byte) error {
+	_, err := c.conn.Write(wire)
+	if err == nil {
+		c.statsMu.Lock()
+		c.packetsSentSpeech++
+		c.bytesSentSpeech += uint64(len(wire))
+		c.statsMu.Unlock()
+	}
+	return err
 }
 
 func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
@@ -653,6 +762,65 @@ func (c *Client) readLoop() {
 
 func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 	switch pkt.Type {
+	case packet.TypeVoice, packet.TypeVoiceWhisper:
+		c.statsMu.Lock()
+		c.packetsRecvSpeech++
+		c.bytesRecvSpeech += uint64(packet.S2CHeaderSize + len(pkt.Payload))
+		c.statsMu.Unlock()
+
+		c.mu.Lock()
+		tracker := &c.voiceInGen
+		if pkt.Type == packet.TypeVoiceWhisper {
+			tracker = &c.whisperInGen
+		}
+		estGen := tracker.estimate(pkt.PId)
+		c.mu.Unlock()
+
+		var (
+			pt        []byte
+			usedGen   uint32
+			encrypted bool
+		)
+		if pkt.Flags&packet.FlagUnencrypted != 0 {
+			if c.session.IsInitialized() && pkt.MAC != c.session.SharedMac() {
+				if c.cfg.DebugPackets {
+					c.cfg.Logger.Printf("[rx] unencrypted %s pid=%d rejected: SharedMac mismatch", pkt.Type, pkt.PId)
+				}
+				return
+			}
+			pt = pkt.Payload
+			usedGen = estGen
+			encrypted = false
+		} else {
+			var err error
+			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGen(pkt, estGen)
+			if err != nil {
+				if c.cfg.DebugPackets {
+					c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, estGen, err)
+				}
+				return
+			}
+			encrypted = true
+		}
+
+		now := time.Now()
+		c.mu.Lock()
+		tracker.observe(pkt.PId, usedGen)
+		c.lastServerPacketAt = now
+		cb := c.cfg.OnVoice
+		c.mu.Unlock()
+
+		if cb != nil {
+			cb(IncomingVoicePacket{
+				Type:       pkt.Type,
+				PacketID:   pkt.PId,
+				Flags:      pkt.Flags,
+				Payload:    pt,
+				Encrypted:  encrypted,
+				ReceivedAt: now,
+			})
+		}
+
 	case packet.TypePing:
 		c.markServerActivity()
 		c.statsMu.Lock()
@@ -856,6 +1024,21 @@ func (c *Client) estimateRecvGenID(stream *commandStream, pID uint16) uint32 {
 	return gen
 }
 
+func (c *Client) decryptS2CSharedWithAdjacentGen(pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
+	if pt, err := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err == nil {
+		return pt, genID, nil
+	} else if pt2, err2 := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID+1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err2 == nil {
+		return pt2, genID + 1, nil
+	} else if genID > 0 {
+		if pt3, err3 := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID-1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err3 == nil {
+			return pt3, genID - 1, nil
+		}
+		return nil, genID, err
+	} else {
+		return nil, genID, err
+	}
+}
+
 func (c *Client) decryptS2CWithAdjacentGen(pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
 	if pt, err := c.decryptS2CAdaptive(pkt, genID); err == nil {
 		return pt, genID, nil
@@ -995,10 +1178,14 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 func (c *Client) sendConnectionInfo() error {
 	c.statsMu.Lock()
 	ping := c.pingRTTMs
+	pSentSpeech := c.packetsSentSpeech
+	bSentSpeech := c.bytesSentSpeech
 	pSentCtrl := c.packetsSentCtrl
 	bSentCtrl := c.bytesSentCtrl
 	pSentKeep := c.packetsSentKeep
 	bSentKeep := c.bytesSentKeep
+	pRecvSpeech := c.packetsRecvSpeech
+	bRecvSpeech := c.bytesRecvSpeech
 	pRecvCtrl := c.packetsRecvCtrl
 	bRecvCtrl := c.bytesRecvCtrl
 	pRecvKeep := c.packetsRecvKeep
@@ -1008,12 +1195,16 @@ func (c *Client) sendConnectionInfo() error {
 	msg := &protocol.SetConnectionInfo{
 		Ping:                     protocol.DurationMillisecondsFloat(ping),
 		PingDeviation:            0,
+		PacketsSentSpeech:        pSentSpeech,
 		PacketsSentKeepalive:     pSentKeep,
 		PacketsSentControl:       pSentCtrl,
+		BytesSentSpeech:          bSentSpeech,
 		BytesSentKeepalive:       bSentKeep,
 		BytesSentControl:         bSentCtrl,
+		PacketsReceivedSpeech:    pRecvSpeech,
 		PacketsReceivedKeepalive: pRecvKeep,
 		PacketsReceivedControl:   pRecvCtrl,
+		BytesReceivedSpeech:      bRecvSpeech,
 		BytesReceivedKeepalive:   bRecvKeep,
 		BytesReceivedControl:     bRecvCtrl,
 	}

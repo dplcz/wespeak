@@ -442,12 +442,20 @@ func (c *Client) waitForClientEKAck(ctx context.Context, expectedPId uint16) err
 }
 
 func (c *Client) sendClientInit() error {
+	inHW := true
+	if c.cfg.InitialInputHardware != nil {
+		inHW = *c.cfg.InitialInputHardware
+	}
+	outHW := true
+	if c.cfg.InitialOutputHardware != nil {
+		outHW = *c.cfg.InitialOutputHardware
+	}
 	b := command.NewBuilder("clientinit").
 		Param("client_nickname", c.cfg.Nickname).
 		Param("client_version", c.cfg.Version.Version).
 		Param("client_platform", c.cfg.Version.Platform).
-		ParamBool("client_input_hardware", true).
-		ParamBool("client_output_hardware", true).
+		ParamBool("client_input_hardware", inHW).
+		ParamBool("client_output_hardware", outHW).
 		Param("client_default_channel", c.cfg.DefaultChannel).
 		Param("client_default_channel_password", crypto.HashPassword(c.cfg.ChannelPassword)).
 		Param("client_server_password", crypto.HashPassword(c.cfg.ServerPassword)).

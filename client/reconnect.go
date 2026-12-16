@@ -68,6 +68,9 @@ func (c *Client) handleTransportLost(gen uint64, reason protocol.Reason, reasonM
 	}
 	c.mu.Unlock()
 
+	if c.voice != nil {
+		c.voice.DetachSession(false)
+	}
 	if tr != nil {
 		_ = tr.Close()
 	}

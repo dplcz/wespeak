@@ -47,6 +47,8 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		case "help":
 			fmt.Fprintln(stdout, rootUsage)
 			return nil
+		case "devices", "audio-devices":
+			return runDevicesCommand(stdout)
 		case "identity", "id":
 			return runIdentityCommand(ctx, cfgDir, rest[1:], stdout, stderr)
 		case "bookmark", "bm":
@@ -80,6 +82,8 @@ type connectPlan struct {
 	AutoReconnect    bool
 	Timeout          time.Duration
 	Debug            bool
+	NoAudio          bool
+	AudioSettings    storage.AudioSettings
 }
 
 func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []string, stderr io.Writer) (*connectPlan, error) {
@@ -109,6 +113,9 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 	autoReconnect := fs.Bool("auto-reconnect", true, "Automatically reconnect on network timeout or server stop")
 	timeout := fs.Duration("timeout", 20*time.Second, "Handshake and login timeout")
 	debug := fs.Bool("debug", false, "Enable verbose transport/protocol debug logs")
+	noAudio := fs.Bool("no-audio", false, "Disable local audio capture and playback hardware")
+	inputDevice := fs.String("input-device", "", "Override audio capture device ID or name for this session")
+	outputDevice := fs.String("output-device", "", "Override audio playback device ID or name for this session")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -153,6 +160,8 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 		AutoReconnect:    *autoReconnect,
 		Timeout:          *timeout,
 		Debug:            cfg.Logging.DebugPackets,
+		NoAudio:          *noAudio,
+		AudioSettings:    cfg.Audio,
 	}
 	if plan.MinSecurityLevel <= 0 {
 		plan.MinSecurityLevel = storage.DefaultMinSecurityLevel
@@ -229,6 +238,12 @@ func resolveConnectPlan(ctx context.Context, leadingConfigDir string, args []str
 	}
 	if visited["identity-id"] {
 		boundIdentityRef = strings.TrimSpace(*identityIDRef)
+	}
+	if visited["input-device"] {
+		plan.AudioSettings.InputDevice = *inputDevice
+	}
+	if visited["output-device"] {
+		plan.AudioSettings.OutputDevice = *outputDevice
 	}
 
 	if strings.TrimSpace(plan.Address) == "" {
@@ -350,6 +365,7 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 		logger = log.New(io.Discard, "", 0)
 	}
 
+	audioCfg := plan.AudioSettings
 	cli, err := client.New(client.Config{
 		Address:          plan.Address,
 		Nickname:         plan.Nickname,
@@ -365,6 +381,10 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 		AutoSubscribeAll: client.Bool(plan.AutoSubscribeAll),
 		Reconnect: client.ReconnectConfig{
 			Enabled: client.Bool(plan.AutoReconnect),
+		},
+		Voice: client.VoiceConfig{
+			Enabled:       !plan.NoAudio,
+			AudioSettings: &audioCfg,
 		},
 	})
 	if err != nil {
@@ -459,6 +479,7 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 	}
 
 	_ = cli.Disconnect("ts3cli exit")
+	sess.cancelTimers()
 	<-evDone
 	return nil
 }
@@ -485,6 +506,18 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, prin
 		if e.Server.WelcomeMessage != "" {
 			fmt.Fprintf(&b, "  Welcome    : %s\n", e.Server.WelcomeMessage)
 		}
+		vs := cli.VoiceStatus()
+		inName := "off"
+		if vs.InputHardware {
+			inName = emptyOr(vs.InputDevice.Name, "active")
+		}
+		outName := "off"
+		if vs.OutputHardware {
+			outName = emptyOr(vs.OutputDevice.Name, "active")
+		}
+		fmt.Fprintf(&b, "  Audio      : in=%q out=%q | mode=%s(%.0fdB/%dms) | vol=%.2f | codec=%s(q=%d enc=%v)\n",
+			inName, outName, vs.CaptureMode, vs.VADThresholdDB, vs.VADHangoverMs,
+			vs.MasterVolume, vs.ChannelCodec, vs.ChannelQuality, vs.ChannelEncrypted)
 		fmt.Fprintf(&b, "----------------------------------------\n")
 		fmt.Fprintf(&b, "%s========================================", book.FormatChannelTree(cli.ChannelTree(), cli.OwnClientID()))
 		printf("%s", b.String())
@@ -555,6 +588,27 @@ func renderEvent(ev client.Event, cli *client.Client, sess *sessionContext, prin
 
 	case client.ReconnectingEvent:
 		printf("[reconnecting] attempt=%d in %s (last err: %v)", e.Attempt, e.Delay, e.Err)
+
+	case client.ClientTalkingChangedEvent:
+		if sess != nil && sess.isVoiceLogEnabled() {
+			name := fmt.Sprintf("client#%d", e.ClientID)
+			if cl, ok := cli.Book().Client(e.ClientID); ok {
+				name = cl.Name
+			}
+			switch {
+			case e.Whispering:
+				printf("[voice] [%d] %s started whispering", e.ClientID, name)
+			case e.Talking:
+				printf("[voice] [%d] %s started talking", e.ClientID, name)
+			default:
+				printf("[voice] [%d] %s stopped talking", e.ClientID, name)
+			}
+		}
+
+	case client.VoiceDeviceEvent:
+		if e.Err != nil {
+			printf("[voice] %s device error (%s): %v", e.Kind, emptyOr(e.Device.Name, "default"), e.Err)
+		}
 	}
 }
 

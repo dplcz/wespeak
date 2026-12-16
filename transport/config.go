@@ -7,7 +7,35 @@ import (
 
 	"ts3client/internal/command"
 	"ts3client/internal/crypto"
+	"ts3client/internal/packet"
 )
+
+// IncomingVoicePacket holds a decrypted (or SharedMac-verified unencrypted) S2C Voice or VoiceWhisper payload.
+type IncomingVoicePacket struct {
+	Type       packet.PacketType // packet.TypeVoice or packet.TypeVoiceWhisper
+	PacketID   uint16            // Outer UDP header PId
+	Flags      uint8             // Outer UDP header flags
+	Payload    []byte            // S2C payload (VId + CId + Codec + Data)
+	Encrypted  bool              // True if the UDP datagram was AES-128-EAX encrypted
+	ReceivedAt time.Time
+}
+
+// ConnectionStats is a thread-safe snapshot of UDP transport counters.
+type ConnectionStats struct {
+	PingRTT           time.Duration
+	PacketsSentSpeech uint64
+	BytesSentSpeech   uint64
+	PacketsRecvSpeech uint64
+	BytesRecvSpeech   uint64
+	PacketsSentCtrl   uint64
+	BytesSentCtrl     uint64
+	PacketsRecvCtrl   uint64
+	BytesRecvCtrl     uint64
+	PacketsSentKeep   uint64
+	BytesSentKeep     uint64
+	PacketsRecvKeep   uint64
+	BytesRecvKeep     uint64
+}
 
 // ClientVersion holds a signed official TS3 version triple from tsdeclarations/Versions.csv.
 type ClientVersion struct {
@@ -47,8 +75,15 @@ type Config struct {
 	Logger             *log.Logger
 	DebugPackets       bool
 
+	// InitialInputHardware and InitialOutputHardware set client_input_hardware /
+	// client_output_hardware in the initial clientinit command (nil defaults to true).
+	InitialInputHardware  *bool
+	InitialOutputHardware *bool
+
 	// OnCommand is called for every incoming S2C command/notification after login starts.
 	OnCommand func(cmd *command.Command)
+	// OnVoice is called for every valid incoming S2C Voice or VoiceWhisper packet.
+	OnVoice func(pkt IncomingVoicePacket)
 	// OnDisconnect is called if the connection closes due to timeout or server kick/error.
 	OnDisconnect func(err error)
 }

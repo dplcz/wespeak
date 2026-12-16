@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"ts3client/book"
 	"ts3client/client"
@@ -23,12 +26,24 @@ const helpText = `Commands:
   /away [message]                    Set away status with optional message
   /back                              Clear away status
   /mute [on|off]                     Toggle or set microphone mute
-  /deafen [on|off]                   Toggle or set speaker/output mute
+  /deafen [on|off]                   Toggle or set speaker/output mute (also blocks local TX)
   /desc <text>                       Update your own client description
   /talk [message]                    Request talk power
   /untalk                            Cancel talk power request
   /sub [cid|all]                     Subscribe to a channel or all channels
   /unsub [cid|all]                   Unsubscribe from a channel or all channels
+  /devices                           List active audio capture & playback devices
+  /voice [status|start|stop|log on|off|meter]
+                                     Inspect or control voice engine, talking logs, & level meter
+  /input <deviceId|name|default>     Switch microphone capture device (saved to settings)
+  /output <deviceId|name|default>    Switch speaker/headphone device (saved to settings)
+  /mode <vad|ptt|continuous>         Switch microphone capture mode (saved to settings)
+  /vad <thresholdDB> [hangoverMs]    Set VAD dBFS threshold (-120..0) & hangover ms (saved)
+  /ptt [on|off|<seconds>]            Toggle Push-To-Talk or transmit for <seconds> then auto-stop
+  /vol [master <0..4>|user <clid|nick|uid> <0..4>|reset <clid|nick|uid>]
+                                     Inspect or set master/per-user output volume (saved)
+  /whisper, /w <client|channel|group ... | on|off|<seconds>|clear|status>
+                                     Configure and trigger Whisper targets (NP=0 direct / NP=1 group)
   /bookmark save <name>              Save current connection settings as a local bookmark
   /info [server|channel <id|name>|client <id|name>|identity]
                                      Inspect detailed server/channel/client/identity state
@@ -50,6 +65,47 @@ type sessionContext struct {
 	IdentityUID      string
 	IdentityLevel    int
 	IdentitySource   string // e.g. "stored", "ephemeral", "flag", "ini-file"
+
+	voiceMu      sync.Mutex
+	voiceLog     bool
+	pttActive    bool
+	pttTimer     *time.Timer
+	whisperTimer *time.Timer
+}
+
+func (s *sessionContext) isVoiceLogEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	return s.voiceLog
+}
+
+func (s *sessionContext) setVoiceLogEnabled(v bool) {
+	if s == nil {
+		return
+	}
+	s.voiceMu.Lock()
+	s.voiceLog = v
+	s.voiceMu.Unlock()
+}
+
+func (s *sessionContext) cancelTimers() {
+	if s == nil {
+		return
+	}
+	s.voiceMu.Lock()
+	if s.pttTimer != nil {
+		s.pttTimer.Stop()
+		s.pttTimer = nil
+	}
+	if s.whisperTimer != nil {
+		s.whisperTimer.Stop()
+		s.whisperTimer = nil
+	}
+	s.pttActive = false
+	s.voiceMu.Unlock()
 }
 
 // splitArgs splits a command line into arguments supporting single/double quotes.
@@ -340,6 +396,108 @@ func executeLineWithSession(ctx context.Context, cli *client.Client, sess *sessi
 			return false, "", err
 		}
 		return false, fmt.Sprintf("Saved bookmark %q (id=%s)", saved.Name, saved.ID), nil
+
+	case "/devices":
+		return false, formatVoiceDevices(cli), nil
+
+	case "/voice":
+		out, err := handleVoiceCommand(ctx, cli, sess, rest)
+		return false, out, err
+
+	case "/input":
+		dev := strings.TrimSpace(rest)
+		if dev == "" {
+			return false, "", fmt.Errorf("usage: /input <deviceId|name|default>")
+		}
+		if strings.EqualFold(dev, "default") {
+			dev = ""
+		}
+		if err := cli.SetInputDevice(dev); err != nil {
+			return false, "", err
+		}
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.InputDevice = dev
+				return nil
+			})
+		}
+		vs := cli.VoiceStatus()
+		return false, fmt.Sprintf("Input device -> %q (hw=%v)", emptyOr(vs.InputDevice.Name, "default"), vs.InputHardware), nil
+
+	case "/output":
+		dev := strings.TrimSpace(rest)
+		if dev == "" {
+			return false, "", fmt.Errorf("usage: /output <deviceId|name|default>")
+		}
+		if strings.EqualFold(dev, "default") {
+			dev = ""
+		}
+		if err := cli.SetOutputDevice(dev); err != nil {
+			return false, "", err
+		}
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.OutputDevice = dev
+				return nil
+			})
+		}
+		vs := cli.VoiceStatus()
+		return false, fmt.Sprintf("Output device -> %q (hw=%v)", emptyOr(vs.OutputDevice.Name, "default"), vs.OutputHardware), nil
+
+	case "/mode":
+		m := storage.CaptureMode(strings.ToLower(strings.TrimSpace(rest)))
+		switch m {
+		case storage.CaptureModeVAD, storage.CaptureModePTT, storage.CaptureModeContinuous:
+		default:
+			return false, "", fmt.Errorf("usage: /mode <vad|ptt|continuous>")
+		}
+		cli.SetCaptureMode(m)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.CaptureMode = m
+				return nil
+			})
+		}
+		return false, fmt.Sprintf("CaptureMode=%s", m), nil
+
+	case "/vad":
+		args := splitArgs(rest)
+		if len(args) < 1 || len(args) > 2 {
+			return false, "", fmt.Errorf("usage: /vad <thresholdDB (-120..0)> [hangoverMs (0..5000)]")
+		}
+		thresh, err := strconv.ParseFloat(args[0], 64)
+		if err != nil || math.IsNaN(thresh) || math.IsInf(thresh, 0) || thresh < -120 || thresh > 0 {
+			return false, "", fmt.Errorf("invalid thresholdDB %q (want -120..0)", args[0])
+		}
+		hangMs := cli.VoiceStatus().VADHangoverMs
+		if len(args) == 2 {
+			v, err := strconv.Atoi(args[1])
+			if err != nil || v < 0 || v > 5000 {
+				return false, "", fmt.Errorf("invalid hangoverMs %q (want 0..5000)", args[1])
+			}
+			hangMs = v
+		}
+		cli.SetVAD(thresh, time.Duration(hangMs)*time.Millisecond)
+		if sess != nil && sess.Store != nil {
+			_, _ = sess.Store.Settings.Update(func(cfg *storage.Settings) error {
+				cfg.Audio.VADThresholdDB = thresh
+				cfg.Audio.VADHangoverMs = hangMs
+				return nil
+			})
+		}
+		return false, fmt.Sprintf("VAD threshold=%.1f dBFS, hangover=%d ms", thresh, hangMs), nil
+
+	case "/ptt":
+		out, err := handlePTTCommand(cli, sess, rest)
+		return false, out, err
+
+	case "/vol", "/volume":
+		out, err := handleVolumeCommand(cli, sess, rest)
+		return false, out, err
+
+	case "/whisper", "/w":
+		out, err := handleWhisperCommand(cli, sess, rest)
+		return false, out, err
 
 	case "/info":
 		return false, formatInfo(ctx, cli, sess, rest), nil
