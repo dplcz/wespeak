@@ -6,7 +6,13 @@
 
 完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、本地持久化、交互式 CLI 与原生 GPU 桌面端
 
-`Go 1.27+` · `CGO_ENABLED=0` · `mygo Native GPU` · `Windows / Linux / macOS` · `MIT License` · `M6 Windows 端已完结`
+<p>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/dplcz/wespeak?label=Go&logo=go&color=00ADD8" alt="Go Version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/dplcz/wespeak?label=License&color=green" alt="License"></a>
+  <a href="#-平台支持矩阵"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey" alt="Platform"></a>
+  <a href="#-核心特性"><img src="https://img.shields.io/badge/Protocol-TS3%203.x%20UDP%20%2B%20Opus-007EC6" alt="Protocol"></a>
+  <a href="#-开发与测试"><img src="https://img.shields.io/badge/CGO-0%20(Pure%20Go)-fe7d37" alt="Pure Go"></a>
+</p>
 
 [核心特性](#-核心特性) · [性能对比](#-性能与内存对比) · [架构设计](#-架构设计) · [开发进度](#-开发进度与路线图) · [快速开始](#-快速开始) · [配置目录](#-配置与数据目录) · [CLI 指南](#-cli-使用指南) · [开发与测试](#-开发与测试)
 
