@@ -12,6 +12,8 @@ ts3gui.exe
 /bin/
 /dist/
 /build/
+cmd/ts3gui/rsrc_*.syso
+cmd/ts3gui/winres/icon.png
 
 # Go tooling & profiling
 coverage.txt

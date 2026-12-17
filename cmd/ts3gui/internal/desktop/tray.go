@@ -218,11 +218,6 @@ func (tc *TrayController) iconFor(state trayVisualState) []byte {
 	return img
 }
 
-// AppIconPNG returns a crisp 32x32 PNG window/tray emblem in the Calm Studio accent color.
-func AppIconPNG() []byte {
-	return renderTrayPNG(trayOnline)
-}
-
 func renderTrayPNG(state trayVisualState) []byte {
 	const sz = 32
 	img := image.NewNRGBA(image.Rect(0, 0, sz, sz))
