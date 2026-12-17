@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/png"
 	"testing"
 )
@@ -36,5 +37,18 @@ func TestAppIconPNGIsValid256TransparentBadge(t *testing.T) {
 	br, _, bb, ba := img.At(40, 128).RGBA()
 	if ba != 0xffff || bb <= br {
 		t.Fatalf("expected opaque blue badge at (40,128), got r=%d b=%d a=%d", br, bb, ba)
+	}
+}
+
+func TestAppIconICOIsValidMultiSizeICO(t *testing.T) {
+	raw := AppIconICO()
+	if len(raw) < 6+16*7 {
+		t.Fatalf("AppIconICO too small: %d bytes", len(raw))
+	}
+	reserved := binary.LittleEndian.Uint16(raw[0:2])
+	typ := binary.LittleEndian.Uint16(raw[2:4])
+	count := binary.LittleEndian.Uint16(raw[4:6])
+	if reserved != 0 || typ != 1 || count != 7 {
+		t.Fatalf("unexpected ICO header: reserved=%d type=%d count=%d", reserved, typ, count)
 	}
 }
