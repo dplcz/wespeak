@@ -320,12 +320,18 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 	}
 
 	evCh, unsub := cli.Subscribe(256)
+	vadMode := audioCfg.VADMode
+	if vadMode == "" {
+		vadMode = storage.VADModeAuto
+	}
 	sess := &activeSession{
 		id:               s.app.nextSessionID(),
 		cli:              cli,
 		meta:             meta,
 		unsubClient:      unsub,
 		forwardDone:      make(chan struct{}),
+		vadMode:          vadMode,
+		vadSensitivity:   audioCfg.VADSensitivity,
 		lastClientConnAt: make(map[uint16]time.Time),
 		lastClientVarsAt: make(map[uint16]time.Time),
 	}
@@ -703,6 +709,7 @@ func (s *ConnectionService) UpdateSettings(_ context.Context, req UpdateSettings
 	}
 	if sess, _ := s.app.currentSession(""); sess != nil {
 		_ = sess.cli.ApplyAudioSettings(fresh.Audio)
+		sess.setVADCache(fresh.Audio.VADMode, fresh.Audio.VADSensitivity)
 	} else {
 		s.app.syncMicTestSettings(fresh.Audio)
 	}
@@ -727,6 +734,7 @@ func (s *ConnectionService) SetSetting(_ context.Context, req SetSettingReq) (Se
 	if strings.HasPrefix(strings.ToLower(key), "audio.") {
 		if sess, _ := s.app.currentSession(""); sess != nil {
 			_ = sess.cli.ApplyAudioSettings(updated.Audio)
+			sess.setVADCache(updated.Audio.VADMode, updated.Audio.VADSensitivity)
 		} else {
 			s.app.syncMicTestSettings(updated.Audio)
 		}
@@ -745,6 +753,7 @@ func (s *ConnectionService) ResetSettings(_ context.Context, _ ResetSettingsReq)
 	}
 	if sess, _ := s.app.currentSession(""); sess != nil {
 		_ = sess.cli.ApplyAudioSettings(def.Audio)
+		sess.setVADCache(def.Audio.VADMode, def.Audio.VADSensitivity)
 	} else {
 		s.app.syncMicTestSettings(def.Audio)
 	}

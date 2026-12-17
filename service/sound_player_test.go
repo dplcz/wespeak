@@ -37,6 +37,14 @@ func buildTestPCM16MonoWAV(sampleRate uint32, frames int) []byte {
 
 func TestDecodeWAVAndPlaySoundCue(t *testing.T) {
 	wav44 := buildTestPCM16MonoWAV(44100, 4410) // 100ms mono 44.1kHz
+	pcm16, err := decodeWAVToPCM16(wav44)
+	if err != nil {
+		t.Fatalf("decodeWAVToPCM16: %v", err)
+	}
+	if !pcm16.mono || len(pcm16.samples) < 4750 || len(pcm16.samples) > 4850 {
+		t.Fatalf("unexpected mono int16 length: mono=%v len=%d", pcm16.mono, len(pcm16.samples))
+	}
+
 	pcm, err := decodeWAVToStereo48k(wav44)
 	if err != nil {
 		t.Fatalf("decodeWAVToStereo48k: %v", err)
@@ -79,5 +87,40 @@ func TestDecodeWAVAndPlaySoundCue(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
 		t.Fatalf("expected Wait=true to block for at least 100ms cue duration, returned in %v", elapsed)
+	}
+}
+
+func TestSoundPlayerCacheByteBudgetAndIdleTrim(t *testing.T) {
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	app, err := NewApp(AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: mockAudio,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	// Feed 10 distinct ~96KB mono int16 cues (1s @ 48kHz = 96000 bytes each) to exceed 512KB budget.
+	for i := 0; i < 10; i++ {
+		wav := buildTestPCM16MonoWAV(48000, 48000)
+		// Perturb one sample so FNV hash is unique per cue.
+		binary.LittleEndian.PutUint16(wav[44:46], uint16(int16(1000+i)))
+		if _, err := app.soundPlayer.decodeCached(wav); err != nil {
+			t.Fatalf("decodeCached[%d]: %v", i, err)
+		}
+	}
+
+	app.soundPlayer.mu.Lock()
+	bytesUsed := app.soundPlayer.pcmCacheBytes
+	app.soundPlayer.trimLargeCacheEntriesLocked()
+	bytesAfterTrim := app.soundPlayer.pcmCacheBytes
+	app.soundPlayer.mu.Unlock()
+
+	if bytesUsed > soundCacheMaxBytes {
+		t.Fatalf("cache bytes %d exceeded budget %d", bytesUsed, soundCacheMaxBytes)
+	}
+	if bytesAfterTrim != 0 {
+		t.Fatalf("expected large (>32KB) cues to be trimmed on idle, remaining=%d", bytesAfterTrim)
 	}
 }
