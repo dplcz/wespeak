@@ -6,9 +6,9 @@
 
 完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、本地持久化、交互式 CLI 与原生 GPU 桌面端
 
-`Go 1.27+` · `CGO_ENABLED=0` · `mygo Native GPU` · `Windows / Linux / macOS` · `M0–M5 已完成 · M6 收尾中`
+`Go 1.27+` · `CGO_ENABLED=0` · `mygo Native GPU` · `Windows / Linux / macOS` · `MIT License` · `M6 Windows 端已完结`
 
-[核心特性](#-核心特性) · [架构设计](#-架构设计) · [开发进度](#-开发进度与路线图) · [快速开始](#-快速开始) · [CLI 指南](#-cli-使用指南) · [开发与测试](#-开发与测试)
+[核心特性](#-核心特性) · [架构设计](#-架构设计) · [开发进度](#-开发进度与路线图) · [快速开始](#-快速开始) · [配置目录](#-配置与数据目录) · [CLI 指南](#-cli-使用指南) · [开发与测试](#-开发与测试)
 
 </div>
 
@@ -46,13 +46,13 @@
 ### 3. 纯 Go 原生 GPU 桌面端 (`cmd/ts3gui/`)
 * **5 大核心视图**：工作区（三栏频道树 + 聊天舞台 + 三态上下文详情栏）、书签管理、身份与安全等级挖矿、音频与离线试麦、通用设置。
 * **流畅的交互细节**：
-  * 自绘无边框标题栏、深/浅色语义主题切换、虚拟化频道树、聊天与频道系统动态分离、`Ctrl+K` 快捷命令面板。
+  * `WeSpeak` 统一品牌标题栏与自绘无边框窗口、深/浅/跟随系统语义主题切换、虚拟化频道树、聊天与频道系统动态分离、`Ctrl+K` 快捷命令面板。
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
   * **多服务器保留标签页**：切服时自动干净断开并保留旧服务器标签页（含状态指示灯与重连横幅），重连时原地复用标签槽位。
-  * **系统桌面集成**：系统托盘后台常驻、全局快捷键、Windows 零 CGO `HoldKeyMonitor`（支持键盘与鼠标侧键游戏内按住说话）、29 类本地事件提示音播放引擎。
+  * **系统桌面集成与打包**：系统托盘后台常驻、全局快捷键、Windows 零 CGO `HoldKeyMonitor`（支持键盘、**CapsLock** 与 **Mouse4/Mouse5 鼠标侧键**游戏内按住说话及设置页一键录入）、29 类内嵌本地事件提示音、纯 Go 256×256 图标与 `go-winres` Windows 可执行文件打包，以及独立双击自动脱离控制台（`FreeConsole()`）。
 
 ### 4. 本地存储与全功能终端 (`storage/` · `cmd/ts3cli/`)
-* **零依赖 JSON 原子落盘**：默认便携目录 `<exe>/data`（只读目录自动回退系统用户配置目录，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）。
+* **零依赖 JSON 原子落盘**：桌面端默认存放于系统用户配置目录（Windows 为 `%APPDATA%\TeamSpeak\WeSpeak`）并支持设置页一键迁移；CLI 默认采用便携目录 `<exe>/data`（详见 [配置与数据目录](#-配置与数据目录)）。
 * **兼容官方 TS3 生态**：支持多身份 CRUD、后台可取消安全等级提升、**官方 TS3 `.ini` 身份文件双向导入导出**、书签与每用户音量持久化。
 * **纯 `service/` 驱动的 CLI**：覆盖离线管理与完整在线 REPL，内置实时刷新麦克风电平表（`/voice meter`）与网络质量诊断（`/stats`）。
 
@@ -94,11 +94,14 @@ WeSpeak 采用**严格的单向分层架构**。所有表现层（`ts3gui` / `ts
 
 ```text
 wespeak/
+├── assets/             # 应用图标资源（wespeak.ico）
 ├── cmd/
-│   ├── ts3gui/         # 基于 egoist/mygo 的纯 Go 原生桌面客户端（视图/组件/状态/托盘/热键/契约测试）
+│   ├── ts3gui/         # 基于 egoist/mygo 的纯 Go 原生桌面客户端（视图/组件/状态/托盘/热键/内嵌提示音/winres 资源）
 │   ├── ts3cli/         # 纯 service/ 驱动的离线管理与在线交互终端（REPL）
 │   ├── ts3login/       # 最小握手登录调试工具（保留用于底层协议排查）
 │   └── tsgen/          # 声明式代码生成器（自动生成 protocol/ 与 book/ 代码）
+├── scripts/
+│   └── build-windows.ps1 # Windows 单文件打包脚本（集成 go-winres 图标/元数据注入与产物清理）
 ├── service/            # 零 UI 依赖服务门面层（App + 7 大业务服务 + DTO + 试麦/提示音 + 反射契约测试）
 ├── client/             # 高层客户端 SDK（连接编排、自动重连、语音联动、强类型事件总线）
 ├── book/               # 内存状态树模型与增量同步（自动生成 + 树形查询）
@@ -114,7 +117,8 @@ wespeak/
 │   └── ts3mock/        # 纯 Go 本地 TS3 仿真服务端与可控虚拟音频后端
 ├── docs/               # 架构演进计划（DEVELOPMENT_PLAN.md）与 GUI 设计文档（M6_GUI_DESIGN.md）
 ├── opus_bench/         # 纯 Go Opus 性能与互操作基准测试子模块
-└── wca_test/           # Windows WASAPI (go-wca) 实验验证子模块
+├── wca_test/           # Windows WASAPI (go-wca) 实验验证子模块
+└── LICENSE             # MIT 开源协议
 ```
 
 </details>
@@ -123,7 +127,7 @@ wespeak/
 
 ## 📍 开发进度与路线图
 
-项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 的分阶段里程碑推进。截至当前，**核心协议栈、语音子系统、服务层与 CLI 已全部完成并真机通过，原生桌面客户端（M6）主体功能已落地并处于细节打磨与收尾阶段**。
+项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 的分阶段里程碑推进。截至当前，**核心协议栈、语音子系统、服务层、CLI 与 Windows 端原生桌面客户端（M6）主体及打包流程均已完结，当前进入 M6 跨平台后端补齐与发布打磨阶段**。
 
 | 阶段 | 里程碑目标 | 状态 | 交付摘要 |
 | :---: | :--- | :---: | :--- |
@@ -132,7 +136,7 @@ wespeak/
 | **M3** | 本地持久化与身份/书签管理 | ✅ 已完成 | `storage/` 原子落盘、多身份与异步安全等级挖矿、官方 `.ini` 双向互导、书签与用户配置。 |
 | **M4** | 纯 Go 零 CGO 实时语音子系统 | ✅ 已完成 | `gopus` 全频带 Opus、自适应 Jitter、多路混音、纯 Go RNNoise 降噪、Automatic/Manual VAD、Windows WASAPI。 |
 | **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 7 大领域服务与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
-| **M6** | `mygo` 纯 Go 原生桌面客户端 | 🟡 主体落地，收尾中 | 5 大视图、离线试麦、本地提示音、托盘与 Windows 按住热键、保留服务器标签页与原地重连复用；尚余嵌入式 `.wav` 打包与跨平台音频/热键收尾。 |
+| **M6** | `mygo` 纯 Go 原生桌面客户端 | 🟡 Windows 已完结，跨平台收尾中 | 5 大视图、离线试麦、29 类内嵌 `.wav` 提示音、托盘与 Windows 键盘/CapsLock/鼠标侧键按住说话、保留标签页原地重连、AppData 配置目录迁移、`go-winres` Windows 图标打包与 `FreeConsole()` 脱离控制台；尚余 Linux/macOS 原生音频与热键后端。 |
 | **M7** | 高级扩展能力 | ⬜ 规划中 | TCP 文件/头像传输（端口 `30033`）、频道与权限管理、真正的多会话并发连接与语音焦点切换、AEC 回声消除、自定义外部音效包、旧版协议兼容。 |
 
 ### 🖥 平台支持矩阵
@@ -141,13 +145,8 @@ wespeak/
 | :--- | :---: | :---: | :---: | :--- |
 | **协议栈 / 状态树 / 存储 / `ts3cli`（无语音模式）** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | 三平台 `CGO_ENABLED=0` 交叉编译通过 |
 | **实时音频采集与播放 (`voice/audio`)** | ✅ 原生 WASAPI | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `stub_other.go`，待接入原生后端 |
-| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 主体可用 | 🚧 待音频补齐 | 🚧 待音频补齐 | 基于 `mygo` Native GPU；见下方构建提示 |
-| **游戏内按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘 + 鼠标侧键 | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `holdkey_other.go` |
-
-> [!WARNING]
-> **当前 M6 收尾构建提示**：`cmd/ts3gui/internal/sounds/sounds.go` 通过 `//go:embed assets/*.wav` 内嵌 29 个本地提示音，由于根目录 `.gitignore` 当前全局忽略了 `*.wav`，远端仓库暂未包含 `cmd/ts3gui/internal/sounds/assets/` 目录。
-> * 构建或运行 **`cmd/ts3cli`** 及核心库测试不受任何影响（开箱即用）。
-> * 在全新克隆环境构建 **`cmd/ts3gui`** 前，需等待后续提交补齐提示音资源（或本地放置对应 `.wav` 音频文件）。
+| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 完整可用 | 🚧 待音频补齐 | 🚧 待音频补齐 | 基于 `mygo` Native GPU，内置 29 类提示音与 Windows 图标打包脚本 |
+| **游戏内按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘 + CapsLock + 鼠标侧键 | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `holdkey_other.go` |
 
 ---
 
@@ -162,17 +161,27 @@ wespeak/
 git clone https://github.com/dplcz/wespeak.git
 cd wespeak
 
-# 编译交互式终端客户端（开箱即用）
+# 编译原生桌面客户端（已内嵌 29 类提示音，开箱即用）
+CGO_ENABLED=0 go build -o ts3gui ./cmd/ts3gui
+
+# 编译交互式终端客户端
 CGO_ENABLED=0 go build -o ts3cli ./cmd/ts3cli
 
 # 编译底层握手调试工具
 CGO_ENABLED=0 go build -o ts3login ./cmd/ts3login
-
-# 编译原生桌面客户端（需先备妥 sounds/assets/*.wav 资源，详见上方提示）
-CGO_ENABLED=0 go build -o ts3gui ./cmd/ts3gui
 ```
 
-Windows PowerShell 示例：
+### Windows 带图标单文件打包（推荐）
+
+在 Windows PowerShell 中直接运行打包脚本，将自动生成 256×256 图标、通过 `go-winres` 注入应用程序图标/清单/版本信息、去除调试符号并在编译后自动清理 `.syso` 临时文件，最终输出 `dist\WeSpeak.exe`：
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+> 打包产物在独立双击启动时会自动调用 `FreeConsole()` 脱离控制台窗口，同时保留命令行启动时的终端日志输出，避免未签名 `-H=windowsgui` 可执行文件触发杀毒软件误报。
+
+使用终端客户端快速连接示例（Windows PowerShell）：
 
 ```powershell
 $env:CGO_ENABLED = "0"
@@ -180,11 +189,27 @@ go build -o ts3cli.exe ./cmd/ts3cli
 ./ts3cli.exe -addr <your-ts3-host>:9987 -nick WeSpeakUser
 ```
 
-启动桌面端并指定自定义数据目录：
+---
 
-```bash
-./ts3gui -config-dir ./my-data
-```
+## 📁 配置与数据目录
+
+WeSpeak 的桌面端与终端客户端均采用零依赖本地 JSON 原子落盘，但默认目录策略略有不同：
+
+### 1. 桌面端 (`WeSpeak` / `cmd/ts3gui`)
+* **默认目录**：系统用户配置目录下的 `TeamSpeak/WeSpeak`
+  * **Windows**：`%APPDATA%\TeamSpeak\WeSpeak`
+  * **macOS**：`~/Library/Application Support/TeamSpeak/WeSpeak`
+  * **Linux**：`~/.config/TeamSpeak/WeSpeak`
+* **目录解析优先级（由高到低）**：
+  1. 启动参数：`-config-dir <目录路径>`（如 `./WeSpeak.exe -config-dir D:\WeSpeakData`）
+  2. 环境变量：`TS3CLIENT_CONFIG_DIR`
+  3. 默认目录中的引导文件 `launcher.json`（在「设置」页更改配置目录时自动写入，后续双击启动自动生效）
+  4. 默认系统用户配置目录（如 `%APPDATA%\TeamSpeak\WeSpeak`）
+* **目录内容与迁移**：数据目录包含 `identities.json`（身份与密钥）、`bookmarks.json`（服务器书签）、`settings.json`（音频/语音/热键设置）与 `gui_prefs.json`（界面偏好）。在设置页切换自定义目录或恢复默认目录时，应用会自动将缺失的配置文件复制到新目录（不覆盖目标目录已有文件），并提示一键重启生效。
+
+### 2. 终端客户端 (`cmd/ts3cli`) 与底层 `storage/`
+* **默认目录**：便携路径 `<可执行文件所在目录>/data`（若所在目录只读则自动回退到系统用户配置目录）。
+* **覆盖方式**：同样支持通过 `-config-dir <目录路径>` 启动参数或 `TS3CLIENT_CONFIG_DIR` 环境变量指定自定义目录。
 
 ---
 
@@ -239,14 +264,11 @@ go build -o ts3cli.exe ./cmd/ts3cli
 
 ### 离线单测与静态检查
 
-项目通过 `internal/ts3mock` 在离线环境下覆盖握手、状态同步、语音回环、并发重连、反射契约与 UI 无 GPU 渲染回归测试：
+项目通过 `internal/ts3mock` 在离线环境下覆盖握手、状态同步、语音回环、并发重连、反射契约与 UI 无 GPU 渲染回归测试（所有真机测试均由 `//go:build live` 标签隔离）：
 
 ```bash
-# 运行静态检查与离线核心包测试（纯 Go 零 CGO）
-CGO_ENABLED=0 go vet ./internal/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/ts3login/... ./cmd/tsgen/...
-CGO_ENABLED=0 go test -count=1 ./internal/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
-
-# 备妥提示音资源后可运行含 ts3gui 在内的全量测试
+# 运行全量静态检查与离线单测（含 cmd/ts3gui，纯 Go 零 CGO）
+CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
 ```
 
@@ -294,7 +316,7 @@ WeSpeak 的纯 Go 零 CGO 架构离不开以下优秀开源项目的支持：
 
 ---
 
-## 📄 声明
+## 📄 开源协议与声明
 
+* 本项目采用 **[MIT License](LICENSE)** 开源协议。
 * 本项目为独立的开源 TeamSpeak 3 协议客户端实现，与 TeamSpeak Systems GmbH 无任何隶属或官方关联。
-* 仓库目前尚未添加 `LICENSE` 文件，开源协议待项目作者进一步明确。
