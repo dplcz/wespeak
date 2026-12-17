@@ -121,10 +121,10 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 						}
 					})
 					if st.ConfiguredLaunchDir != "" {
-						ui.Text(c, "已保存启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)+"（后续直接启动将自动加载该目录）").
+						ui.Text(c, "启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)).
 							FontSize(11.5).TextColor(p.TextMuted).Selectable()
 					} else {
-						ui.Text(c, "首次启动默认保存在系统 AppData 的 TeamSpeak\\WeSpeak 目录；更改目录后会自动保存启动参数，后续启动直接生效。").
+						ui.Text(c, "更改目录后会自动迁移配置，并在后续启动时生效。").
 							FontSize(11.5).TextColor(p.TextMuted)
 					}
 				})
