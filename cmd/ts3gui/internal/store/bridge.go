@@ -16,6 +16,8 @@ const (
 	eventBatchInterval = 16 * time.Millisecond
 	// meterVisibleFloorDB matches VoiceDock and MicMeter's -72 dBFS minimum rendered bar floor.
 	meterVisibleFloorDB = -72.0
+	// workspaceMeterMinInterval caps the slim 4px VoiceDock bar to 10Hz to reduce speaking-time GC churn.
+	workspaceMeterMinInterval = 100 * time.Millisecond
 )
 
 // EventBridge subscribes to service.App events on one background goroutine,
@@ -73,7 +75,13 @@ func (b *EventBridge) Stop() {
 	<-doneCh
 }
 
-func (b *EventBridge) shouldRepaintAudioLevel(cur service.AudioLevelDTO, hasPrev bool, prev service.AudioLevelDTO) bool {
+func (b *EventBridge) shouldRepaintAudioLevel(
+	cur service.AudioLevelDTO,
+	hasPrev bool,
+	prev service.AudioLevelDTO,
+	now time.Time,
+	lastRepaintAt time.Time,
+) bool {
 	if !b.store.IsWindowVisible() {
 		return false
 	}
@@ -90,6 +98,7 @@ func (b *EventBridge) shouldRepaintAudioLevel(cur service.AudioLevelDTO, hasPrev
 	if !hasPrev {
 		return true
 	}
+	// Always reflect speaking/whispering transitions immediately so indicators stay crisp.
 	if cur.Active != prev.Active || cur.Whispering != prev.Whispering {
 		return true
 	}
@@ -108,11 +117,15 @@ func (b *EventBridge) shouldRepaintAudioLevel(cur service.AudioLevelDTO, hasPrev
 			math.Abs(cur.PeakDB-prev.PeakDB) >= 0.8 ||
 			thrMoved || nfMoved
 	}
-	// Workspace VoiceDock renders only a 4px RMS bar with floor at -72 dBFS.
+	// Workspace VoiceDock renders only a slim 4px RMS bar (floor at -72 dBFS):
+	// cap to 10Hz and ignore small (<1.8 dB) level jitter to curb full-tree repaint allocations.
+	if !lastRepaintAt.IsZero() && now.Sub(lastRepaintAt) < workspaceMeterMinInterval {
+		return false
+	}
 	if cur.RMSDB <= meterVisibleFloorDB && prev.RMSDB <= meterVisibleFloorDB && !cur.Active {
 		return false
 	}
-	return math.Abs(cur.RMSDB-prev.RMSDB) >= 0.8
+	return math.Abs(cur.RMSDB-prev.RMSDB) >= 1.8
 }
 
 func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, doneCh chan struct{}) {
@@ -126,6 +139,7 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 		treeSessID          string
 		hasLastRepaintLevel bool
 		lastRepaintLevel    service.AudioLevelDTO
+		lastRepaintAt       time.Time
 	)
 
 	flush := func() {
@@ -192,9 +206,14 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 			if ev.Name == service.EventAudioLevel {
 				if payload, ok := ev.Payload.(service.AudioLevelEvent); ok {
 					b.store.SetAudioLevel(payload.Level)
-					if b.shouldRepaintAudioLevel(payload.Level, hasLastRepaintLevel, lastRepaintLevel) {
+					now := ev.At
+					if now.IsZero() {
+						now = time.Now()
+					}
+					if b.shouldRepaintAudioLevel(payload.Level, hasLastRepaintLevel, lastRepaintLevel, now, lastRepaintAt) {
 						hasLastRepaintLevel = true
 						lastRepaintLevel = payload.Level
+						lastRepaintAt = now
 						b.store.DispatchUI(func() {})
 					}
 				}
