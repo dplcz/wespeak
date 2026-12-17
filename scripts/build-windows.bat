@@ -41,7 +41,8 @@ echo    - Target:   %SYSO_TARGET%
 where rsrc >nul 2>nul
 if %ERRORLEVEL% neq 0 go install github.com/akavel/rsrc@latest
 
-if exist "%SYSO_TARGET%" del /q "%SYSO_TARGET%"
+:: 清理目录下所有旧的 .syso（包括此前 go-winres 生成的 rsrc_*.syso），避免 too many .rsrc sections
+if exist "%CLIENT_DIR%\*.syso" del /q "%CLIENT_DIR%\*.syso"
 
 rsrc -arch amd64 -manifest "%MANIFEST%" -ico "%ICON%" -o "%SYSO_TARGET%"
 if %ERRORLEVEL% neq 0 (
