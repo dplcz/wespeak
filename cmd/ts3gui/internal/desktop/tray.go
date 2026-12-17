@@ -47,7 +47,7 @@ func NewTrayController(st *store.AppStore, showWin, toggleWin, quitApp func()) (
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:           iconBytes,
 		IconIsTemplate: runtime.GOOS == "darwin",
-		ToolTip:        "TS3 语音 · 未连接",
+		ToolTip:        "WeSpeak · 未连接",
 	})
 	if err != nil {
 		return nil, err
@@ -98,9 +98,9 @@ func (tc *TrayController) currentStateAndTip() (trayVisualState, string) {
 	st := tc.store
 	if !st.IsConnected() {
 		if st.IsReconnecting() {
-			return trayAway, "TS3 语音 · 正在重连…"
+			return trayAway, "WeSpeak · 正在重连…"
 		}
-		return trayOffline, "TS3 语音 · 未连接"
+		return trayOffline, "WeSpeak · 未连接"
 	}
 	me, _ := st.OwnClient()
 	srvName := st.Session().Server.Name
@@ -109,15 +109,15 @@ func (tc *TrayController) currentStateAndTip() (trayVisualState, string) {
 	}
 	switch {
 	case st.Voice.OutputMuted || me.OutputMuted:
-		return trayDeafened, "TS3 语音 · " + srvName + "（已全静音）"
+		return trayDeafened, "WeSpeak · " + srvName + "（已全静音）"
 	case st.Voice.InputMuted || me.InputMuted:
-		return trayMuted, "TS3 语音 · " + srvName + "（已闭麦）"
+		return trayMuted, "WeSpeak · " + srvName + "（已闭麦）"
 	case me.IsAway:
-		return trayAway, "TS3 语音 · " + srvName + "（离开）"
+		return trayAway, "WeSpeak · " + srvName + "（离开）"
 	case st.Voice.Talking || me.IsTalking:
-		return trayTalking, "TS3 语音 · " + srvName + "（正在说话）"
+		return trayTalking, "WeSpeak · " + srvName + "（正在说话）"
 	default:
-		return trayOnline, "TS3 语音 · " + srvName
+		return trayOnline, "WeSpeak · " + srvName
 	}
 }
 

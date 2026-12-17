@@ -28,7 +28,7 @@ func TitleBar(c *ui.Context, st *store.AppStore) {
 			ui.Box(c).Size(24, 24).Radius(6).Background(p.AccentSoft).Center().Children(func() {
 				ui.Icon(c, theme.IconBrand).Size(14, 14).TextColor(p.Accent)
 			})
-			ui.Text(c, "TS3 语音").FontSize(13).Bold().TextColor(p.Text).SingleLine()
+			ui.Text(c, "WeSpeak").FontSize(13).Bold().TextColor(p.Text).SingleLine()
 
 			hasConnectingTab := false
 			for _, tab := range tabs {

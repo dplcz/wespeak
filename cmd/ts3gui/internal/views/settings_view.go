@@ -100,15 +100,32 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 			// Data & reset card
 			settingsCard(c, p, "数据与重置", func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-						ui.Text(c, "本地配置与身份目录").FontSize(13.5).FontWeight(500).TextColor(p.Text)
-						ui.Text(c, st.App.ConfigDir()).FontSize(12).TextColor(p.TextMuted).SingleLine().Selectable()
-					})
-					if ui.Button(c, "打开目录").Height(32).Clicked() {
-						if st.OpenFolder != nil {
-							st.OpenFolder(st.App.ConfigDir())
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+							ui.Text(c, "本地配置与身份目录").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, st.App.ConfigDir()).FontSize(12).TextColor(p.TextMuted).SingleLine().Selectable()
+						})
+						if ui.Button(c, "更改目录").Height(32).Clicked() {
+							st.ChangeConfigDirFromDialog()
 						}
+						if st.ConfiguredLaunchDir != "" {
+							if ui.Button(c, "恢复默认").Height(32).Tooltip("恢复为默认 AppData 目录").Clicked() {
+								st.ResetConfigDirToDefault()
+							}
+						}
+						if ui.Button(c, "打开目录").Height(32).Clicked() {
+							if st.OpenFolder != nil {
+								st.OpenFolder(st.App.ConfigDir())
+							}
+						}
+					})
+					if st.ConfiguredLaunchDir != "" {
+						ui.Text(c, "已保存启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)+"（后续直接启动将自动加载该目录）").
+							FontSize(11.5).TextColor(p.TextMuted).Selectable()
+					} else {
+						ui.Text(c, "首次启动默认保存在系统 AppData 的 WeSpeak 目录；更改目录后会自动保存启动参数，后续启动直接生效。").
+							FontSize(11.5).TextColor(p.TextMuted)
 					}
 				})
 				ui.Divider(c)
@@ -149,18 +166,22 @@ func hotkeyRow(c *ui.Context, st *store.AppStore, p *theme.Palette, kind, label,
 	ui.Row(c.Key("hk-"+kind)).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(13).TextColor(p.TextSecondary).Grow(1)
 		if allowMouseSide {
+			if ui.Button(c, "CapsLock").Height(28).Tooltip("设为大小写切换键").Clicked() {
+				st.CancelHotkeyRecording()
+				st.SetHotkey(kind, "CapsLock")
+			}
 			if ui.Button(c, "侧键4").Height(28).Tooltip("设为鼠标前侧键").Clicked() {
-				st.RecordingHotkey = ""
+				st.CancelHotkeyRecording()
 				st.SetHotkey(kind, "Mouse4")
 			}
 			if ui.Button(c, "侧键5").Height(28).Tooltip("设为鼠标后侧键").Clicked() {
-				st.RecordingHotkey = ""
+				st.CancelHotkeyRecording()
 				st.SetHotkey(kind, "Mouse5")
 			}
 		}
 		if recording {
 			if ui.PrimaryButton(c, "请按键…").MinWidth(116).Height(28).Clicked() {
-				st.RecordingHotkey = ""
+				st.CancelHotkeyRecording()
 			}
 		} else {
 			disp := current
@@ -168,12 +189,12 @@ func hotkeyRow(c *ui.Context, st *store.AppStore, p *theme.Palette, kind, label,
 				disp = "点击设置"
 			}
 			if ui.Button(c, disp).MinWidth(116).Height(28).Clicked() {
-				st.RecordingHotkey = kind
+				st.BeginHotkeyRecording(kind)
 			}
 		}
 		if current != "" {
 			if ui.Button(c, "清除").Height(28).Clicked() {
-				st.RecordingHotkey = ""
+				st.CancelHotkeyRecording()
 				st.SetHotkey(kind, "")
 			}
 		}

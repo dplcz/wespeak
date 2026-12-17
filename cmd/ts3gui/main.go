@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"os"
+	"os/exec"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -34,8 +35,13 @@ func main() {
 
 	stopProf := startProfiling()
 
+	resolvedConfigDir, _, err := store.ResolveGUIConfigDir(*configDir)
+	if err != nil {
+		log.Fatalf("ts3gui: failed to resolve config directory: %v", err)
+	}
+
 	svcApp, err := service.NewApp(service.AppOptions{
-		ConfigDir: *configDir,
+		ConfigDir: resolvedConfigDir,
 	})
 	if err != nil {
 		log.Fatalf("ts3gui: failed to initialize service app: %v", err)
@@ -73,6 +79,7 @@ func main() {
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnHotkeysDirty = nil
+			st.OnRecordingHotkeyChanged = nil
 			st.OnThemeDirty = nil
 			saveWindowSize()
 			st.Shutdown()
@@ -211,7 +218,7 @@ func main() {
 		}
 	}
 
-	mygo.App.SetName("TS3 语音")
+	mygo.App.SetName("WeSpeak")
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		if e.SessionEnding {
 			quitting = true
@@ -243,7 +250,7 @@ func main() {
 		applyThemeSource(st.Prefs.ThemeMode)
 
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:          "TS3 语音",
+			Title:          "WeSpeak",
 			Width:          st.Prefs.WindowWidth,
 			Height:         st.Prefs.WindowHeight,
 			MinWidth:       860,
@@ -298,8 +305,35 @@ func main() {
 				},
 			})
 		}
+		st.OpenDirDialog = func(title string) (string, error) {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:    win,
+				Title:     title,
+				Directory: true,
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		}
 		st.OpenFolder = func(path string) {
 			_ = mygo.Shell.OpenPath(path)
+		}
+		st.RelaunchWithConfigDir = func(dir string) error {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			var args []string
+			if dir != "" {
+				args = append(args, "-config-dir", dir)
+			}
+			cmd := exec.Command(exe, args...)
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			mygo.RunOnMain(beginGracefulQuit)
+			return nil
 		}
 
 		win.OnClose(func(e *mygo.CloseEvent) {
@@ -361,6 +395,11 @@ func main() {
 					shortcuts.Sync()
 				}
 			})
+		}
+		st.OnRecordingHotkeyChanged = func(kind string) {
+			if shortcuts != nil {
+				shortcuts.SetRecordingKind(kind)
+			}
 		}
 		shortcuts.Sync()
 

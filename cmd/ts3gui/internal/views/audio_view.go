@@ -140,26 +140,41 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					hangoverRow(c, st, p, vs.VADHangoverMs)
 
 				case 2:
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "按键说话快捷键").FontSize(13).TextColor(p.TextSecondary).Grow(1)
+						if ui.Button(c, "CapsLock").Height(30).Tooltip("设为大小写切换键").Clicked() {
+							st.CancelHotkeyRecording()
+							st.SetHotkey("ptt", "CapsLock")
+						}
+						if ui.Button(c, "侧键4").Height(30).Tooltip("设为鼠标前侧键").Clicked() {
+							st.CancelHotkeyRecording()
+							st.SetHotkey("ptt", "Mouse4")
+						}
+						if ui.Button(c, "侧键5").Height(30).Tooltip("设为鼠标后侧键").Clicked() {
+							st.CancelHotkeyRecording()
+							st.SetHotkey("ptt", "Mouse5")
+						}
 						pttKey := st.Settings.Hotkeys.PushToTalk
 						if pttKey == "" {
 							pttKey = "未设置"
 						}
 						if st.RecordingHotkey == "ptt" {
-							ui.PrimaryButton(c, "请按下按键…（按 Esc 取消）").Height(30)
+							if ui.PrimaryButton(c, "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
+								st.CancelHotkeyRecording()
+							}
 						} else {
-							if ui.Button(c, pttKey).MinWidth(120).Height(30).Clicked() {
-								st.RecordingHotkey = "ptt"
+							if ui.Button(c, pttKey).MinWidth(108).Height(30).Clicked() {
+								st.BeginHotkeyRecording("ptt")
 							}
 						}
 						if st.Settings.Hotkeys.PushToTalk != "" {
 							if ui.Button(c, "清除").Height(30).Clicked() {
+								st.CancelHotkeyRecording()
 								st.SetHotkey("ptt", "")
 							}
 						}
 					})
-					ui.Text(c, "支持常用键盘按键及鼠标侧键（如 CapsLock、F6、Mouse4、Mouse5）").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, "点击录制后可直接按下大小写切换键（CapsLock）、鼠标侧键（Mouse4/Mouse5）或常用键盘按键").FontSize(12).TextColor(p.TextMuted)
 
 				case 3:
 					ui.Text(c, "麦克风将保持持续开启，可随时在左下角点击闭麦").FontSize(12.5).TextColor(p.TextMuted)
@@ -256,10 +271,12 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 						ui.Text(c, hk).FontSize(12).TextColor(p.TextMuted)
 					})
 					if st.RecordingHotkey == "whisper" {
-						ui.PrimaryButton(c, "请按下按键…").Height(30)
+						if ui.PrimaryButton(c, "请按下按键…").Height(30).Clicked() {
+							st.CancelHotkeyRecording()
+						}
 					} else {
 						if ui.Button(c, "设置快捷键").Height(30).Clicked() {
-							st.RecordingHotkey = "whisper"
+							st.BeginHotkeyRecording("whisper")
 						}
 					}
 					if ui.Button(c, "选择对象").Height(30).Clicked() {

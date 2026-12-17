@@ -81,12 +81,12 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 	// Interactive hotkey recording
 	if st.RecordingHotkey != "" {
 		if c.Shortcut(0, ui.KeyEscape) {
-			st.RecordingHotkey = ""
+			st.CancelHotkeyRecording()
 			return
 		}
 		if acc, ok := capturePressedHotkey(c, st.RecordingHotkey == "ptt" || st.RecordingHotkey == "whisper"); ok {
 			kind := st.RecordingHotkey
-			st.RecordingHotkey = ""
+			st.CancelHotkeyRecording()
 			st.SetHotkey(kind, acc)
 			st.PushToast(store.ToastNotice{Title: "快捷键已设置为 " + acc, Type: "success"})
 			return
