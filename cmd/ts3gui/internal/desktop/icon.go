@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"bytes"
-	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,70 +10,18 @@ import (
 )
 
 var (
-	appIconOnce    sync.Once
-	appIconPNG     []byte
-	appIconICOOnce sync.Once
-	appIconICO     []byte
+	appIconOnce sync.Once
+	appIconPNG  []byte
 )
 
 // AppIconPNG returns a crisp 256x256 transparent-background PNG emblem in the Calm Studio
-// cobalt blue palette with a 3-bar white soundwave, used for the application window icon.
+// cobalt blue palette with a 3-bar white soundwave, used for both the application window icon
+// and Windows executable (.exe) resource generation.
 func AppIconPNG() []byte {
 	appIconOnce.Do(func() {
 		appIconPNG = renderAppIconPNG(256)
 	})
 	return appIconPNG
-}
-
-// AppIconICO returns a multi-resolution Windows .ico file (16, 24, 32, 48, 64, 128, 256)
-// compatible with akavel/rsrc and Windows Explorer.
-func AppIconICO() []byte {
-	appIconICOOnce.Do(func() {
-		sizes := []int{16, 24, 32, 48, 64, 128, 256}
-		frames := make([][]byte, len(sizes))
-		for i, sz := range sizes {
-			if sz == 256 {
-				frames[i] = AppIconPNG()
-			} else {
-				frames[i] = renderAppIconPNG(sz)
-			}
-		}
-		appIconICO = encodeICO(sizes, frames)
-	})
-	return appIconICO
-}
-
-func encodeICO(sizes []int, pngFrames [][]byte) []byte {
-	n := len(sizes)
-	var buf bytes.Buffer
-	// ICONDIR header (6 bytes): reserved=0, type=1 (ICO), count=n
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(n))
-
-	// ICONDIRENTRY table (16 bytes each)
-	offset := uint32(6 + 16*n)
-	for i, sz := range sizes {
-		dim := uint8(sz)
-		if sz >= 256 {
-			dim = 0 // 0 represents 256 in ICO format
-		}
-		dataLen := uint32(len(pngFrames[i]))
-		buf.WriteByte(dim) // width
-		buf.WriteByte(dim) // height
-		buf.WriteByte(0)   // colorCount
-		buf.WriteByte(0)   // reserved
-		_ = binary.Write(&buf, binary.LittleEndian, uint16(1))  // planes
-		_ = binary.Write(&buf, binary.LittleEndian, uint16(32)) // bitCount
-		_ = binary.Write(&buf, binary.LittleEndian, dataLen)    // bytesInRes
-		_ = binary.Write(&buf, binary.LittleEndian, offset)     // imageOffset
-		offset += dataLen
-	}
-
-	for _, frame := range pngFrames {
-		buf.Write(frame)
-	}
-	return buf.Bytes()
 }
 
 func renderAppIconPNG(size int) []byte {

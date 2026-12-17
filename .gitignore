@@ -13,9 +13,7 @@ ts3gui.exe
 /dist/
 /build/
 cmd/ts3gui/rsrc_*.syso
-cmd/ts3gui/resource.syso
 cmd/ts3gui/winres/icon.png
-assets/wespeak.ico
 
 # Go tooling & profiling
 coverage.txt

@@ -22,6 +22,8 @@ import (
 )
 
 func main() {
+	detachOwnConsole()
+
 	// Tune GC headroom for a low-memory desktop client while still honoring explicit env overrides.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(35)
