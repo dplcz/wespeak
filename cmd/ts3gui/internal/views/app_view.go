@@ -24,7 +24,7 @@ func AppView(c *ui.Context, st *store.AppStore) {
 	w, _ := c.Size()
 	st.CompactMode = w > 0 && w < compactBreakpoint
 	st.WindowActive = c.WindowActive()
-	st.WindowVisible = !c.WindowHidden()
+	st.SetWindowVisible(!c.WindowHidden())
 
 	// 2. Drain any queued toasts from background events/actions
 	if len(st.PendingToasts) > 0 {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 const (
 	// eventBatchInterval coalesces bursty channel/client delta events into 60fps UI updates.
 	eventBatchInterval = 16 * time.Millisecond
+	// meterVisibleFloorDB matches VoiceDock and MicMeter's -72 dBFS minimum rendered bar floor.
+	meterVisibleFloorDB = -72.0
 )
 
 // EventBridge subscribes to service.App events on one background goroutine,
@@ -70,15 +73,59 @@ func (b *EventBridge) Stop() {
 	<-doneCh
 }
 
+func (b *EventBridge) shouldRepaintAudioLevel(cur service.AudioLevelDTO, hasPrev bool, prev service.AudioLevelDTO) bool {
+	if !b.store.IsWindowVisible() {
+		return false
+	}
+	page := b.store.ActivePage
+	onAudioPage := page == PageAudio
+	onWorkspace := page == PageWorkspace && b.store.IsSessionActive()
+	if !onAudioPage && !onWorkspace {
+		return false
+	}
+	// When muted/deafened and not running offline mic test, the meter renders static idle state.
+	if !b.store.MicTest.Running && (b.store.Voice.InputMuted || b.store.Voice.OutputMuted) {
+		return false
+	}
+	if !hasPrev {
+		return true
+	}
+	if cur.Active != prev.Active || cur.Whispering != prev.Whispering {
+		return true
+	}
+	if onAudioPage {
+		if (cur.SpeechProb >= 0.55) != (prev.SpeechProb >= 0.55) {
+			return true
+		}
+		thrMoved := math.Abs(cur.DynamicThresholdDB-prev.DynamicThresholdDB) >= 0.8
+		nfMoved := math.Abs(cur.NoiseFloorDB-prev.NoiseFloorDB) >= 0.8
+		if cur.RMSDB <= meterVisibleFloorDB && prev.RMSDB <= meterVisibleFloorDB &&
+			cur.PeakDB <= meterVisibleFloorDB && prev.PeakDB <= meterVisibleFloorDB &&
+			!thrMoved && !nfMoved {
+			return false
+		}
+		return math.Abs(cur.RMSDB-prev.RMSDB) >= 0.6 ||
+			math.Abs(cur.PeakDB-prev.PeakDB) >= 0.8 ||
+			thrMoved || nfMoved
+	}
+	// Workspace VoiceDock renders only a 4px RMS bar with floor at -72 dBFS.
+	if cur.RMSDB <= meterVisibleFloorDB && prev.RMSDB <= meterVisibleFloorDB && !cur.Active {
+		return false
+	}
+	return math.Abs(cur.RMSDB-prev.RMSDB) >= 0.8
+}
+
 func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, doneCh chan struct{}) {
 	defer close(doneCh)
 
 	var (
-		batch      []service.Event
-		timer      *time.Timer
-		timerC     <-chan time.Time
-		needTree   bool
-		treeSessID string
+		batch               []service.Event
+		timer               *time.Timer
+		timerC              <-chan time.Time
+		needTree            bool
+		treeSessID          string
+		hasLastRepaintLevel bool
+		lastRepaintLevel    service.AudioLevelDTO
 	)
 
 	flush := func() {
@@ -140,11 +187,14 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 			}
 
 			// Fast-path isolation for 20Hz EventAudioLevel:
-			// never enters batch queue or touches full tree state.
+			// always update the lock-free atomic slot, but only request a full UI repaint when
+			// the window is visible on a meter-bearing page and rendered pixels actually change.
 			if ev.Name == service.EventAudioLevel {
 				if payload, ok := ev.Payload.(service.AudioLevelEvent); ok {
 					b.store.SetAudioLevel(payload.Level)
-					if b.store.WindowVisible && (b.store.ActivePage == PageAudio || b.store.IsSessionActive()) {
+					if b.shouldRepaintAudioLevel(payload.Level, hasLastRepaintLevel, lastRepaintLevel) {
+						hasLastRepaintLevel = true
+						lastRepaintLevel = payload.Level
 						b.store.DispatchUI(func() {})
 					}
 				}

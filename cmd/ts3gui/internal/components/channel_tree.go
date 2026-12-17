@@ -3,7 +3,6 @@ package components
 import (
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -109,7 +108,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 
 func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	filter := strings.ToLower(strings.TrimSpace(sess.ChannelFilter))
-	roots, childrenMap, chLookup, clLookup := buildOutlineIndex(sess, filter)
+	roots, childrenMap, chLookup, clLookup := sess.OutlineIndex(filter)
 
 	if len(roots) == 0 {
 		ui.Column(c).Fill().Center().Gap(6).Children(func() {
@@ -451,51 +450,6 @@ func renderMenuActions(m *ui.Menu, actions []MenuAction) {
 			a.OnSelect()
 		}
 	}
-}
-
-func buildOutlineIndex(sess *store.SessionState, filter string) (
-	roots []string,
-	children map[string][]string,
-	chLookup map[string]service.ChannelDTO,
-	clLookup map[string]service.ClientDTO,
-) {
-	children = make(map[string][]string)
-	chLookup = make(map[string]service.ChannelDTO)
-	clLookup = make(map[string]service.ClientDTO)
-
-	var walk func(nodes []service.ChannelTreeNodeDTO) []string
-	walk = func(nodes []service.ChannelTreeNodeDTO) []string {
-		var keys []string
-		for _, n := range nodes {
-			chKey := "ch:" + strconv.FormatUint(n.Channel.ID, 10)
-			chLookup[chKey] = n.Channel
-
-			chMatch := filter == "" || strings.Contains(strings.ToLower(n.Channel.Name), filter)
-			var kids []string
-
-			for _, cl := range n.Clients {
-				clKey := "cl:" + strconv.FormatUint(uint64(cl.ID), 10)
-				clLookup[clKey] = cl
-				if chMatch || strings.Contains(strings.ToLower(cl.Name), filter) {
-					kids = append(kids, clKey)
-				}
-			}
-
-			subKeys := walk(n.Children)
-			kids = append(kids, subKeys...)
-
-			if chMatch || len(kids) > 0 {
-				keys = append(keys, chKey)
-				if len(kids) > 0 {
-					children[chKey] = kids
-				}
-			}
-		}
-		return keys
-	}
-
-	roots = walk(sess.Tree)
-	return roots, children, chLookup, clLookup
 }
 
 func shortGroupTag(name string) string {

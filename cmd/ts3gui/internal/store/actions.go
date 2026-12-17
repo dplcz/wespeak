@@ -599,10 +599,7 @@ func (s *AppStore) InspectClient(clientID uint16) {
 		s.DispatchUI(func() {
 			cur := s.SessionByID(sessID)
 			cp := detail
-			if cur.ClientDetailsCache == nil {
-				cur.ClientDetailsCache = make(map[uint16]service.ClientDetailDTO)
-			}
-			cur.ClientDetailsCache[clientID] = cp
+			cur.PutClientDetail(clientID, cp)
 			if s.Session() == cur && cur.InspectorKind == InspectClient && cur.InspectClientID == clientID {
 				cur.ClientDetail = &cp
 			}
@@ -1898,7 +1895,13 @@ func (s *AppStore) startStatsPolling(sessionID string) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if !s.IsWindowVisible() {
+					continue
+				}
 				tickCount++
+				if !s.NetPopoverOpen && tickCount%2 != 0 {
+					continue
+				}
 				refreshSrv := s.NetPopoverOpen && tickCount%4 == 0
 				stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
 					SessionID:          sessionID,
