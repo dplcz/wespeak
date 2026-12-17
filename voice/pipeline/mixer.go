@@ -14,7 +14,7 @@ import (
 
 const (
 	// DefaultDecoderIdleTimeout is how long an unused remote client's decoder/jitter buffer is kept before reclamation.
-	DefaultDecoderIdleTimeout = 10 * time.Second
+	DefaultDecoderIdleTimeout = 5 * time.Second
 	// StereoFrameSamples is 20ms @ 48kHz Stereo = 1920 float32 samples.
 	StereoFrameSamples = codec.FrameSamplesPerChannel * 2
 )
@@ -47,7 +47,6 @@ type rxStream struct {
 	dec          codec.Decoder
 	codecType    protocol.Codec
 	lastActive   time.Time
-	scratch      []float32 // Pre-allocated 960*2 float32 decode buffer
 	legacyWarned bool
 	decodeErrors uint64
 }
@@ -63,6 +62,7 @@ type Mixer struct {
 	clientVolumes map[protocol.ClientId]float64
 	outputMuted   bool
 	softClipState [2]float32
+	scratch       [StereoFrameSamples]float32 // Shared decode scratch protected by mu
 
 	// Cumulative counters from reclaimed streams so stats never jump backwards.
 	retiredStats MixerStats
@@ -195,7 +195,6 @@ func (m *Mixer) PushPacket(pkt vproto.S2CVoicePacket, receivedAt time.Time) {
 			clientID:   pkt.ClientID,
 			jb:         NewJitterBuffer(m.cfg.Jitter),
 			lastActive: receivedAt,
-			scratch:    make([]float32, StereoFrameSamples),
 		}
 		m.streams[pkt.ClientID] = s
 	}
@@ -257,13 +256,13 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 				continue
 			}
 			chans := s.dec.Channels()
-			n, err := s.dec.DecodeFloat32(res.Packet.Data, s.scratch[:codec.FrameSamplesPerChannel*chans])
+			n, err := s.dec.DecodeFloat32(res.Packet.Data, m.scratch[:codec.FrameSamplesPerChannel*chans])
 			if err != nil {
 				s.decodeErrors++
 				continue
 			}
 			s.lastActive = now
-			m.accumulateLocked(dst, s.scratch[:n*chans], n, chans, s.clientID)
+			m.accumulateLocked(dst, m.scratch[:n*chans], n, chans, s.clientID)
 			activeCount++
 
 		case PopFEC:
@@ -271,13 +270,13 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 				continue
 			}
 			chans := s.dec.Channels()
-			n, err := s.dec.DecodeFEC(res.NextPacket.Data, s.scratch[:codec.FrameSamplesPerChannel*chans])
+			n, err := s.dec.DecodeFEC(res.NextPacket.Data, m.scratch[:codec.FrameSamplesPerChannel*chans])
 			if err != nil {
 				s.decodeErrors++
 				continue
 			}
 			s.lastActive = now
-			m.accumulateLocked(dst, s.scratch[:n*chans], n, chans, s.clientID)
+			m.accumulateLocked(dst, m.scratch[:n*chans], n, chans, s.clientID)
 			activeCount++
 
 		case PopPLC:
@@ -285,13 +284,13 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 				continue
 			}
 			chans := s.dec.Channels()
-			n, err := s.dec.DecodePLC(s.scratch[:codec.FrameSamplesPerChannel*chans])
+			n, err := s.dec.DecodePLC(m.scratch[:codec.FrameSamplesPerChannel*chans])
 			if err != nil {
 				s.decodeErrors++
 				continue
 			}
 			s.lastActive = now
-			m.accumulateLocked(dst, s.scratch[:n*chans], n, chans, s.clientID)
+			m.accumulateLocked(dst, m.scratch[:n*chans], n, chans, s.clientID)
 			activeCount++
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,35 +44,36 @@ const (
 	MaxChatMessagesPerTab = 500
 	MaxActivityEntries    = 300
 	MaxPingSamples        = 60
+	MaxClientDetailsCache = 32
 )
 
 // ChatMessage represents one message or poke card in a chat tab.
 type ChatMessage struct {
-	ID           uint64
-	At           time.Time
-	SenderID     uint16
-	SenderName   string
-	SenderUID    string
-	Text         string
-	IsSelf       bool
-	IsPoke       bool
-	IsSystem     bool
-	TargetMode   string
+	ID         uint64
+	At         time.Time
+	SenderID   uint16
+	SenderName string
+	SenderUID  string
+	Text       string
+	IsSelf     bool
+	IsPoke     bool
+	IsSystem   bool
+	TargetMode string
 }
 
 // ChatTab represents one tab (channel, server, or private message conversation).
 type ChatTab struct {
-	ID             string // "channel" | "server" | "pm:<uid-or-id>"
-	Title          string
-	Kind           string // service.ChatTargetChannel | ChatTargetServer | ChatTargetClient
-	PeerClientID   uint16
-	PeerUID        string
-	PeerName       string
-	Closable       bool
-	Unread         int
-	Messages       []ChatMessage
-	Draft          string
-	ListState      ui.ListState
+	ID           string // "channel" | "server" | "pm:<uid-or-id>"
+	Title        string
+	Kind         string // service.ChatTargetChannel | ChatTargetServer | ChatTargetClient
+	PeerClientID uint16
+	PeerUID      string
+	PeerName     string
+	Closable     bool
+	Unread       int
+	Messages     []ChatMessage
+	Draft        string
+	ListState    ui.ListState
 }
 
 // ActivityEntry represents a channel/server system event separated from chat text.
@@ -97,15 +99,15 @@ type SessionState struct {
 	ReconnectDelayMs int64
 	StatusBanner     string
 
-	Address      string
-	BookmarkID   string
-	BookmarkName string
-	ConnectReq   *service.ConnectReq
+	Address          string
+	BookmarkID       string
+	BookmarkName     string
+	ConnectReq       *service.ConnectReq
 	OwnClientID      uint16
 	OwnChannelID     uint64
 	JoiningChannelID uint64
 	Revision         uint64
-	ReadyAt      time.Time
+	ReadyAt          time.Time
 
 	Server        service.ServerSummaryDTO
 	Tree          []service.ChannelTreeNodeDTO
@@ -128,6 +130,15 @@ type SessionState struct {
 	LastFilterTreeGen uint64
 	TreeCollapsed     map[uint64]bool
 	TreeInitialized   bool
+
+	// Cached outline index keyed by (TreeGen, filter) to prevent per-frame map/string allocations.
+	outlineCachedGen    uint64
+	outlineCachedFilter string
+	outlineCachedValid  bool
+	outlineRoots        []string
+	outlineChildren     map[string][]string
+	outlineChLookup     map[string]service.ChannelDTO
+	outlineClLookup     map[string]service.ClientDTO
 
 	// Multi-tab chat + separate activity feed
 	ChatTabs         []*ChatTab
@@ -170,18 +181,18 @@ func NewSessionState() *SessionState {
 	srvTab.ListState.FollowEnd = true
 
 	s := &SessionState{
-		State:           service.ConnectionStateDisconnected,
-		ChannelsByID:    make(map[uint64]service.ChannelDTO),
-		ClientsByID:     make(map[uint16]service.ClientDTO),
-		ClientsByCh:     make(map[uint64][]service.ClientDTO),
-		ServerGroups:    make(map[uint64]service.ServerGroupDTO),
-		ChannelGroups:   make(map[uint64]service.ChannelGroupDTO),
-		Talkers:           make(map[uint16]TalkerState),
-		TreeCollapsed:     make(map[uint64]bool),
-		TreeSelectedRow:   -1,
-		FilterSelectedRow: -1,
-		ChatTabs:          []*ChatTab{chTab, srvTab},
-		ActiveChatTabID: "channel",
+		State:              service.ConnectionStateDisconnected,
+		ChannelsByID:       make(map[uint64]service.ChannelDTO),
+		ClientsByID:        make(map[uint16]service.ClientDTO),
+		ClientsByCh:        make(map[uint64][]service.ClientDTO),
+		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
+		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
+		Talkers:            make(map[uint16]TalkerState),
+		TreeCollapsed:      make(map[uint64]bool),
+		TreeSelectedRow:    -1,
+		FilterSelectedRow:  -1,
+		ChatTabs:           []*ChatTab{chTab, srvTab},
+		ActiveChatTabID:    "channel",
 		Composing:          make(map[uint16]time.Time),
 		InspectorKind:      InspectServer,
 		ClientDetailsCache: make(map[uint16]service.ClientDetailDTO),
@@ -318,6 +329,7 @@ type AppStore struct {
 	SystemDark    bool
 	WindowActive  bool
 	WindowVisible bool
+	windowVisible atomic.Bool
 	CompactMode   bool
 
 	// Persisted GUI preferences
@@ -424,12 +436,24 @@ func NewAppStore(app *service.App) *AppStore {
 			GroupTarget:     service.WhisperTargetAllChannels,
 		},
 	}
+	s.windowVisible.Store(true)
 	zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
 	s.audioLevel.Store(&zero)
 	s.Palette.Label = "快捷命令"
 	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
 	s.Palette.EmptyText = "没有找到匹配项"
 	return s
+}
+
+// SetWindowVisible updates both the UI-thread visibility flag and the atomic mirror read by background loops.
+func (s *AppStore) SetWindowVisible(visible bool) {
+	s.WindowVisible = visible
+	s.windowVisible.Store(visible)
+}
+
+// IsWindowVisible reports whether the main window is currently visible (safe to call from any goroutine).
+func (s *AppStore) IsWindowVisible() bool {
+	return s.windowVisible.Load()
 }
 
 // DispatchUI executes fn on the UI thread (or immediately if Dispatch is unset, e.g. in unit tests).
@@ -572,6 +596,12 @@ func (s *AppStore) markSessionDisconnected(sessionID string) {
 	sess.StatusBanner = ""
 	sess.ReadyAt = time.Time{}
 	sess.Talkers = make(map[uint16]TalkerState)
+	sess.outlineCachedValid = false
+	sess.outlineRoots = nil
+	sess.outlineChildren = nil
+	sess.outlineChLookup = nil
+	sess.outlineClLookup = nil
+	clear(sess.ClientDetailsCache)
 }
 
 func (s *AppStore) removeSessionTab(sessionID string) {
@@ -741,6 +771,81 @@ func (s *AppStore) OwnChannel() (service.ChannelDTO, bool) {
 	return ch, ok
 }
 
+// PutClientDetail stores a fetched client detail snapshot with a bounded cache cap.
+func (sess *SessionState) PutClientDetail(clientID uint16, detail service.ClientDetailDTO) {
+	if sess == nil {
+		return
+	}
+	if sess.ClientDetailsCache == nil {
+		sess.ClientDetailsCache = make(map[uint16]service.ClientDetailDTO, 8)
+	}
+	if _, exists := sess.ClientDetailsCache[clientID]; !exists && len(sess.ClientDetailsCache) >= MaxClientDetailsCache {
+		clear(sess.ClientDetailsCache)
+	}
+	sess.ClientDetailsCache[clientID] = detail
+}
+
+// OutlineIndex returns cached channel/member outline lookup tables for filter, rebuilding only
+// when TreeGen or filter changes so 20Hz audio repaints allocate zero maps or string keys.
+func (sess *SessionState) OutlineIndex(filter string) (
+	roots []string,
+	children map[string][]string,
+	chLookup map[string]service.ChannelDTO,
+	clLookup map[string]service.ClientDTO,
+) {
+	if sess == nil {
+		return nil, nil, nil, nil
+	}
+	if sess.outlineCachedValid && sess.outlineCachedGen == sess.TreeGen && sess.outlineCachedFilter == filter {
+		return sess.outlineRoots, sess.outlineChildren, sess.outlineChLookup, sess.outlineClLookup
+	}
+
+	children = make(map[string][]string, len(sess.ChannelsByID))
+	chLookup = make(map[string]service.ChannelDTO, len(sess.ChannelsByID))
+	clLookup = make(map[string]service.ClientDTO, len(sess.ClientsByID))
+
+	var walk func(nodes []service.ChannelTreeNodeDTO) []string
+	walk = func(nodes []service.ChannelTreeNodeDTO) []string {
+		var keys []string
+		for _, n := range nodes {
+			chKey := "ch:" + strconv.FormatUint(n.Channel.ID, 10)
+			chLookup[chKey] = n.Channel
+
+			chMatch := filter == "" || strings.Contains(strings.ToLower(n.Channel.Name), filter)
+			var kids []string
+
+			for _, cl := range n.Clients {
+				clKey := "cl:" + strconv.FormatUint(uint64(cl.ID), 10)
+				clLookup[clKey] = cl
+				if chMatch || strings.Contains(strings.ToLower(cl.Name), filter) {
+					kids = append(kids, clKey)
+				}
+			}
+
+			subKeys := walk(n.Children)
+			kids = append(kids, subKeys...)
+
+			if chMatch || len(kids) > 0 {
+				keys = append(keys, chKey)
+				if len(kids) > 0 {
+					children[chKey] = kids
+				}
+			}
+		}
+		return keys
+	}
+
+	roots = walk(sess.Tree)
+	sess.outlineCachedGen = sess.TreeGen
+	sess.outlineCachedFilter = filter
+	sess.outlineCachedValid = true
+	sess.outlineRoots = roots
+	sess.outlineChildren = children
+	sess.outlineChLookup = chLookup
+	sess.outlineClLookup = clLookup
+	return roots, children, chLookup, clLookup
+}
+
 // ActiveChatTab returns the currently selected chat tab.
 func (sess *SessionState) ActiveChatTab() *ChatTab {
 	for _, t := range sess.ChatTabs {
@@ -857,6 +962,7 @@ func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
 	sess.Server = snap.Server
 	sess.Tree = snap.Tree
 	sess.TreeGen++
+	sess.outlineCachedValid = false
 
 	sess.ChannelsByID = make(map[uint64]service.ChannelDTO)
 	sess.ClientsByID = make(map[uint16]service.ClientDTO)

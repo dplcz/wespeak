@@ -15,18 +15,31 @@ import (
 )
 
 const (
-	soundSampleRate     = codec.SampleRate // 48000 Hz
-	soundChannels       = 2
-	soundFrameSamples   = codec.FrameSamplesPerChannel // 960 samples/ch (20ms)
-	soundMaxConcurrent  = 8
-	soundDrainTicks     = 6  // 120ms hardware buffer drain after final sample when Wait=true
-	soundIdleCloseTicks = 75 // ~1.5s of silence before auto-releasing playback stream
-	soundCacheMaxItems  = 64
+	soundSampleRate             = codec.SampleRate // 48000 Hz
+	soundChannels               = 2
+	soundFrameSamples           = codec.FrameSamplesPerChannel // 960 samples/ch (20ms)
+	soundMaxConcurrent          = 8
+	soundDrainTicks             = 6          // 120ms hardware buffer drain after final sample when Wait=true
+	soundIdleCloseTicks         = 75         // ~1.5s of silence before auto-releasing playback stream
+	soundCacheMaxItems          = 64         // hard entry cap
+	soundCacheMaxBytes          = 512 * 1024 // 512 KB total decoded PCM16 cache budget
+	soundIdleTrimThresholdBytes = 32 * 1024  // release long spoken cues (>32KB) when playback goes idle
 )
 
+type cachedSoundPCM struct {
+	samples []int16 // 48kHz mono (when mono=true) or stereo interleaved (when mono=false)
+	mono    bool
+	lastUse time.Time
+}
+
+func (c cachedSoundPCM) sizeBytes() int {
+	return len(c.samples) * 2
+}
+
 type activeSoundCue struct {
-	samples    []float32 // 48kHz stereo interleaved
-	pos        int       // current float index (always even)
+	samples    []int16
+	mono       bool
+	pos        int // current sample index in samples (always even when mono=false)
 	gain       float32
 	doneCh     chan struct{}
 	drainTicks int
@@ -44,21 +57,22 @@ func closeCueDone(c *activeSoundCue) {
 type soundPlayer struct {
 	app *App
 
-	mu             sync.Mutex
-	closed         bool
-	running        bool
-	deviceDirty    bool
-	cues           []activeSoundCue
-	pcmCache       map[uint64][]float32
-	cancelLoop     context.CancelFunc
-	loopDone       chan struct{}
-	wakeCh         chan struct{}
+	mu            sync.Mutex
+	closed        bool
+	running       bool
+	deviceDirty   bool
+	cues          []activeSoundCue
+	pcmCache      map[uint64]cachedSoundPCM
+	pcmCacheBytes int
+	cancelLoop    context.CancelFunc
+	loopDone      chan struct{}
+	wakeCh        chan struct{}
 }
 
 func newSoundPlayer(app *App) *soundPlayer {
 	return &soundPlayer{
 		app:      app,
-		pcmCache: make(map[uint64][]float32, 32),
+		pcmCache: make(map[uint64]cachedSoundPCM, 16),
 		wakeCh:   make(chan struct{}, 1),
 	}
 }
@@ -105,11 +119,11 @@ func (p *soundPlayer) Play(ctx context.Context, req PlaySoundReq) (PlaySoundResp
 		return PlaySoundResp{Played: false}, nil
 	}
 
-	samples, err := p.decodeCached(req.WAVData)
+	pcm, err := p.decodeCached(req.WAVData)
 	if err != nil {
 		return PlaySoundResp{Played: false}, invalidArg("invalid wav data: %v", err)
 	}
-	if len(samples) == 0 {
+	if len(pcm.samples) == 0 {
 		return PlaySoundResp{Played: false}, nil
 	}
 
@@ -130,7 +144,8 @@ func (p *soundPlayer) Play(ctx context.Context, req PlaySoundReq) (PlaySoundResp
 		drain = soundDrainTicks
 	}
 	p.cues = append(p.cues, activeSoundCue{
-		samples:    samples,
+		samples:    pcm.samples,
+		mono:       pcm.mono,
 		pos:        0,
 		gain:       gain,
 		doneCh:     doneCh,
@@ -179,6 +194,8 @@ func (p *soundPlayer) Close() {
 		closeCueDone(&p.cues[i])
 	}
 	p.cues = nil
+	clear(p.pcmCache)
+	p.pcmCacheBytes = 0
 	cancel := p.cancelLoop
 	done := p.loopDone
 	p.mu.Unlock()
@@ -191,30 +208,73 @@ func (p *soundPlayer) Close() {
 	}
 }
 
-func (p *soundPlayer) decodeCached(wav []byte) ([]float32, error) {
+func (p *soundPlayer) decodeCached(wav []byte) (cachedSoundPCM, error) {
 	h := fnv.New64a()
 	_, _ = h.Write(wav)
 	key := h.Sum64()
+	now := time.Now()
 
 	p.mu.Lock()
 	if cached, ok := p.pcmCache[key]; ok {
+		cached.lastUse = now
+		p.pcmCache[key] = cached
 		p.mu.Unlock()
 		return cached, nil
 	}
 	p.mu.Unlock()
 
-	samples, err := decodeWAVToStereo48k(wav)
+	decoded, err := decodeWAVToPCM16(wav)
 	if err != nil {
-		return nil, err
+		return cachedSoundPCM{}, err
 	}
+	decoded.lastUse = now
+	entryBytes := decoded.sizeBytes()
 
-	p.mu.Lock()
-	if len(p.pcmCache) >= soundCacheMaxItems {
-		clear(p.pcmCache)
+	// Only cache cues that fit within the cache byte budget; oversized clips still play directly.
+	if entryBytes > 0 && entryBytes <= soundCacheMaxBytes {
+		p.mu.Lock()
+		if !p.closed {
+			if existing, ok := p.pcmCache[key]; ok {
+				p.pcmCacheBytes -= existing.sizeBytes()
+				delete(p.pcmCache, key)
+			}
+			for len(p.pcmCache) >= soundCacheMaxItems || (len(p.pcmCache) > 0 && p.pcmCacheBytes+entryBytes > soundCacheMaxBytes) {
+				p.evictOldestCacheEntryLocked()
+			}
+			p.pcmCache[key] = decoded
+			p.pcmCacheBytes += entryBytes
+		}
+		p.mu.Unlock()
 	}
-	p.pcmCache[key] = samples
-	p.mu.Unlock()
-	return samples, nil
+	return decoded, nil
+}
+
+func (p *soundPlayer) evictOldestCacheEntryLocked() {
+	var (
+		oldestKey uint64
+		oldestAt  time.Time
+		found     bool
+	)
+	for k, v := range p.pcmCache {
+		if !found || v.lastUse.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = v.lastUse
+			found = true
+		}
+	}
+	if found {
+		p.pcmCacheBytes -= p.pcmCache[oldestKey].sizeBytes()
+		delete(p.pcmCache, oldestKey)
+	}
+}
+
+func (p *soundPlayer) trimLargeCacheEntriesLocked() {
+	for k, v := range p.pcmCache {
+		if v.sizeBytes() > soundIdleTrimThresholdBytes {
+			p.pcmCacheBytes -= v.sizeBytes()
+			delete(p.pcmCache, k)
+		}
+	}
 }
 
 func (p *soundPlayer) openStream() (audio.PlaybackStream, error) {
@@ -249,6 +309,7 @@ func (p *soundPlayer) runLoop(ctx context.Context, done chan struct{}) {
 			closeCueDone(&p.cues[i])
 		}
 		p.cues = nil
+		p.trimLargeCacheEntriesLocked()
 		p.running = false
 		p.cancelLoop = nil
 		p.loopDone = nil
@@ -272,6 +333,7 @@ func (p *soundPlayer) runLoop(ctx context.Context, done chan struct{}) {
 		}
 	}()
 
+	const invInt16 = float32(1.0 / 32768.0)
 	mixBuf := make([]float32, soundFrameSamples*soundChannels)
 	ticker := time.NewTicker(codec.FrameDuration)
 	defer ticker.Stop()
@@ -299,14 +361,28 @@ func (p *soundPlayer) runLoop(ctx context.Context, done chan struct{}) {
 				avail := len(cue.samples) - cue.pos
 				if avail > 0 {
 					hasAudio = true
-					toCopy := len(mixBuf)
-					if avail < toCopy {
-						toCopy = avail
+					scale := cue.gain * invInt16
+					if cue.mono {
+						frames := soundFrameSamples
+						if avail < frames {
+							frames = avail
+						}
+						for i := 0; i < frames; i++ {
+							s := float32(cue.samples[cue.pos+i]) * scale
+							mixBuf[i*2] += s
+							mixBuf[i*2+1] += s
+						}
+						cue.pos += frames
+					} else {
+						toCopy := len(mixBuf)
+						if avail < toCopy {
+							toCopy = avail
+						}
+						for i := 0; i < toCopy; i++ {
+							mixBuf[i] += float32(cue.samples[cue.pos+i]) * scale
+						}
+						cue.pos += toCopy
 					}
-					for i := 0; i < toCopy; i++ {
-						mixBuf[i] += cue.samples[cue.pos+i] * cue.gain
-					}
-					cue.pos += toCopy
 					if cue.pos < len(cue.samples) || cue.drainTicks > 0 {
 						p.cues[n] = cue
 						n++
@@ -371,14 +447,14 @@ func (p *soundPlayer) runLoop(ctx context.Context, done chan struct{}) {
 	}
 }
 
-// decodeWAVToStereo48k parses an uncompressed 16-bit PCM RIFF/WAVE file (1ch or 2ch, any sample rate)
-// and linearly resamples it to 48000 Hz stereo interleaved float32 samples in [-1, 1].
-func decodeWAVToStereo48k(wav []byte) ([]float32, error) {
+// decodeWAVToPCM16 parses an uncompressed 16-bit PCM RIFF/WAVE file (1ch or 2ch, any sample rate)
+// and linearly resamples it to 48000 Hz int16 while preserving mono layout (75% smaller than stereo float32).
+func decodeWAVToPCM16(wav []byte) (cachedSoundPCM, error) {
 	if len(wav) < 44 {
-		return nil, errors.New("wav shorter than 44 bytes")
+		return cachedSoundPCM{}, errors.New("wav shorter than 44 bytes")
 	}
 	if string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
-		return nil, errors.New("missing RIFF/WAVE header")
+		return cachedSoundPCM{}, errors.New("missing RIFF/WAVE header")
 	}
 
 	var (
@@ -406,7 +482,7 @@ func decodeWAVToStereo48k(wav []byte) ([]float32, error) {
 		switch chunkID {
 		case "fmt ":
 			if len(chunk) < 16 {
-				return nil, errors.New("truncated fmt chunk")
+				return cachedSoundPCM{}, errors.New("truncated fmt chunk")
 			}
 			audioFormat = binary.LittleEndian.Uint16(chunk[0:2])
 			numChannels = binary.LittleEndian.Uint16(chunk[2:4])
@@ -423,66 +499,114 @@ func decodeWAVToStereo48k(wav []byte) ([]float32, error) {
 	}
 
 	if !hasFmt || len(pcmData) == 0 {
-		return nil, errors.New("missing fmt or data chunk")
+		return cachedSoundPCM{}, errors.New("missing fmt or data chunk")
 	}
 	if audioFormat != 1 || bitsPerSample != 16 {
-		return nil, fmt.Errorf("unsupported wav format=%d bits=%d (want PCM 16-bit)", audioFormat, bitsPerSample)
+		return cachedSoundPCM{}, fmt.Errorf("unsupported wav format=%d bits=%d (want PCM 16-bit)", audioFormat, bitsPerSample)
 	}
 	if numChannels != 1 && numChannels != 2 {
-		return nil, fmt.Errorf("unsupported wav channels=%d", numChannels)
+		return cachedSoundPCM{}, fmt.Errorf("unsupported wav channels=%d", numChannels)
 	}
 	if sampleRate == 0 {
-		return nil, errors.New("zero sample rate")
+		return cachedSoundPCM{}, errors.New("zero sample rate")
 	}
 
-	bytesPerFrame := int(numChannels) * 2
+	chans := int(numChannels)
+	bytesPerFrame := chans * 2
 	srcFrames := len(pcmData) / bytesPerFrame
 	if srcFrames == 0 {
-		return nil, nil
+		return cachedSoundPCM{mono: chans == 1}, nil
 	}
 
-	// Read source frames into normalized float32 stereo [L, R, ...].
-	srcStereo := make([]float32, srcFrames*2)
-	const invInt16 = float32(1.0 / 32768.0)
-	if numChannels == 1 {
-		for i := 0; i < srcFrames; i++ {
-			s := float32(int16(binary.LittleEndian.Uint16(pcmData[i*2:i*2+2]))) * invInt16
-			srcStereo[i*2] = s
-			srcStereo[i*2+1] = s
-		}
-	} else {
-		for i := 0; i < srcFrames; i++ {
-			l := float32(int16(binary.LittleEndian.Uint16(pcmData[i*4:i*4+2]))) * invInt16
-			r := float32(int16(binary.LittleEndian.Uint16(pcmData[i*4+2:i*4+4]))) * invInt16
-			srcStereo[i*2] = l
-			srcStereo[i*2+1] = r
-		}
+	readSample := func(sampleIdx int) int16 {
+		o := sampleIdx * 2
+		return int16(binary.LittleEndian.Uint16(pcmData[o : o+2]))
 	}
 
 	if sampleRate == soundSampleRate {
-		return srcStereo, nil
+		out := make([]int16, srcFrames*chans)
+		for i := range out {
+			out[i] = readSample(i)
+		}
+		return cachedSoundPCM{samples: out, mono: chans == 1}, nil
 	}
 
-	// Linear resample to 48000 Hz stereo.
+	// Linear resample directly to 48000 Hz int16 preserving mono/stereo channel count.
 	ratio := float64(sampleRate) / float64(soundSampleRate)
 	outFrames := int(math.Round(float64(srcFrames) / ratio))
 	if outFrames <= 0 {
-		return nil, nil
+		return cachedSoundPCM{mono: chans == 1}, nil
 	}
-	out := make([]float32, outFrames*2)
+	out := make([]int16, outFrames*chans)
+	if chans == 1 {
+		for i := 0; i < outFrames; i++ {
+			srcPos := float64(i) * ratio
+			idx := int(srcPos)
+			frac := float32(srcPos - float64(idx))
+			if idx >= srcFrames-1 {
+				out[i] = readSample(srcFrames - 1)
+				continue
+			}
+			s0 := float32(readSample(idx))
+			s1 := float32(readSample(idx + 1))
+			out[i] = clampInt16(s0 + (s1-s0)*frac)
+		}
+		return cachedSoundPCM{samples: out, mono: true}, nil
+	}
+
 	for i := 0; i < outFrames; i++ {
 		srcPos := float64(i) * ratio
 		idx := int(srcPos)
 		frac := float32(srcPos - float64(idx))
 		if idx >= srcFrames-1 {
-			out[i*2] = srcStereo[(srcFrames-1)*2]
-			out[i*2+1] = srcStereo[(srcFrames-1)*2+1]
+			base := (srcFrames - 1) * 2
+			out[i*2] = readSample(base)
+			out[i*2+1] = readSample(base + 1)
 			continue
 		}
-		l0, r0 := srcStereo[idx*2], srcStereo[idx*2+1]
-		l1, r1 := srcStereo[(idx+1)*2], srcStereo[(idx+1)*2+1]
-		out[i*2] = l0 + (l1-l0)*frac
-		out[i*2+1] = r0 + (r1-r0)*frac
+		b0 := idx * 2
+		b1 := (idx + 1) * 2
+		l0, r0 := float32(readSample(b0)), float32(readSample(b0+1))
+		l1, r1 := float32(readSample(b1)), float32(readSample(b1+1))
+		out[i*2] = clampInt16(l0 + (l1-l0)*frac)
+		out[i*2+1] = clampInt16(r0 + (r1-r0)*frac)
+	}
+	return cachedSoundPCM{samples: out, mono: false}, nil
+}
+
+func clampInt16(v float32) int16 {
+	if v > 32767 {
+		return 32767
+	}
+	if v < -32768 {
+		return -32768
+	}
+	return int16(math.Round(float64(v)))
+}
+
+// decodeWAVToStereo48k parses an uncompressed 16-bit PCM RIFF/WAVE file (1ch or 2ch, any sample rate)
+// and linearly resamples it to 48000 Hz stereo interleaved float32 samples in [-1, 1].
+func decodeWAVToStereo48k(wav []byte) ([]float32, error) {
+	pcm, err := decodeWAVToPCM16(wav)
+	if err != nil {
+		return nil, err
+	}
+	if len(pcm.samples) == 0 {
+		return nil, nil
+	}
+	const invInt16 = float32(1.0 / 32768.0)
+	if pcm.mono {
+		out := make([]float32, len(pcm.samples)*2)
+		for i, s := range pcm.samples {
+			v := float32(s) * invInt16
+			out[i*2] = v
+			out[i*2+1] = v
+		}
+		return out, nil
+	}
+	out := make([]float32, len(pcm.samples))
+	for i, s := range pcm.samples {
+		out[i] = float32(s) * invInt16
 	}
 	return out, nil
 }

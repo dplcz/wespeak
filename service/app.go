@@ -108,14 +108,29 @@ type activeSession struct {
 	unsubClient func()
 	forwardDone chan struct{}
 
-	levelMu       sync.Mutex
-	lastLevelEmit time.Time
+	levelMu        sync.Mutex
+	lastLevelEmit  time.Time
+	vadMode        storage.VADMode
+	vadSensitivity float64
 
-	statsMu            sync.Mutex
-	lastClientConnAt   map[uint16]time.Time
-	lastClientVarsAt   map[uint16]time.Time
-	lastServerConnAt   time.Time
-	lastServerVarsAt   time.Time
+	statsMu          sync.Mutex
+	lastClientConnAt map[uint16]time.Time
+	lastClientVarsAt map[uint16]time.Time
+	lastServerConnAt time.Time
+	lastServerVarsAt time.Time
+}
+
+func (s *activeSession) setVADCache(mode storage.VADMode, sens float64) {
+	if s == nil {
+		return
+	}
+	if mode == "" {
+		mode = storage.VADModeAuto
+	}
+	s.levelMu.Lock()
+	s.vadMode = mode
+	s.vadSensitivity = sens
+	s.levelMu.Unlock()
 }
 
 // NewApp constructs a new service.App rooted at opts.ConfigDir (or portable/user default).
@@ -764,16 +779,17 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 			return
 		}
 		sess.lastLevelEmit = at
+		vadMode := sess.vadMode
+		vadSens := sess.vadSensitivity
 		sess.levelMu.Unlock()
 
-		vs := sess.cli.VoiceStatus()
 		a.bus.publish(Event{
 			Name:      EventAudioLevel,
 			SessionID: sess.id,
 			At:        at,
 			Payload: AudioLevelEvent{
 				SessionID: sess.id,
-				Level:     toAudioLevelDTO(e.Level, vs.VADMode, vs.VADSensitivity, vs.NoiseFloorDB),
+				Level:     toAudioLevelDTO(e.Level, vadMode, vadSens, -65.0),
 			},
 		})
 

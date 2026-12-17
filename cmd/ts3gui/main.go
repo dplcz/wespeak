@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"log"
+	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -19,8 +21,18 @@ import (
 )
 
 func main() {
+	// Tune GC headroom for a low-memory desktop client while still honoring explicit env overrides.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(35)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(24 << 20)
+	}
+
 	configDir := flag.String("config-dir", "", "optional local configuration directory override")
 	flag.Parse()
+
+	stopProf := startProfiling()
 
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: *configDir,
@@ -56,6 +68,7 @@ func main() {
 
 	cleanup := func() {
 		closeOnce.Do(func() {
+			stopProf()
 			// Detach UI/tray/hotkey callbacks first so teardown never posts late frames.
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
@@ -83,6 +96,7 @@ func main() {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
+		st.SetWindowVisible(true)
 		if win.IsMinimized() {
 			win.Restore()
 		}
@@ -90,12 +104,25 @@ func main() {
 		win.Focus()
 	}
 
+	hideWindow := func() {
+		if win == nil || win.IsDestroyed() {
+			return
+		}
+		st.SetWindowVisible(false)
+		win.Hide()
+		time.AfterFunc(1*time.Second, func() {
+			if !st.IsWindowVisible() {
+				desktop.TrimMemoryOnHide()
+			}
+		})
+	}
+
 	toggleWindow := func() {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
 		if win.IsVisible() && !win.IsMinimized() {
-			win.Hide()
+			hideWindow()
 		} else {
 			showWindow()
 		}
@@ -281,7 +308,7 @@ func main() {
 			}
 			if !quitting && st.Prefs.MinimizeToTray {
 				e.PreventDefault()
-				win.Hide()
+				hideWindow()
 				return
 			}
 			if closingFlow {

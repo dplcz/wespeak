@@ -200,6 +200,7 @@ func (s *VoiceService) SetVAD(ctx context.Context, req SetVADReq) (VoiceStatusDT
 	if sess != nil {
 		sess.cli.SetVADMode(mode, sens)
 		sess.cli.SetVAD(thr, time.Duration(hangMs)*time.Millisecond)
+		sess.setVADCache(mode, sens)
 	}
 	if shouldPersist(req.Persist) {
 		if cfg, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
