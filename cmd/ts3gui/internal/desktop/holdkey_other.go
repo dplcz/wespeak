@@ -12,3 +12,8 @@ func NewHoldKeyMonitor() HoldKeyMonitor {
 
 func (stubHoldKeyMonitor) Configure([]HoldKeyBinding) {}
 func (stubHoldKeyMonitor) Close()                     {}
+
+// StartHoldKeyCapture is a no-op on non-Windows platforms where key capture runs via ui.Context.
+func StartHoldKeyCapture(onCaptured func(keyName string), onCancel func()) func() {
+	return func() {}
+}

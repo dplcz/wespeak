@@ -17,6 +17,7 @@ type ShortcutController struct {
 	toggleWindow func()
 	holdMonitor  HoldKeyMonitor
 	registered   []string
+	stopCapture  func()
 }
 
 // NewShortcutController creates a ShortcutController bound to st and a window toggle callback.
@@ -26,6 +27,38 @@ func NewShortcutController(st *store.AppStore, toggleWindow func()) *ShortcutCon
 		toggleWindow: toggleWindow,
 		holdMonitor:  NewHoldKeyMonitor(),
 	}
+}
+
+// SetRecordingKind starts or stops native hold-key capture (supporting CapsLock and mouse side buttons)
+// whenever the user enters or exits recording mode for a hold-type hotkey ("ptt" or "whisper").
+func (sc *ShortcutController) SetRecordingKind(kind string) {
+	sc.mu.Lock()
+	if sc.stopCapture != nil {
+		sc.stopCapture()
+		sc.stopCapture = nil
+	}
+	if kind != "ptt" && kind != "whisper" {
+		sc.mu.Unlock()
+		return
+	}
+	targetKind := kind
+	sc.stopCapture = StartHoldKeyCapture(func(keyName string) {
+		sc.store.DispatchUI(func() {
+			if sc.store.RecordingHotkey != targetKind {
+				return
+			}
+			sc.store.CancelHotkeyRecording()
+			sc.store.SetHotkey(targetKind, keyName)
+			sc.store.PushToast(store.ToastNotice{Title: "快捷键已设置为 " + keyName, Type: "success"})
+		})
+	}, func() {
+		sc.store.DispatchUI(func() {
+			if sc.store.RecordingHotkey == targetKind {
+				sc.store.CancelHotkeyRecording()
+			}
+		})
+	})
+	sc.mu.Unlock()
 }
 
 // Sync re-registers all configured global toggle shortcuts and hold-to-talk/whisper keys.
@@ -66,7 +99,7 @@ func (sc *ShortcutController) Sync() {
 
 	// Configure hold-down monitor for PTT & Whisper
 	var holds []HoldKeyBinding
-	if k := strings.TrimSpace(hk.PushToTalk); k != "" {
+	if k := NormalizeHoldKeyName(hk.PushToTalk); k != "" {
 		holds = append(holds, HoldKeyBinding{
 			Action:  HoldActionPTT,
 			KeyName: k,
@@ -75,7 +108,7 @@ func (sc *ShortcutController) Sync() {
 			},
 		})
 	}
-	if k := strings.TrimSpace(hk.Whisper); k != "" {
+	if k := NormalizeHoldKeyName(hk.Whisper); k != "" {
 		holds = append(holds, HoldKeyBinding{
 			Action:  HoldActionWhisper,
 			KeyName: k,
@@ -91,6 +124,10 @@ func (sc *ShortcutController) Sync() {
 func (sc *ShortcutController) Close() {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	if sc.stopCapture != nil {
+		sc.stopCapture()
+		sc.stopCapture = nil
+	}
 	for _, acc := range sc.registered {
 		mygo.GlobalShortcut.Unregister(acc)
 	}

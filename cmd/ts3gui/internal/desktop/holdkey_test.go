@@ -15,8 +15,12 @@ func TestNormalizeHoldKeyNameAndUIKeyRoundTrip(t *testing.T) {
 	}{
 		{"xbutton1", "Mouse4"},
 		{"Mouse4", "Mouse4"},
+		{"mouse_4", "Mouse4"},
 		{"xbutton2", "Mouse5"},
+		{"mouse_5", "Mouse5"},
 		{"caps", "CapsLock"},
+		{"caps_lock", "CapsLock"},
+		{"capital", "CapsLock"},
 		{"spacebar", "Space"},
 		{"`", "Backquote"},
 		{"v", "V"},

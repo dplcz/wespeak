@@ -37,13 +37,13 @@ func NormalizeHoldKeyName(raw string) string {
 	}
 	lower := strings.ToLower(s)
 	switch lower {
-	case "mouse4", "xbutton1", "mouse_back", "back":
+	case "mouse4", "mouse_4", "xbutton1", "x1", "mouse_back", "back":
 		return "Mouse4"
-	case "mouse5", "xbutton2", "mouse_forward", "forward":
+	case "mouse5", "mouse_5", "xbutton2", "x2", "mouse_forward", "forward":
 		return "Mouse5"
-	case "mouse3", "middle", "mbutton", "middlemouse":
+	case "mouse3", "mouse_3", "middle", "mbutton", "middlemouse":
 		return "Mouse3"
-	case "capslock", "caps":
+	case "capslock", "caps_lock", "caps lock", "caps", "capital":
 		return "CapsLock"
 	case "space", "spacebar":
 		return "Space"
@@ -196,6 +196,22 @@ func UIKeyFromName(raw string) (ui.Key, bool) {
 		return ui.KeyBack, true
 	case "Mouse5":
 		return ui.KeyForward, true
+	case "-":
+		return ui.KeyMinus, true
+	case "=":
+		return ui.KeyEqual, true
+	case "[":
+		return ui.KeyBracketLeft, true
+	case "]":
+		return ui.KeyBracketRight, true
+	case ";":
+		return ui.KeySemicolon, true
+	case ",":
+		return ui.KeyComma, true
+	case ".":
+		return ui.KeyPeriod, true
+	case "/":
+		return ui.KeySlash, true
 	default:
 		return ui.KeyUnknown, false
 	}

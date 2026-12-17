@@ -30,8 +30,8 @@ type windowsHoldKeyMonitor struct {
 }
 
 // NewHoldKeyMonitor creates a pure-Go zero-CGO Windows hold-key monitor using GetAsyncKeyState.
-// It supports both keyboard keys and mouse side buttons (Mouse4 / Mouse5) without installing
-// invasive low-level hooks, and only runs its 15ms polling loop while bindings are configured.
+// It supports both keyboard keys (including CapsLock) and mouse side buttons (Mouse4 / Mouse5)
+// without installing invasive low-level hooks, and only runs its 15ms polling loop while bindings are configured.
 func NewHoldKeyMonitor() HoldKeyMonitor {
 	return &windowsHoldKeyMonitor{}
 }
@@ -143,6 +143,114 @@ func isWindowsVKDown(vk uint16) bool {
 	return (uint16(ret) & 0x8000) != 0
 }
 
+type winCaptureCandidate struct {
+	vk   uint16
+	name string
+}
+
+var winCaptureCandidates = buildWinCaptureCandidates()
+
+func buildWinCaptureCandidates() []winCaptureCandidate {
+	list := []winCaptureCandidate{
+		{0x14, "CapsLock"},
+		{0x05, "Mouse4"},
+		{0x06, "Mouse5"},
+		{0x04, "Mouse3"},
+		{0x10, "Shift"},
+		{0x11, "Ctrl"},
+		{0x12, "Alt"},
+		{0x20, "Space"},
+		{0x09, "Tab"},
+		{0xC0, "Backquote"},
+		{0x2D, "Insert"},
+		{0x2E, "Delete"},
+		{0x24, "Home"},
+		{0x23, "End"},
+		{0x21, "PageUp"},
+		{0x22, "PageDown"},
+		{0xBD, "-"},
+		{0xBB, "="},
+		{0xDB, "["},
+		{0xDD, "]"},
+		{0xBA, ";"},
+		{0xBC, ","},
+		{0xBE, "."},
+		{0xBF, "/"},
+	}
+	for i := 0; i < 12; i++ {
+		list = append(list, winCaptureCandidate{
+			vk:   uint16(0x70 + i),
+			name: "F" + string([]byte{byte('0' + (i+1)/10), byte('0' + (i+1)%10)}),
+		})
+	}
+	// Fix F1..F9 names without leading zero
+	for i := range list {
+		if len(list[i].name) == 3 && list[i].name[0] == 'F' && list[i].name[1] == '0' {
+			list[i].name = "F" + list[i].name[2:]
+		}
+	}
+	for ch := byte('A'); ch <= 'Z'; ch++ {
+		list = append(list, winCaptureCandidate{vk: uint16(ch), name: string(ch)})
+	}
+	for ch := byte('0'); ch <= '9'; ch++ {
+		list = append(list, winCaptureCandidate{vk: uint16(ch), name: string(ch)})
+	}
+	return list
+}
+
+// StartHoldKeyCapture polls Windows virtual keys (including CapsLock and mouse side buttons)
+// on a 15ms cadence and invokes onCaptured on the first new press edge (up -> down),
+// or onCancel if Escape is pressed. Returns a stop function to cancel capture early.
+func StartHoldKeyCapture(onCaptured func(keyName string), onCancel func()) func() {
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+		})
+	}
+
+	// Snapshot currently held keys so clicks/keys already down at capture start never misfire.
+	prevDown := make([]bool, len(winCaptureCandidates))
+	for i, cand := range winCaptureCandidates {
+		prevDown[i] = isWindowsVKDown(cand.vk)
+	}
+	prevEsc := isWindowsVKDown(0x1B)
+
+	go func() {
+		ticker := time.NewTicker(15 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				escDown := isWindowsVKDown(0x1B)
+				if escDown && !prevEsc {
+					if onCancel != nil {
+						onCancel()
+					}
+					return
+				}
+				prevEsc = escDown
+
+				for i, cand := range winCaptureCandidates {
+					down := isWindowsVKDown(cand.vk)
+					if down && !prevDown[i] {
+						if onCaptured != nil {
+							onCaptured(cand.name)
+						}
+						return
+					}
+					prevDown[i] = down
+				}
+			}
+		}
+	}()
+
+	return stop
+}
+
 func windowsVKForKey(raw string) (uint16, bool) {
 	name := NormalizeHoldKeyName(raw)
 	if name == "" {
@@ -187,6 +295,22 @@ func windowsVKForKey(raw string) (uint16, bool) {
 		return 0x2E, true
 	case "backquote":
 		return 0xC0, true // VK_OEM_3 (`~)
+	case "-":
+		return 0xBD, true // VK_OEM_MINUS
+	case "=":
+		return 0xBB, true // VK_OEM_PLUS
+	case "[":
+		return 0xDB, true // VK_OEM_4
+	case "]":
+		return 0xDD, true // VK_OEM_6
+	case ";":
+		return 0xBA, true // VK_OEM_1
+	case ",":
+		return 0xBC, true // VK_OEM_COMMA
+	case ".":
+		return 0xBE, true // VK_OEM_PERIOD
+	case "/":
+		return 0xBF, true // VK_OEM_2
 	case "f1":
 		return 0x70, true
 	case "f2":
