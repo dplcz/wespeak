@@ -10,8 +10,11 @@ import (
 )
 
 const (
-	// DefaultAppDataDirName is the WeSpeak configuration folder placed alongside
-	// the official TeamSpeak 3 client's TS3Client folder under the OS AppData/UserConfigDir.
+	// DefaultAppDataParentDirName is the official TeamSpeak folder under the OS AppData/UserConfigDir.
+	DefaultAppDataParentDirName = "TeamSpeak"
+
+	// DefaultAppDataDirName is the WeSpeak configuration folder placed inside
+	// the official TeamSpeak AppData directory (e.g. %APPDATA%\TeamSpeak\WeSpeak on Windows).
 	DefaultAppDataDirName = "WeSpeak"
 
 	// EnvConfigDir matches the core TS3CLIENT_CONFIG_DIR environment override.
@@ -35,13 +38,13 @@ type LaunchConfig struct {
 }
 
 // DefaultAppDataDir returns the default WeSpeak configuration folder inside the user's
-// AppData / UserConfigDir (e.g. %APPDATA%\WeSpeak on Windows, right alongside TS3Client).
+// AppData / UserConfigDir (e.g. %APPDATA%\TeamSpeak\WeSpeak on Windows).
 func DefaultAppDataDir() (string, error) {
 	base, err := userConfigDirFn()
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
 	}
-	return filepath.Join(filepath.Clean(base), DefaultAppDataDirName), nil
+	return filepath.Join(filepath.Clean(base), DefaultAppDataParentDirName, DefaultAppDataDirName), nil
 }
 
 // LaunchConfigPath returns the fixed bootstrap launcher config file path in the default AppData folder.
@@ -131,8 +134,8 @@ func SaveLaunchConfigDir(dir string) (LaunchConfig, error) {
 // ResolveGUIConfigDir determines the active configuration directory for WeSpeak GUI using:
 // 1. Explicit -config-dir CLI flag
 // 2. TS3CLIENT_CONFIG_DIR environment variable
-// 3. Saved custom directory / startup args in %APPDATA%\WeSpeak\launcher.json
-// 4. Default %APPDATA%\WeSpeak directory (same AppData root as official TeamSpeak 3)
+// 3. Saved custom directory / startup args in %APPDATA%\TeamSpeak\WeSpeak\launcher.json
+// 4. Default %APPDATA%\TeamSpeak\WeSpeak directory
 func ResolveGUIConfigDir(cliFlag string) (dir string, source string, err error) {
 	if trimmed := strings.TrimSpace(cliFlag); trimmed != "" {
 		return filepath.Clean(trimmed), "flag", nil

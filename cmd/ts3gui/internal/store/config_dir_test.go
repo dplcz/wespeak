@@ -14,8 +14,8 @@ func TestResolveGUIConfigDirAndLaunchConfigPersistence(t *testing.T) {
 
 	t.Setenv(EnvConfigDir, "")
 
-	// 1. First launch with no CLI flag defaults to <AppData>/WeSpeak.
-	wantDefault := filepath.Join(tmpAppData, DefaultAppDataDirName)
+	// 1. First launch with no CLI flag defaults to <AppData>/TeamSpeak/WeSpeak.
+	wantDefault := filepath.Join(tmpAppData, DefaultAppDataParentDirName, DefaultAppDataDirName)
 	got, src, err := ResolveGUIConfigDir("")
 	if err != nil || got != wantDefault || src != "default" {
 		t.Fatalf("first launch default = (%q, %q, %v), want (%q, default, nil)", got, src, err, wantDefault)
@@ -43,7 +43,7 @@ func TestResolveGUIConfigDirAndLaunchConfigPersistence(t *testing.T) {
 		t.Fatalf("CLI flag override = (%q, %q, %v), want (%q, flag, nil)", got, src, err, cliDir)
 	}
 
-	// 4. Resetting back to default clears launcher.json and restores <AppData>/WeSpeak.
+	// 4. Resetting back to default clears launcher.json and restores <AppData>/TeamSpeak/WeSpeak.
 	if _, err := SaveLaunchConfigDir(""); err != nil {
 		t.Fatalf("reset SaveLaunchConfigDir: %v", err)
 	}
