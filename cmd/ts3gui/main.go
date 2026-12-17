@@ -4,6 +4,11 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net/http"
+	_ "net/http/pprof"
+	"os"
+	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -19,8 +24,47 @@ import (
 )
 
 func main() {
+	// Tune GC headroom for a low-memory desktop client while still honoring explicit env overrides.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(35)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(24 << 20)
+	}
+
 	configDir := flag.String("config-dir", "", "optional local configuration directory override")
+	pprofAddr := flag.String("pprof", "", "optional pprof HTTP listen address, e.g. 127.0.0.1:6060")
+	memLogInterval := flag.Duration("mem-log", 0, "optional periodic Go MemStats log interval, e.g. 5s")
 	flag.Parse()
+
+	if *pprofAddr != "" {
+		addr := *pprofAddr
+		go func() {
+			log.Printf("ts3gui: pprof listening on http://%s/debug/pprof/", addr)
+			if err := http.ListenAndServe(addr, nil); err != nil {
+				log.Printf("ts3gui: pprof server stopped: %v", err)
+			}
+		}()
+	}
+
+	var stopMemLog chan struct{}
+	if *memLogInterval > 0 {
+		stopMemLog = make(chan struct{})
+		interval := *memLogInterval
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			logMemStats("startup")
+			for {
+				select {
+				case <-stopMemLog:
+					return
+				case <-ticker.C:
+					logMemStats("tick")
+				}
+			}
+		}()
+	}
 
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: *configDir,
@@ -56,6 +100,9 @@ func main() {
 
 	cleanup := func() {
 		closeOnce.Do(func() {
+			if stopMemLog != nil {
+				close(stopMemLog)
+			}
 			// Detach UI/tray/hotkey callbacks first so teardown never posts late frames.
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
@@ -83,6 +130,7 @@ func main() {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
+		st.SetWindowVisible(true)
 		if win.IsMinimized() {
 			win.Restore()
 		}
@@ -90,12 +138,25 @@ func main() {
 		win.Focus()
 	}
 
+	hideWindow := func() {
+		if win == nil || win.IsDestroyed() {
+			return
+		}
+		st.SetWindowVisible(false)
+		win.Hide()
+		time.AfterFunc(1*time.Second, func() {
+			if !st.IsWindowVisible() {
+				desktop.TrimMemoryOnHide()
+			}
+		})
+	}
+
 	toggleWindow := func() {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
 		if win.IsVisible() && !win.IsMinimized() {
-			win.Hide()
+			hideWindow()
 		} else {
 			showWindow()
 		}
@@ -281,7 +342,7 @@ func main() {
 			}
 			if !quitting && st.Prefs.MinimizeToTray {
 				e.PreventDefault()
-				win.Hide()
+				hideWindow()
 				return
 			}
 			if closingFlow {
@@ -346,4 +407,21 @@ func main() {
 		log.Fatalf("ts3gui: app exited with error: %v", err)
 	}
 	cleanup()
+}
+
+func logMemStats(tag string) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	goCommittedMB := float64(ms.Sys-ms.HeapReleased) / (1024 * 1024)
+	log.Printf("[mem:%s] HeapAlloc=%.1fMB HeapInuse=%.1fMB HeapIdle=%.1fMB HeapReleased=%.1fMB GoCommitted=%.1fMB Sys=%.1fMB Goroutines=%d NumGC=%d",
+		tag,
+		float64(ms.HeapAlloc)/(1024*1024),
+		float64(ms.HeapInuse)/(1024*1024),
+		float64(ms.HeapIdle)/(1024*1024),
+		float64(ms.HeapReleased)/(1024*1024),
+		goCommittedMB,
+		float64(ms.Sys)/(1024*1024),
+		runtime.NumGoroutine(),
+		ms.NumGC,
+	)
 }
