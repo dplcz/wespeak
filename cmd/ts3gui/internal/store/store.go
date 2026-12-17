@@ -383,15 +383,21 @@ type AppStore struct {
 	// Transient toast queue drained inside root view
 	PendingToasts []ToastNotice
 
+	// Launch configuration state (persisted in default AppData launcher.json)
+	ConfiguredLaunchDir string
+
 	// Runtime hooks supplied by main / desktop integration
-	Dispatch       func(fn func())
-	NotifyDesktop  func(title, body string)
-	OnTrayDirty    func()
-	OnHotkeysDirty func()
-	OnThemeDirty   func(mode theme.Mode)
-	OpenFileDialog func(title string, exts []string) (string, error)
-	SaveFileDialog func(title, defaultName string, exts []string) (string, error)
-	OpenFolder     func(path string)
+	Dispatch                 func(fn func())
+	NotifyDesktop            func(title, body string)
+	OnTrayDirty              func()
+	OnHotkeysDirty           func()
+	OnRecordingHotkeyChanged func(kind string)
+	OnThemeDirty             func(mode theme.Mode)
+	OpenFileDialog           func(title string, exts []string) (string, error)
+	OpenDirDialog            func(title string) (string, error)
+	SaveFileDialog           func(title, defaultName string, exts []string) (string, error)
+	OpenFolder               func(path string)
+	RelaunchWithConfigDir    func(dir string) error
 
 	msgSeq atomic.Uint64
 	actSeq atomic.Uint64
@@ -439,6 +445,7 @@ func NewAppStore(app *service.App) *AppStore {
 	s.windowVisible.Store(true)
 	zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
 	s.audioLevel.Store(&zero)
+	s.ConfiguredLaunchDir = LoadLaunchConfig().ConfigDir
 	s.Palette.Label = "快捷命令"
 	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
 	s.Palette.EmptyText = "没有找到匹配项"
