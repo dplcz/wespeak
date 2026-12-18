@@ -158,9 +158,11 @@ type SessionState struct {
 	ClientContextMenuID uint16
 
 	// Telemetry
-	LatestStats *service.ConnectionStatsDTO
-	PingHistory []float64
-	NetMoreOpen bool
+	LatestStats    *service.ConnectionStatsDTO
+	BytesSentTotal uint64
+	BytesRecvTotal uint64
+	PingHistory    []float64
+	NetMoreOpen    bool
 }
 
 // NewSessionState initializes an empty session container with default Channel and Server chat tabs.
@@ -336,11 +338,13 @@ type AppStore struct {
 	Prefs GUIPrefs
 
 	// Session state bucketed by sessionId (ordered multi-server tabs)
-	Sessions            map[string]*SessionState
-	SessionOrder        []string
-	ActiveSessionID     string
-	PendingReplaceTabID string
-	DefaultSession      *SessionState
+	Sessions                   map[string]*SessionState
+	SessionOrder               []string
+	ClosedSessions             map[string]bool
+	ActiveSessionID            string
+	PendingReplaceTabID        string
+	retainActiveOnDisconnectID string
+	DefaultSession             *SessionState
 
 	// Voice, audio settings, and device state
 	Voice           service.VoiceStatusDTO
@@ -436,6 +440,7 @@ func NewAppStore(app *service.App) *AppStore {
 		WindowVisible:     true,
 		Prefs:             prefs,
 		Sessions:          make(map[string]*SessionState),
+		ClosedSessions:    make(map[string]bool),
 		DefaultSession:    defSess,
 		IdentityTargetLvl: 18,
 		UpdateMirrorInput: prefs.UpdateMirrorPrefix,
@@ -487,6 +492,22 @@ func (s *AppStore) DispatchUI(fn func()) {
 	fn()
 }
 
+// IsSessionClosed reports whether sessionID has already been closed by the user or replaced,
+// so late async events or polling callbacks never resurrect it as an empty ghost tab.
+func (s *AppStore) IsSessionClosed(sessionID string) bool {
+	return sessionID != "" && s.ClosedSessions != nil && s.ClosedSessions[sessionID]
+}
+
+func (s *AppStore) markSessionClosed(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	if s.ClosedSessions == nil {
+		s.ClosedSessions = make(map[string]bool)
+	}
+	s.ClosedSessions[sessionID] = true
+}
+
 // Session returns the active session state (or the default disconnected placeholder).
 func (s *AppStore) Session() *SessionState {
 	if s.ActiveSessionID != "" {
@@ -532,6 +553,10 @@ func (s *AppStore) SessionByID(sessionID string) *SessionState {
 			oldID := s.PendingReplaceTabID
 			s.PendingReplaceTabID = ""
 			old.SessionID = sessionID
+			old.LatestStats = nil
+			old.BytesSentTotal = 0
+			old.BytesRecvTotal = 0
+			old.PingHistory = nil
 			s.Sessions[sessionID] = old
 			s.replaceSessionTabID(oldID, sessionID)
 			if s.ActiveSessionID == oldID {
@@ -637,6 +662,7 @@ func (s *AppStore) replaceSessionTabID(oldID, newID string) {
 	if oldID == "" || newID == "" || oldID == newID {
 		return
 	}
+	s.markSessionClosed(oldID)
 	oldIdx := slices.Index(s.SessionOrder, oldID)
 	if oldIdx < 0 {
 		delete(s.Sessions, oldID)
@@ -1194,6 +1220,26 @@ func (sess *SessionState) ClientChannelGroupName(cl service.ClientDTO) string {
 		return g.Name
 	}
 	return ""
+}
+
+// RecordStats stores the latest connection telemetry snapshot and synchronizes
+// cumulative sent/received byte counts for this connection tab.
+func (sess *SessionState) RecordStats(stats service.ConnectionStatsDTO) {
+	if sess == nil {
+		return
+	}
+	cp := stats
+	sess.LatestStats = &cp
+	sess.BytesSentTotal = stats.Local.BytesSentSpeech + stats.Local.BytesSentCtrl + stats.Local.BytesSentKeep
+	sess.BytesRecvTotal = stats.Local.BytesRecvSpeech + stats.Local.BytesRecvCtrl + stats.Local.BytesRecvKeep
+	ping := stats.Local.PingMs
+	if ping <= 0 && stats.ServerClientStats != nil && stats.ServerClientStats.PingMs != nil {
+		ping = *stats.ServerClientStats.PingMs
+	}
+	if ping > 0 {
+		sess.Server.PingMs = ping
+		sess.RecordPing(ping)
+	}
 }
 
 // RecordPing appends one RTT sample to the 60-second sparkline buffer.

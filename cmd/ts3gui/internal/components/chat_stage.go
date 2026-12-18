@@ -128,6 +128,9 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 		})
 		if netBtn.Clicked() {
 			st.NetPopoverOpen = !st.NetPopoverOpen
+			if st.NetPopoverOpen && st.IsConnected() {
+				st.RefreshConnectionStats()
+			}
 		}
 		NetworkStatusPopover(c, st, netBtn)
 
