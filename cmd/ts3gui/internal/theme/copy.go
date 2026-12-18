@@ -35,9 +35,7 @@ func FriendlyError(err error) string {
 		case service.ErrCodeAudioUnavailable:
 			return "未检测到可用音频设备"
 		case service.ErrCodeBluetoothUnavailable:
-			return "当前系统暂不支持手机蓝牙音频接收"
-		case service.ErrCodeBluetoothOpenFailed:
-			return "无法连接手机蓝牙音频，请确认手机蓝牙已开启且在附近"
+			return "手机蓝牙音频当前不可用，请确认系统支持且手机蓝牙已开启"
 		case service.ErrCodeNotConnected:
 			return "当前未连接到服务器"
 		case service.ErrCodeAlreadyConnected:

@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	BTAudioStateDisconnected = "disconnected"
-	BTAudioStateConnecting   = "connecting"
-	BTAudioStateConnected    = "connected"
+	BTAudioStateDisconnected = service.BluetoothAudioStateDisconnected
+	BTAudioStateConnecting   = service.BluetoothAudioStateConnecting
+	BTAudioStateConnected    = service.BluetoothAudioStateConnected
 )
 
 // BluetoothAudioUIState tracks the phone Bluetooth audio receiver state
@@ -67,7 +67,7 @@ func (s *AppStore) initBluetoothAudioSync() {
 	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
-	st, err := s.App.BluetoothAudio.Status(context.Background(), service.BluetoothAudioStatusReq{})
+	st, err := s.App.BluetoothAudio.GetStatus(context.Background(), service.GetBluetoothAudioStatusReq{})
 	if err != nil {
 		return
 	}
@@ -83,9 +83,9 @@ func (s *AppStore) applyBluetoothAudioStatus(st service.BluetoothAudioStatusDTO)
 	}
 	s.BluetoothAudio.DeviceID = st.DeviceID
 	s.BluetoothAudio.DeviceName = st.DeviceName
-	s.BluetoothAudio.WakeRouteRunning = st.WakeRouteRunning
-	s.BluetoothAudio.Notice = st.Notice
-	s.BluetoothAudio.LastError = st.LastError
+	s.BluetoothAudio.WakeRouteRunning = st.WakingRoute
+	s.BluetoothAudio.Notice = st.RouteWarning
+	s.BluetoothAudio.LastError = st.Error
 	s.BluetoothAudio.BluetoothHeadsetConflict = st.BluetoothHeadsetConflict
 	s.BluetoothAudio.Config = st.Config
 
@@ -112,7 +112,7 @@ func (s *AppStore) RefreshBluetoothAudio() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		st, stErr := s.App.BluetoothAudio.Status(ctx, service.BluetoothAudioStatusReq{})
+		st, stErr := s.App.BluetoothAudio.GetStatus(ctx, service.GetBluetoothAudioStatusReq{})
 		listResp, listErr := s.App.BluetoothAudio.ListDevices(ctx, service.ListBluetoothAudioDevicesReq{})
 
 		s.DispatchUI(func() {
@@ -122,7 +122,13 @@ func (s *AppStore) RefreshBluetoothAudio() {
 				s.applyBluetoothAudioStatus(st)
 			}
 			if listErr != nil {
-				s.BluetoothAudio.LastError = theme.FriendlyError(listErr)
+				if service.CodeOf(listErr) == service.ErrCodeBluetoothUnavailable && !listResp.Supported {
+					s.BluetoothAudio.Supported = false
+					s.BluetoothAudio.Devices = nil
+					s.BluetoothAudio.LastError = ""
+				} else {
+					s.BluetoothAudio.LastError = theme.FriendlyError(listErr)
+				}
 				s.notifyTrayDirty()
 				return
 			}
@@ -354,21 +360,6 @@ func (s *AppStore) SetBluetoothAudioWakeMode(mode string) {
 
 // ApplyBluetoothAudioEvent applies a pushed service.BluetoothAudioStateChangedEvent on the UI thread.
 func (s *AppStore) ApplyBluetoothAudioEvent(p service.BluetoothAudioStateChangedEvent) {
-	if p.State != "" {
-		s.BluetoothAudio.State = p.State
-	}
-	if p.DeviceID != "" {
-		s.BluetoothAudio.DeviceID = p.DeviceID
-		if s.BluetoothAudio.SelectedDeviceID == "" {
-			s.BluetoothAudio.SelectedDeviceID = p.DeviceID
-		}
-	}
-	if p.DeviceName != "" {
-		s.BluetoothAudio.DeviceName = p.DeviceName
-	}
-	s.BluetoothAudio.WakeRouteRunning = p.WakeRouteRunning
-	s.BluetoothAudio.Notice = p.Notice
-	s.BluetoothAudio.LastError = p.Error
-	s.BluetoothAudio.BluetoothHeadsetConflict = p.BluetoothHeadsetConflict
+	s.applyBluetoothAudioStatus(p.Status)
 	s.notifyTrayDirty()
 }

@@ -99,11 +99,15 @@ func TestBluetoothAudioStoreActionsAndEventBridge(t *testing.T) {
 	st.ApplyEvent(service.Event{
 		Name: service.EventBluetoothAudioStateChanged,
 		Payload: service.BluetoothAudioStateChangedEvent{
-			State:                    BTAudioStateConnected,
-			DeviceID:                 "bt-mate90",
-			DeviceName:               "Mate 90 Pro Max",
-			BluetoothHeadsetConflict: true,
-			Notice:                   "test notice",
+			Status: service.BluetoothAudioStatusDTO{
+				Supported:                true,
+				State:                    BTAudioStateConnected,
+				Connected:                true,
+				DeviceID:                 "bt-mate90",
+				DeviceName:               "Mate 90 Pro Max",
+				BluetoothHeadsetConflict: true,
+				RouteWarning:             "test notice",
+			},
 		},
 	})
 	conflict := st.BluetoothAudio.BluetoothHeadsetConflict
