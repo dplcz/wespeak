@@ -96,7 +96,20 @@ func (c *Client) JoinChannel(ctx context.Context, channelID protocol.ChannelId, 
 		hashed := crypto.HashPassword(password)
 		msg.ChannelPassword = &hashed
 	}
-	return c.SendMessageAndWait(ctx, msg)
+	if err := c.SendMessageAndWait(ctx, msg); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.channelPasswords == nil {
+		c.channelPasswords = make(map[protocol.ChannelId]string)
+	}
+	if password != "" {
+		c.channelPasswords[channelID] = password
+	} else {
+		delete(c.channelPasswords, channelID)
+	}
+	c.mu.Unlock()
+	return nil
 }
 
 // JoinChannelByName resolves channelName in Book (exact or case-insensitive) and joins it.

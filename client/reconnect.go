@@ -50,6 +50,13 @@ func (c *Client) handleTransportLost(gen uint64, reason protocol.Reason, reasonM
 		return
 	}
 
+	// Snapshot the channel we occupied before disconnecting so auto-reconnect returns to it.
+	if c.state == StateConnected {
+		if me, ok := c.book.OwnClient(); ok && me.Channel != 0 {
+			c.lastChannelID = me.Channel
+		}
+	}
+
 	// Advance sessionGen immediately so duplicate signals (e.g. kick + socket close) are ignored.
 	c.sessionGen++
 	tr := c.tr

@@ -40,15 +40,17 @@ type Client struct {
 	bus   *eventBus
 	voice *voice.Engine
 
-	mu            sync.Mutex
-	state         ConnectionState
-	tr            *transport.Client
-	identity      *crypto.Identity
-	sessionGen    uint64
-	connectLostCh chan error // non-nil only while connectOnce is waiting for initial Book sync
-	reconnecting  bool
-	voluntaryDisc bool
-	closed        bool
+	mu               sync.Mutex
+	state            ConnectionState
+	tr               *transport.Client
+	identity         *crypto.Identity
+	sessionGen       uint64
+	connectLostCh    chan error // non-nil only while connectOnce is waiting for initial Book sync
+	reconnecting     bool
+	voluntaryDisc    bool
+	closed           bool
+	lastChannelID    protocol.ChannelId
+	channelPasswords map[protocol.ChannelId]string
 
 	// Coalesced hardware status reporter (prevents goroutine pileup & handles 524 flood retry).
 	hwReportMu      sync.Mutex
@@ -74,13 +76,14 @@ func New(cfg Config) (*Client, error) {
 	}
 	cfg.applyDefaults()
 	c := &Client{
-		cfg:           cfg,
-		book:          book.New(),
-		bus:           newEventBus(),
-		state:         StateDisconnected,
-		identity:      cfg.Identity,
-		notifyWaiters: make(map[notifyKey][]chan struct{}),
-		stopCh:        make(chan struct{}),
+		cfg:              cfg,
+		book:             book.New(),
+		bus:              newEventBus(),
+		state:            StateDisconnected,
+		identity:         cfg.Identity,
+		channelPasswords: make(map[protocol.ChannelId]string),
+		notifyWaiters:    make(map[notifyKey][]chan struct{}),
+		stopCh:           make(chan struct{}),
 	}
 	c.voice = c.newVoiceEngine()
 	return c, nil
@@ -139,6 +142,10 @@ func (c *Client) Connect(ctx context.Context) error {
 }
 
 func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
+	var (
+		restoreChannelID protocol.ChannelId
+		restoreChannelPw string
+	)
 	c.mu.Lock()
 	if c.closed || c.voluntaryDisc {
 		c.mu.Unlock()
@@ -147,6 +154,12 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 	c.sessionGen++
 	gen := c.sessionGen
 	id := c.identity
+	if isReconnect {
+		restoreChannelID = c.lastChannelID
+		if restoreChannelID != 0 {
+			restoreChannelPw = c.channelPasswords[restoreChannelID]
+		}
+	}
 	c.mu.Unlock()
 
 	if !isReconnect {
@@ -305,6 +318,42 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 			c.clearTransport(gen, tr)
 			return ErrClientClosed
 		}
+	}
+
+	// On auto-reconnect, restore the channel occupied before disconnection before syncing
+	// voice codec/encryption state and publishing ReadyEvent.
+	if isReconnect && restoreChannelID != 0 {
+		if me, ok := c.book.OwnClient(); ok && me.Channel != restoreChannelID {
+			if ch, exists := c.book.Channel(restoreChannelID); exists {
+				pw := restoreChannelPw
+				if pw == "" && ch.HasPassword != nil && *ch.HasPassword {
+					pw = c.cfg.ChannelPassword
+				}
+				moveMsg := &protocol.ClientMove{
+					ClientId:  me.Id,
+					ChannelId: restoreChannelID,
+				}
+				if pw != "" {
+					hashed := crypto.HashPassword(pw)
+					moveMsg.ChannelPassword = &hashed
+				}
+				moveCtx, moveCancel := context.WithTimeout(ctx, 5*time.Second)
+				if err := tr.SendMessageAndWait(moveCtx, moveMsg); err != nil {
+					c.cfg.Logger.Printf("[client] reconnect failed to restore channel %d (%q); staying in current channel: %v",
+						restoreChannelID, ch.Name, err)
+				}
+				moveCancel()
+			} else {
+				c.cfg.Logger.Printf("[client] reconnect previous channel %d no longer exists; staying in current channel", restoreChannelID)
+			}
+		}
+	}
+
+	// Record the active channel once connected (after any reconnect channel restoration).
+	if me, ok := c.book.OwnClient(); ok && me.Channel != 0 {
+		c.mu.Lock()
+		c.lastChannelID = me.Channel
+		c.mu.Unlock()
 	}
 
 	// Clear connectLostCh before transitioning to StateConnected so future disconnects enter normal handling.
@@ -670,6 +719,11 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 		case *protocol.ClientMoved:
 			if cl, ok := c.book.Client(m.ClientId); ok {
 				if m.ClientId == ownID {
+					c.mu.Lock()
+					if c.state == StateConnected && cl.Channel != 0 {
+						c.lastChannelID = cl.Channel
+					}
+					c.mu.Unlock()
 					c.syncVoiceChannelState(true)
 				}
 				var reasonMsg string
