@@ -16,7 +16,7 @@ import (
 )
 
 // TestMyGoBindingContractAndZeroInternalTypeLeak enforces via reflection that:
-// 1. All 7 bindable services ONLY export methods matching func(context.Context, ReqStruct) (RespStruct, error).
+// 1. All bindable services ONLY export methods matching func(context.Context, ReqStruct) (RespStruct, error).
 // 2. Every Request, Response, and concrete Event Payload struct contains ONLY JSON-serializable types,
 //    ZERO internal package types (client/book/protocol/storage/transport/voice/internal),
 //    ZERO time.Duration fields, and explicit camelCase JSON tags.
@@ -106,6 +106,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		&IdentityService{},
 		&BookmarkService{},
 		&AudioDeviceService{},
+		&UpdateService{},
 	}
 
 	totalMethods := 0
@@ -154,7 +155,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		}
 	}
 	if totalMethods < 35 {
-		t.Fatalf("expected >= 35 exported service methods across 7 services, got %d", totalMethods)
+		t.Fatalf("expected >= 35 exported service methods across bindable services, got %d", totalMethods)
 	}
 
 	// Validate all concrete event payload structs as well.
@@ -184,6 +185,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		AudioLevelEvent{},
 		VoiceDeviceEvent{},
 		IdentityMiningProgressEvent{},
+		UpdateProgressEvent{},
 	}
 	for _, ev := range eventPayloads {
 		et := reflect.TypeOf(ev)

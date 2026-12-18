@@ -32,6 +32,7 @@ const (
 	EventAudioLevel                 = "ts3:voice:audio_level"
 	EventVoiceDevice                = "ts3:voice:device"
 	EventIdentityMiningProgress     = "ts3:identity:mining_progress"
+	EventUpdateProgress             = "ts3:update:progress"
 )
 
 // Event is the unified event envelope delivered to subscribers of App.
@@ -257,6 +258,13 @@ type IdentityMiningProgressEvent struct {
 	Improved     bool   `json:"improved"`
 }
 
+type UpdateProgressEvent struct {
+	Stage           string  `json:"stage"`
+	DownloadedBytes int64   `json:"downloadedBytes"`
+	TotalBytes      int64   `json:"totalBytes"`
+	Percent         float64 `json:"percent"`
+}
+
 // --- Non-blocking multi-subscriber event bus with volatile-event shedding ---
 
 type eventBus struct {
@@ -304,7 +312,7 @@ func (b *eventBus) subscribe(bufSize int) (<-chan Event, func()) {
 }
 
 func isVolatileEvent(name string) bool {
-	return name == EventAudioLevel || name == EventIdentityMiningProgress
+	return name == EventAudioLevel || name == EventIdentityMiningProgress || name == EventUpdateProgress
 }
 
 // publish delivers ev to every subscriber without ever blocking.

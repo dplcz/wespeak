@@ -57,11 +57,22 @@ try {
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
     }
 
+    $ldflags = "-s -w"
+    if ($Version) {
+        $ldflags += " -X ts3client/service.BuildVersion=$Version"
+    }
+    try {
+        $gitCommit = (git rev-parse --short HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $gitCommit) {
+            $ldflags += " -X ts3client/service.BuildCommit=$($gitCommit.Trim())"
+        }
+    } catch {}
+
     Write-Host "[3/3] Building binary ($Output)..."
     $env:GOOS = "windows"
     $env:GOARCH = $Arch
     $env:CGO_ENABLED = "0"
-    Invoke-Checked "go" @("build", "-trimpath", "-ldflags=-s -w", "-o", $Output, "./cmd/ts3gui")
+    Invoke-Checked "go" @("build", "-trimpath", "-ldflags=$ldflags", "-o", $Output, "./cmd/ts3gui")
 
     Write-Host "Build succeeded: $Output"
 } finally {
