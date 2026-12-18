@@ -198,7 +198,9 @@ func (s *AppStore) ReconnectSessionTab(sessionID string) {
 	s.connectAsync(req, false, sessionID)
 }
 
-// CloseSessionTab closes a server tab; if the tab is currently live, disconnects it first.
+// CloseSessionTab closes and removes a server tab immediately; if the tab is currently live,
+// disconnects the backend session cleanly without allowing late disconnect/stats events
+// to resurrect a zombie tab.
 func (s *AppStore) CloseSessionTab(sessionID string) {
 	if sessionID == "" {
 		return
@@ -207,19 +209,32 @@ func (s *AppStore) CloseSessionTab(sessionID string) {
 	if !ok || sess == nil {
 		return
 	}
-	isLive := sess.State == service.ConnectionStateConnected || sess.State == service.ConnectionStateReconnecting
-	if !isLive {
-		s.removeSessionTab(sessionID)
-		if s.ActiveSessionID == sessionID {
-			if live := s.LiveSession(); live != nil {
-				s.ActiveSessionID = live.SessionID
-			} else {
-				s.ActiveSessionID = ""
-			}
+	isLive := sess.State == service.ConnectionStateConnected ||
+		sess.State == service.ConnectionStateReconnecting ||
+		sess.State == service.ConnectionStateConnecting ||
+		sess.Connecting
+
+	s.markSessionClosed(sessionID)
+	if s.PendingReplaceTabID == sessionID {
+		s.PendingReplaceTabID = ""
+	}
+	s.removeSessionTab(sessionID)
+	if s.ActiveSessionID == sessionID {
+		if live := s.LiveSession(); live != nil {
+			s.ActiveSessionID = live.SessionID
+		} else {
+			s.ActiveSessionID = ""
 		}
+	}
+	if !isLive {
 		s.notifyTrayDirty()
 		return
 	}
+
+	s.DefaultSession.State = service.ConnectionStateDisconnected
+	s.DefaultSession.Connecting = false
+	s.stopStatsPolling()
+	s.notifyTrayDirty()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -229,17 +244,67 @@ func (s *AppStore) CloseSessionTab(sessionID string) {
 			Reason:    "leaving",
 		})
 		s.DispatchUI(func() {
-			if err != nil {
+			if err != nil &&
+				service.CodeOf(err) != service.ErrCodeNotConnected &&
+				service.CodeOf(err) != service.ErrCodeSessionMismatch {
+				s.PushErrorToast(err)
+			}
+			s.removeSessionTab(sessionID)
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// DisconnectSessionTab disconnects the specified server tab cleanly without closing
+// or leaving the tab, preserving its server name, chat history, and recorded traffic bytes.
+func (s *AppStore) DisconnectSessionTab(sessionID string) {
+	if sessionID == "" {
+		sessionID = s.ActiveSessionID
+	}
+	if sessionID == "" {
+		return
+	}
+	sess := s.ExistingSession(sessionID)
+	if sess == nil {
+		return
+	}
+	if sess.State != service.ConnectionStateConnected && sess.State != service.ConnectionStateReconnecting {
+		return
+	}
+	s.markSessionKeepFocused(sessionID)
+	s.stopStatsPolling()
+
+	go func() {
+		statsCtx, statsCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		finalStats, statsErr := s.App.Connection.GetStats(statsCtx, service.GetConnectionStatsReq{
+			SessionID: sessionID,
+		})
+		statsCancel()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
+			SessionID: sessionID,
+			Reason:    "leaving",
+		})
+		s.DispatchUI(func() {
+			if statsErr == nil && !s.IsSessionClosed(sessionID) {
+				if cur := s.ExistingSession(sessionID); cur != nil {
+					s.applySessionStats(cur, finalStats)
+				}
+			}
+			if err != nil && service.CodeOf(err) != service.ErrCodeNotConnected {
+				s.clearSessionKeepFocused(sessionID)
 				s.PushErrorToast(err)
 				return
 			}
-			s.removeSessionTab(sessionID)
-			if s.ActiveSessionID == sessionID {
-				if live := s.LiveSession(); live != nil {
-					s.ActiveSessionID = live.SessionID
-				} else {
-					s.ActiveSessionID = ""
-				}
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			s.markSessionDisconnected(sessionID)
+			if s.ExistingSession(sessionID) != nil {
+				s.ActiveSessionID = sessionID
 			}
 			s.DefaultSession.State = service.ConnectionStateDisconnected
 			s.DefaultSession.Connecting = false
@@ -283,9 +348,14 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 	s.DefaultSession.State = service.ConnectionStateConnecting
 	if replaceTabID != "" {
 		if target, ok := s.Sessions[replaceTabID]; ok && target != nil {
+			s.clearSessionKeepFocused(replaceTabID)
 			target.Connecting = true
 			target.State = service.ConnectionStateConnecting
 			target.StatusBanner = ""
+			target.LatestStats = nil
+			target.PingHistory = nil
+			target.BytesSentTotal = 0
+			target.BytesRecvTotal = 0
 			s.ActiveSessionID = replaceTabID
 		}
 	}
@@ -299,6 +369,12 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 		stResp, stErr := s.App.Connection.GetState(stateCtx, service.GetStateReq{})
 		stateCancel()
 		if stErr == nil && stResp.State != service.ConnectionStateDisconnected {
+			statsCtx, statsCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			prevStats, prevStatsErr := s.App.Connection.GetStats(statsCtx, service.GetConnectionStatsReq{
+				SessionID: stResp.SessionID,
+			})
+			statsCancel()
+
 			discCtx, discCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, discErr := s.App.Connection.Disconnect(discCtx, service.DisconnectReq{
 				SessionID: stResp.SessionID,
@@ -323,6 +399,11 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 				return
 			}
 			s.DispatchUI(func() {
+				if prevStatsErr == nil && stResp.SessionID != "" && !s.IsSessionClosed(stResp.SessionID) {
+					if prev := s.ExistingSession(stResp.SessionID); prev != nil {
+						s.applySessionStats(prev, prevStats)
+					}
+				}
 				if prevSessID != "" && prevSessID != replaceTabID {
 					s.markSessionDisconnected(prevSessID)
 					if s.ActiveSessionID == prevSessID {
@@ -406,7 +487,8 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 	}()
 }
 
-// Disconnect closes the active TS3 session gracefully while retaining its tab in disconnected state.
+// Disconnect closes the active TS3 session gracefully while retaining its tab in disconnected state
+// and returning to the Welcome Hub.
 func (s *AppStore) Disconnect() {
 	sessID := s.ActiveSessionID
 	if !s.IsSessionActive() {
@@ -414,7 +496,20 @@ func (s *AppStore) Disconnect() {
 			sessID = live.SessionID
 		}
 	}
+	s.clearSessionKeepFocused(sessID)
 	go func() {
+		var (
+			finalStats service.ConnectionStatsDTO
+			statsErr   error
+		)
+		if sessID != "" {
+			statsCtx, statsCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			finalStats, statsErr = s.App.Connection.GetStats(statsCtx, service.GetConnectionStatsReq{
+				SessionID: sessID,
+			})
+			statsCancel()
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
@@ -422,6 +517,11 @@ func (s *AppStore) Disconnect() {
 			Reason:    "leaving",
 		})
 		s.DispatchUI(func() {
+			if sessID != "" && statsErr == nil && !s.IsSessionClosed(sessID) {
+				if cur := s.ExistingSession(sessID); cur != nil {
+					s.applySessionStats(cur, finalStats)
+				}
+			}
 			if err != nil {
 				s.PushErrorToast(err)
 				return
@@ -449,6 +549,9 @@ func (s *AppStore) RefreshChannelTree() {
 			return
 		}
 		s.DispatchUI(func() {
+			if s.IsSessionClosed(snap.SessionID) {
+				return
+			}
 			s.SessionByID(snap.SessionID).ApplySnapshot(snap)
 		})
 	}()
@@ -496,7 +599,10 @@ func (s *AppStore) JoinChannel(channelID uint64, password string) {
 			Password:  password,
 		})
 		s.DispatchUI(func() {
-			cur := s.SessionByID(sessID)
+			cur := s.ExistingSession(sessID)
+			if cur == nil {
+				return
+			}
 			if cur.JoiningChannelID == channelID {
 				cur.JoiningChannelID = 0
 			}
@@ -597,7 +703,10 @@ func (s *AppStore) InspectClient(clientID uint16) {
 			return
 		}
 		s.DispatchUI(func() {
-			cur := s.SessionByID(sessID)
+			cur := s.ExistingSession(sessID)
+			if cur == nil {
+				return
+			}
 			cp := detail
 			cur.PutClientDetail(clientID, cp)
 			if s.Session() == cur && cur.InspectorKind == InspectClient && cur.InspectClientID == clientID {
@@ -652,7 +761,9 @@ func (s *AppStore) InspectServer() {
 			return
 		}
 		s.DispatchUI(func() {
-			s.SessionByID(info.SessionID).Server = info.Server
+			if cur := s.ExistingSession(info.SessionID); cur != nil {
+				cur.Server = info.Server
+			}
 		})
 	}()
 }
@@ -1877,6 +1988,55 @@ func (s *AppStore) ResetAllSettings() {
 
 // --- Stats Polling ---
 
+func (s *AppStore) applySessionStats(sess *SessionState, stats service.ConnectionStatsDTO) {
+	if sess == nil {
+		return
+	}
+	cp := stats
+	sess.LatestStats = &cp
+	sess.BytesSentTotal = stats.Local.BytesSentSpeech + stats.Local.BytesSentCtrl + stats.Local.BytesSentKeep
+	sess.BytesRecvTotal = stats.Local.BytesRecvSpeech + stats.Local.BytesRecvCtrl + stats.Local.BytesRecvKeep
+	ping := stats.Local.PingMs
+	if ping <= 0 && stats.ServerClientStats != nil && stats.ServerClientStats.PingMs != nil {
+		ping = *stats.ServerClientStats.PingMs
+	}
+	if ping > 0 {
+		sess.Server.PingMs = ping
+		sess.RecordPing(ping)
+	}
+}
+
+// RefreshConnectionStatsNow fetches fresh connection stats (including sent/received bytes)
+// immediately for sessionID, e.g. when opening the Connection Status popover.
+func (s *AppStore) RefreshConnectionStatsNow(sessionID string) {
+	if sessionID == "" {
+		sessionID = s.ActiveSessionID
+	}
+	if sessionID == "" || s.IsSessionClosed(sessionID) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
+			SessionID:          sessionID,
+			RefreshServerStats: s.NetPopoverOpen,
+			IncludeServer:      s.NetPopoverOpen,
+		})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			if sess := s.ExistingSession(sessionID); sess != nil {
+				s.applySessionStats(sess, stats)
+			}
+		})
+	}()
+}
+
 func (s *AppStore) startStatsPolling(sessionID string) {
 	s.statsMu.Lock()
 	if s.statsCancel != nil {
@@ -1886,7 +2046,29 @@ func (s *AppStore) startStatsPolling(sessionID string) {
 	s.statsCancel = cancel
 	s.statsMu.Unlock()
 
+	fetchOnce := func(refreshSrv bool) {
+		stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
+			SessionID:          sessionID,
+			RefreshServerStats: refreshSrv,
+			IncludeServer:      refreshSrv,
+		})
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			if sess := s.ExistingSession(sessionID); sess != nil {
+				s.applySessionStats(sess, stats)
+			}
+		})
+	}
+
 	go func() {
+		// Seed initial connection byte counters and RTT immediately upon connecting.
+		fetchOnce(false)
+
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		tickCount := 0
@@ -1903,27 +2085,7 @@ func (s *AppStore) startStatsPolling(sessionID string) {
 					continue
 				}
 				refreshSrv := s.NetPopoverOpen && tickCount%4 == 0
-				stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
-					SessionID:          sessionID,
-					RefreshServerStats: refreshSrv,
-					IncludeServer:      refreshSrv,
-				})
-				if err != nil {
-					continue
-				}
-				s.DispatchUI(func() {
-					sess := s.SessionByID(sessionID)
-					cp := stats
-					sess.LatestStats = &cp
-					ping := stats.Local.PingMs
-					if ping <= 0 && stats.ServerClientStats != nil && stats.ServerClientStats.PingMs != nil {
-						ping = *stats.ServerClientStats.PingMs
-					}
-					if ping > 0 {
-						sess.Server.PingMs = ping
-						sess.RecordPing(ping)
-					}
-				})
+				fetchOnce(refreshSrv)
 			}
 		}
 	}()
@@ -1951,6 +2113,7 @@ func (s *AppStore) Shutdown() {
 	s.CancelIdentityUpgrade()
 	s.CancelDebouncers()
 	_, _ = s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
+	s.WaitPrefs()
 	_ = SaveGUIPrefs(s.App.ConfigDir(), s.Prefs)
 }
 

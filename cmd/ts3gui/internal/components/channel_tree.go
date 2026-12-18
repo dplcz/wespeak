@@ -60,7 +60,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 		countText = fmt.Sprintf("%d / %d", online, srv.MaxClients)
 	}
 
-	hdr := ui.Row(c).Padding(10, 10, 10, 12).Gap(8).AlignItems(ui.Center).
+	hdr := ui.Row(c).Padding(10, 10, 10, 12).Gap(6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Cursor(ui.CursorPointer)
 	if hdr.Hovered() {
 		hdr.Background(p.Hover.Alpha(0.6))
@@ -68,10 +68,10 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 	hdr.Children(func() {
 		titleCol := ui.Column(c).Gap(2).Grow(1).MinWidth(0)
 		titleCol.Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).FontSize(14).Bold().TextColor(p.Text).SingleLine().Grow(1)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Children(func() {
+				ui.Text(c, name).FontSize(14).Bold().TextColor(p.Text).SingleLine().MinWidth(0)
 				if srv.VoiceEncryptionMode != service.VoiceEncryptionForcedOff {
-					ui.Icon(c, theme.IconShield).Size(13, 13).TextColor(p.Encrypted).Tooltip("支持语音加密")
+					ui.Icon(c, theme.IconShield).Size(13, 13).TextColor(p.Encrypted).Tooltip("支持语音加密").Shrink(0)
 				}
 			})
 			ui.Text(c, countText).FontSize(11.5).TextColor(p.TextMuted).FontFeatures("tnum").SingleLine()
@@ -80,29 +80,55 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			st.InspectServer()
 		}
 
-		subBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
-			Tooltip("显示全部频道成员").Label("显示全部频道成员")
-		if subBtn.Hovered() {
-			subBtn.Background(p.Hover)
-		}
-		subBtn.Children(func() {
-			ui.Icon(c, theme.IconEye).Size(14, 14).TextColor(p.TextSecondary)
-		})
-		if subBtn.Clicked() {
-			st.SubscribeAllChannels()
-		}
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			subBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
+				Tooltip("显示全部频道成员").Label("显示全部频道成员")
+			if subBtn.Hovered() {
+				subBtn.Background(p.Hover)
+			}
+			subBtn.Children(func() {
+				ui.Icon(c, theme.IconEye).Size(14, 14).TextColor(p.TextSecondary)
+			})
+			if subBtn.Clicked() {
+				st.SubscribeAllChannels()
+			}
 
-		starBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
-			Tooltip("收藏当前服务器").Label("收藏当前服务器")
-		if starBtn.Hovered() {
-			starBtn.Background(p.Hover)
-		}
-		starBtn.Children(func() {
-			ui.Icon(c, theme.IconStar).Size(14, 14).TextColor(p.TextSecondary)
+			starBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
+				Tooltip("收藏当前服务器").Label("收藏当前服务器")
+			if starBtn.Hovered() {
+				starBtn.Background(p.Hover)
+			}
+			starBtn.Children(func() {
+				ui.Icon(c, theme.IconStar).Size(14, 14).TextColor(p.TextSecondary)
+			})
+			if starBtn.Clicked() {
+				st.SaveCurrentServerAsBookmark()
+			}
+
+			canDisconnect := sess.State == service.ConnectionStateConnected ||
+				sess.State == service.ConnectionStateReconnecting
+			discTip := "断开当前服务器连接"
+			if !canDisconnect {
+				discTip = "当前连接已断开"
+			}
+			discBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
+				Disabled(!canDisconnect).Tooltip(discTip).Label(discTip)
+			discIconColor := p.TextMuted.Alpha(0.45)
+			if canDisconnect {
+				discBtn.Cursor(ui.CursorPointer)
+				discIconColor = p.TextSecondary
+				if discBtn.Hovered() {
+					discBtn.Background(p.DangerSoft)
+					discIconColor = p.Danger
+				}
+			}
+			discBtn.Children(func() {
+				ui.Icon(c, theme.IconDisconnect).Size(14, 14).TextColor(discIconColor)
+			})
+			if canDisconnect && discBtn.Clicked() {
+				st.DisconnectSessionTab(sess.SessionID)
+			}
 		})
-		if starBtn.Clicked() {
-			st.SaveCurrentServerAsBookmark()
-		}
 	})
 }
 

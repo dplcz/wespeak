@@ -164,7 +164,7 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 			for _, ev := range events {
 				b.store.ApplyEvent(ev)
 			}
-			if snap != nil {
+			if snap != nil && !b.store.IsSessionClosed(snap.SessionID) {
 				sess := b.store.SessionByID(snap.SessionID)
 				sess.ApplySnapshot(*snap)
 			}
@@ -261,10 +261,31 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 
 // ApplyEvent mutates AppStore state for one service.Event. Must run on the UI thread.
 func (s *AppStore) ApplyEvent(ev service.Event) {
+	// Never resurrect a session tab that the user has explicitly closed.
+	if ev.SessionID != "" && s.IsSessionClosed(ev.SessionID) {
+		if ev.Name == service.EventDisconnected {
+			if p, ok := ev.Payload.(service.DisconnectedEvent); ok && p.Voluntary {
+				s.PlayCue(sounds.CueDisconnected)
+			}
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		}
+		return
+	}
+
 	switch ev.Name {
 	case service.EventConnectionStateChanged:
 		p, ok := ev.Payload.(service.ConnectionStateChangedEvent)
 		if !ok {
+			return
+		}
+		if p.SessionID != "" && s.IsSessionClosed(p.SessionID) {
+			return
+		}
+		// Never materialize a blank ghost tab on a late Disconnected transition.
+		if p.NewState == service.ConnectionStateDisconnected && p.SessionID != "" && s.ExistingSession(p.SessionID) == nil {
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -288,6 +309,10 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
+		if p.SessionID != "" && s.IsSessionClosed(p.SessionID) {
+			return
+		}
+		s.clearSessionKeepFocused(p.SessionID)
 		sess := s.SessionByID(p.SessionID)
 		s.ActiveSessionID = p.SessionID
 		sess.State = service.ConnectionStateConnected
@@ -297,6 +322,11 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess.StatusBanner = ""
 		sess.ReconnectAttempt = 0
 		sess.ReadyAt = time.Now()
+		if p.Reconnected {
+			sess.LatestStats = nil
+			sess.BytesSentTotal = 0
+			sess.BytesRecvTotal = 0
+		}
 		s.PlayCue(sounds.CueConnected)
 		if p.Reconnected {
 			s.AppendActivity(sess, "server", "已重新连接到 "+p.Server.Name)
@@ -314,6 +344,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
+		if p.SessionID != "" && s.IsSessionClosed(p.SessionID) {
+			return
+		}
 		sess := s.SessionByID(p.SessionID)
 		sess.State = service.ConnectionStateReconnecting
 		sess.ReconnectAttempt = p.Attempt
@@ -328,6 +361,22 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
+		if p.SessionID != "" && s.IsSessionClosed(p.SessionID) {
+			if p.Voluntary {
+				s.PlayCue(sounds.CueDisconnected)
+			}
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+			return
+		}
+		if p.SessionID != "" && s.ExistingSession(p.SessionID) == nil {
+			if p.Voluntary {
+				s.PlayCue(sounds.CueDisconnected)
+			}
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+			return
+		}
 		sess := s.SessionByID(p.SessionID)
 		if p.WillReconnect {
 			sess.State = service.ConnectionStateReconnecting
@@ -335,13 +384,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			s.AppendActivity(sess, "warn", "连接中断，正在自动重连")
 			s.PlayCue(sounds.CueConnectionLost)
 		} else {
-			sess.State = service.ConnectionStateDisconnected
-			sess.Connecting = false
-			sess.StatusBanner = ""
-			sess.ReadyAt = time.Time{}
-			sess.Talkers = make(map[uint16]TalkerState)
+			s.markSessionDisconnected(p.SessionID)
 			s.stopStatsPolling()
-			if s.ActiveSessionID == p.SessionID {
+			if s.ActiveSessionID == p.SessionID && !s.IsSessionKeepFocused(p.SessionID) {
 				s.ActiveSessionID = ""
 			}
 			if p.Voluntary {
@@ -364,6 +409,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 	case service.EventChannelTreeSnapshot:
 		p, ok := ev.Payload.(service.ChannelTreeSnapshotEvent)
 		if !ok {
+			return
+		}
+		if p.Snapshot.SessionID != "" && s.IsSessionClosed(p.Snapshot.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.Snapshot.SessionID)

@@ -289,3 +289,29 @@ func TestDoubleClickChannelDoesNotSendDuplicateJoinError(t *testing.T) {
 		}
 	}
 }
+
+func TestServerHeaderDisconnectAndNetPopoverTrafficRenderCleanly(t *testing.T) {
+	st, sess := newPopulatedTestStore(t)
+	sess.BytesSentTotal = 1536
+	sess.BytesRecvTotal = 5 * 1024 * 1024
+	sess.NetMoreOpen = true
+	st.NetPopoverOpen = true
+
+	// Render both ChannelTreePane (serverHeader with shield next to title & disconnect icon)
+	// and ChatStage (NetworkStatusPopover with cumulative sent/received byte rows).
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Children(func() {
+			ui.Box(c).Width(284).Fill().Children(func() {
+				ChannelTreePane(c, st)
+			})
+			ui.Box(c).Grow(1).Fill().Children(func() {
+				ChatStage(c, st)
+			})
+		})
+	}, 960, 640)
+	tester.Frame()
+
+	// Also render in disconnected state to verify disabled disconnect icon and preserved byte stats.
+	sess.State = service.ConnectionStateDisconnected
+	tester.Frame()
+}

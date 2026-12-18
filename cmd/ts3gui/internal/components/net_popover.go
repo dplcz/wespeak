@@ -9,35 +9,54 @@ import (
 
 	"ts3client/cmd/ts3gui/internal/store"
 	"ts3client/cmd/ts3gui/internal/theme"
+	"ts3client/service"
 )
 
 // NetworkStatusPopover displays current latency, packet loss, live upload/download bandwidth,
-// a 60-second latency curve via ui/chart, and an optional collapsible details section.
+// a 60-second latency curve via ui/chart, and an optional collapsible details section including
+// per-connection cumulative sent/received byte counts.
 func NetworkStatusPopover(c *ui.Context, st *store.AppStore, anchor ui.Element) {
 	ui.Popover(c, anchor, &st.NetPopoverOpen, func() {
 		p := st.PaletteTokens()
 		sess := st.Session()
 		stats := sess.LatestStats
+		isConnected := sess.State == service.ConnectionStateConnected
 
 		pingMs := sess.Server.PingMs
 		lossRate := 0.0
 		upBps := uint64(0)
 		downBps := uint64(0)
 		jitterMs := 0.0
+		sentBytes := sess.BytesSentTotal
+		recvBytes := sess.BytesRecvTotal
 		if stats != nil {
 			if stats.Local.PingMs > 0 {
 				pingMs = stats.Local.PingMs
 			}
 			jitterMs = stats.Local.PingDeviationMs
 			lossRate = max(stats.Local.PingLossRate, stats.VoiceRX.PacketLossRate)
-			upBps = stats.Local.BandwidthSent1sTotal
-			downBps = stats.Local.BandwidthRecv1sTotal
+			if isConnected {
+				upBps = stats.Local.BandwidthSent1sTotal
+				downBps = stats.Local.BandwidthRecv1sTotal
+			}
+			sTotal := stats.Local.BytesSentSpeech + stats.Local.BytesSentCtrl + stats.Local.BytesSentKeep
+			rTotal := stats.Local.BytesRecvSpeech + stats.Local.BytesRecvCtrl + stats.Local.BytesRecvKeep
+			if sTotal > sentBytes {
+				sentBytes = sTotal
+			}
+			if rTotal > recvBytes {
+				recvBytes = rTotal
+			}
 		}
 
 		quality := theme.NetworkQualityLabel(pingMs, lossRate)
 		qCol := p.Talking
 		qBG := p.TalkingSoft
-		if quality == "网络波动" {
+		if !isConnected {
+			quality = "已断开"
+			qCol = p.TextMuted
+			qBG = p.Elevated
+		} else if quality == "网络波动" {
 			qCol = p.Danger
 			qBG = p.DangerSoft
 		} else if quality == "连接一般" {
@@ -76,6 +95,8 @@ func NetworkStatusPopover(c *ui.Context, st *store.AppStore, anchor ui.Element) 
 				ui.Column(c).Gap(4).Padding(4, 0, 0, 0).Children(func() {
 					kvRow(c, p, "上传速度", theme.FormatBandwidth(upBps))
 					kvRow(c, p, "下载速度", theme.FormatBandwidth(downBps))
+					kvRow(c, p, "累计发送", theme.FormatBytes(sentBytes))
+					kvRow(c, p, "累计接收", theme.FormatBytes(recvBytes))
 					if stats != nil && stats.ConnectedMs > 0 {
 						kvRow(c, p, "连接时长", theme.FormatDurationShort(stats.ConnectedMs))
 					}

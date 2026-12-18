@@ -157,10 +157,12 @@ type SessionState struct {
 	ChannelDetail       *service.ChannelDetailDTO
 	ClientContextMenuID uint16
 
-	// Telemetry
-	LatestStats *service.ConnectionStatsDTO
-	PingHistory []float64
-	NetMoreOpen bool
+	// Telemetry (per-connection traffic totals preserved when retained as disconnected)
+	LatestStats    *service.ConnectionStatsDTO
+	BytesSentTotal uint64
+	BytesRecvTotal uint64
+	PingHistory    []float64
+	NetMoreOpen    bool
 }
 
 // NewSessionState initializes an empty session container with default Channel and Server chat tabs.
@@ -342,6 +344,11 @@ type AppStore struct {
 	PendingReplaceTabID string
 	DefaultSession      *SessionState
 
+	// Closed tab tombstones (prevent late disconnect/stats events from resurrecting closed tabs)
+	// and tabs that requested in-place disconnect without leaving the tab.
+	closedSessions      map[string]bool
+	keepFocusedSessions map[string]bool
+
 	// Voice, audio settings, and device state
 	Voice           service.VoiceStatusDTO
 	Settings        service.SettingsDTO
@@ -430,16 +437,18 @@ func NewAppStore(app *service.App) *AppStore {
 	defSess := NewSessionState()
 
 	s := &AppStore{
-		App:               app,
-		ActivePage:        PageWorkspace,
-		WindowActive:      true,
-		WindowVisible:     true,
-		Prefs:             prefs,
-		Sessions:          make(map[string]*SessionState),
-		DefaultSession:    defSess,
-		IdentityTargetLvl: 18,
-		UpdateMirrorInput: prefs.UpdateMirrorPrefix,
-		debouncers:        make(map[string]*time.Timer),
+		App:                 app,
+		ActivePage:          PageWorkspace,
+		WindowActive:        true,
+		WindowVisible:       true,
+		Prefs:               prefs,
+		Sessions:            make(map[string]*SessionState),
+		DefaultSession:      defSess,
+		closedSessions:      make(map[string]bool),
+		keepFocusedSessions: make(map[string]bool),
+		IdentityTargetLvl:   18,
+		UpdateMirrorInput:   prefs.UpdateMirrorPrefix,
+		debouncers:          make(map[string]*time.Timer),
 		QuickConnect: QuickConnectForm{
 			Address:          prefs.LastQuickAddress,
 			Nickname:         prefs.LastQuickNickname,
@@ -497,6 +506,58 @@ func (s *AppStore) Session() *SessionState {
 	return s.DefaultSession
 }
 
+// ExistingSession returns an existing session tab without creating a new one.
+func (s *AppStore) ExistingSession(sessionID string) *SessionState {
+	if s == nil || sessionID == "" || s.Sessions == nil {
+		return nil
+	}
+	return s.Sessions[sessionID]
+}
+
+func (s *AppStore) markSessionClosed(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	if s.closedSessions == nil {
+		s.closedSessions = make(map[string]bool)
+	}
+	s.closedSessions[sessionID] = true
+	delete(s.keepFocusedSessions, sessionID)
+}
+
+// IsSessionClosed reports whether sessionID was explicitly closed by the user.
+func (s *AppStore) IsSessionClosed(sessionID string) bool {
+	if s == nil || sessionID == "" || s.closedSessions == nil {
+		return false
+	}
+	return s.closedSessions[sessionID]
+}
+
+func (s *AppStore) markSessionKeepFocused(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	if s.keepFocusedSessions == nil {
+		s.keepFocusedSessions = make(map[string]bool)
+	}
+	s.keepFocusedSessions[sessionID] = true
+}
+
+func (s *AppStore) clearSessionKeepFocused(sessionID string) {
+	if s == nil || sessionID == "" || s.keepFocusedSessions == nil {
+		return
+	}
+	delete(s.keepFocusedSessions, sessionID)
+}
+
+// IsSessionKeepFocused reports whether sessionID should stay selected after disconnecting.
+func (s *AppStore) IsSessionKeepFocused(sessionID string) bool {
+	if s == nil || sessionID == "" || s.keepFocusedSessions == nil {
+		return false
+	}
+	return s.keepFocusedSessions[sessionID]
+}
+
 // DisplayTitle returns a user-friendly server label for tabs and banners.
 func (s *SessionState) DisplayTitle() string {
 	if s == nil {
@@ -531,7 +592,12 @@ func (s *AppStore) SessionByID(sessionID string) *SessionState {
 		if old, ok := s.Sessions[s.PendingReplaceTabID]; ok && old != nil {
 			oldID := s.PendingReplaceTabID
 			s.PendingReplaceTabID = ""
+			s.clearSessionKeepFocused(oldID)
 			old.SessionID = sessionID
+			old.LatestStats = nil
+			old.PingHistory = nil
+			old.BytesSentTotal = 0
+			old.BytesRecvTotal = 0
 			s.Sessions[sessionID] = old
 			s.replaceSessionTabID(oldID, sessionID)
 			if s.ActiveSessionID == oldID {
@@ -628,6 +694,7 @@ func (s *AppStore) removeSessionTab(sessionID string) {
 		return
 	}
 	delete(s.Sessions, sessionID)
+	delete(s.keepFocusedSessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {
 		return id == sessionID
 	})

@@ -154,6 +154,29 @@ func FormatBandwidth(bytesPerSec uint64) string {
 	return fmt.Sprintf("%.1f KB/s", kb)
 }
 
+// FormatBytes formats a cumulative byte count with adaptive B / KB / MB / GB / TB units.
+func FormatBytes(bytes uint64) string {
+	const (
+		kb = 1024.0
+		mb = 1024.0 * kb
+		gb = 1024.0 * mb
+		tb = 1024.0 * gb
+	)
+	v := float64(bytes)
+	switch {
+	case v >= tb:
+		return fmt.Sprintf("%.2f TB", v/tb)
+	case v >= gb:
+		return fmt.Sprintf("%.2f GB", v/gb)
+	case v >= mb:
+		return fmt.Sprintf("%.2f MB", v/mb)
+	case v >= kb:
+		return fmt.Sprintf("%.1f KB", v/kb)
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
+}
+
 // FormatLatency formats ping in ms cleanly.
 func FormatLatency(ms float64) string {
 	if ms <= 0 {
