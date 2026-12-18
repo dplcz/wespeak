@@ -54,16 +54,6 @@ type AudioSettings struct {
 	UserVolumes      map[string]float64    `json:"user_volumes,omitempty"`
 }
 
-// BluetoothAudioSettings stores local Bluetooth A2DP Sink receiver preferences.
-type BluetoothAudioSettings struct {
-	LastDeviceID   string `json:"last_device_id,omitempty"`
-	LastDeviceName string `json:"last_device_name,omitempty"`
-	AutoConnect    bool   `json:"auto_connect,omitempty"`
-	AutoWakeRoute  bool   `json:"auto_wake_route"`
-	WakeRouteMode  string `json:"wake_route_mode,omitempty"`
-	WakeDelayMs    int    `json:"wake_delay_ms,omitempty"`
-}
-
 // HotkeySettings stores keybinding names for push-to-talk, mute toggles, whisper, and custom actions.
 type HotkeySettings struct {
 	PushToTalk       string            `json:"push_to_talk,omitempty"`
@@ -80,13 +70,24 @@ type LoggingSettings struct {
 	FilePath     string `json:"file_path,omitempty"`
 }
 
+// BluetoothAudioSettings stores preferences for hosting a local Bluetooth A2DP Sink
+// receiver so paired phones can stream media audio through the PC's headphones.
+type BluetoothAudioSettings struct {
+	LastDeviceID   string `json:"last_device_id,omitempty"`
+	LastDeviceName string `json:"last_device_name,omitempty"`
+	AutoConnect    bool   `json:"auto_connect,omitempty"`
+	AutoWakeRoute  bool   `json:"auto_wake_route"`
+	WakeRouteMode  string `json:"wake_route_mode,omitempty"`
+	WakeDelayMs    int    `json:"wake_delay_ms,omitempty"`
+}
+
 // Settings holds persisted application-wide preferences.
 type Settings struct {
 	SchemaVersion           int                    `json:"schema_version"`
 	Audio                   AudioSettings          `json:"audio"`
-	BluetoothAudio          BluetoothAudioSettings `json:"bluetooth_audio"`
 	Hotkeys                 HotkeySettings         `json:"hotkeys"`
 	Logging                 LoggingSettings        `json:"logging"`
+	BluetoothAudio          BluetoothAudioSettings `json:"bluetooth_audio"`
 	DefaultMinSecurityLevel int                    `json:"default_min_security_level"`
 }
 
@@ -106,17 +107,17 @@ func DefaultSettings() Settings {
 			MasterVolume:     1.0,
 			UserVolumes:      map[string]float64{},
 		},
-		BluetoothAudio: BluetoothAudioSettings{
-			AutoWakeRoute: true,
-			WakeRouteMode: "session",
-			WakeDelayMs:   250,
-		},
 		Hotkeys: HotkeySettings{
 			Custom: map[string]string{},
 		},
 		Logging: LoggingSettings{
 			Level:        "info",
 			DebugPackets: false,
+		},
+		BluetoothAudio: BluetoothAudioSettings{
+			AutoWakeRoute: true,
+			WakeRouteMode: "session",
+			WakeDelayMs:   250,
 		},
 		DefaultMinSecurityLevel: DefaultMinSecurityLevel,
 	}
@@ -191,6 +192,17 @@ func (s *Settings) Validate() error {
 		}
 	}
 
+	if s.Hotkeys.Custom == nil {
+		s.Hotkeys.Custom = map[string]string{}
+	}
+
+	s.Logging.Level = strings.ToLower(strings.TrimSpace(s.Logging.Level))
+	switch s.Logging.Level {
+	case "error", "warn", "info", "debug":
+	default:
+		return fmt.Errorf("%w: unsupported logging.level %q (want error|warn|info|debug)", ErrInvalidArgument, s.Logging.Level)
+	}
+
 	s.BluetoothAudio.LastDeviceID = strings.TrimSpace(s.BluetoothAudio.LastDeviceID)
 	s.BluetoothAudio.LastDeviceName = strings.TrimSpace(s.BluetoothAudio.LastDeviceName)
 	s.BluetoothAudio.WakeRouteMode = strings.ToLower(strings.TrimSpace(s.BluetoothAudio.WakeRouteMode))
@@ -207,17 +219,6 @@ func (s *Settings) Validate() error {
 	}
 	if s.BluetoothAudio.WakeDelayMs < 0 || s.BluetoothAudio.WakeDelayMs > 5000 {
 		return fmt.Errorf("%w: bluetooth_audio.wake_delay_ms %d out of range [0, 5000]", ErrInvalidArgument, s.BluetoothAudio.WakeDelayMs)
-	}
-
-	if s.Hotkeys.Custom == nil {
-		s.Hotkeys.Custom = map[string]string{}
-	}
-
-	s.Logging.Level = strings.ToLower(strings.TrimSpace(s.Logging.Level))
-	switch s.Logging.Level {
-	case "error", "warn", "info", "debug":
-	default:
-		return fmt.Errorf("%w: unsupported logging.level %q (want error|warn|info|debug)", ErrInvalidArgument, s.Logging.Level)
 	}
 
 	if s.DefaultMinSecurityLevel < 0 || s.DefaultMinSecurityLevel > 64 {

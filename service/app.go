@@ -64,8 +64,8 @@ type App struct {
 	Identity       *IdentityService
 	Bookmark       *BookmarkService
 	AudioDevice    *AudioDeviceService
-	Update         *UpdateService
 	BluetoothAudio *BluetoothAudioService
+	Update         *UpdateService
 
 	opts  AppOptions
 	store *storage.Store
@@ -174,8 +174,8 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.Identity = &IdentityService{app: app}
 	app.Bookmark = &BookmarkService{app: app}
 	app.AudioDevice = &AudioDeviceService{app: app}
-	app.Update = newUpdateService(app)
 	app.BluetoothAudio = newBluetoothAudioService(app, opts.BluetoothAudioBackend)
+	app.Update = newUpdateService(app)
 	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
 }
@@ -218,8 +218,8 @@ func (a *App) OnEvent(fn func(Event)) func() {
 	}
 }
 
-// Close gracefully disconnects any active session, closes owned audio resources, shuts down the
-// event bus, and waits for all background goroutines to exit cleanly.
+// Close gracefully disconnects any active session, closes Bluetooth A2DP Sink and owned audio
+// resources, shuts down the event bus, and waits for all background goroutines to exit cleanly.
 func (a *App) Close() error {
 	a.sessMu.Lock()
 	if a.closed {

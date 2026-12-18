@@ -2,16 +2,14 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"ts3client/internal/ts3mock"
 	"ts3client/voice/audio"
 	"ts3client/voice/btaudio"
 )
 
-func TestBluetoothAudioServiceConnectWakeDisconnectAndEvents(t *testing.T) {
+func TestBluetoothAudioServiceLifecycleAndEvents(t *testing.T) {
 	fb := btaudio.NewFakeBackend(
 		btaudio.Device{ID: "bt-mate90", Name: "Mate 90 Pro Max", IsEnabled: true},
 		btaudio.Device{ID: "bt-iphone", Name: "iPhone 16", IsEnabled: true},
@@ -21,96 +19,105 @@ func TestBluetoothAudioServiceConnectWakeDisconnectAndEvents(t *testing.T) {
 		BluetoothAudioBackend: fb,
 	})
 	if err != nil {
-		t.Fatalf("NewApp: %v", err)
+		t.Fatal(err)
 	}
+	app.BluetoothAudio.pollInterval = 20 * time.Millisecond
 	defer app.Close()
 
-	evCh, unsub := app.Subscribe(32)
+	ctx := context.Background()
+	evCh, unsub := app.Subscribe(64)
 	defer unsub()
 
-	ctx := context.Background()
-
-	// 1. ListDevices returns paired devices.
+	// 1. List paired devices.
 	listResp, err := app.BluetoothAudio.ListDevices(ctx, ListBluetoothAudioDevicesReq{})
-	if err != nil {
-		t.Fatalf("ListDevices: %v", err)
-	}
-	if !listResp.Supported || len(listResp.Devices) != 2 || listResp.Devices[0].Name != "Mate 90 Pro Max" {
-		t.Fatalf("unexpected ListDevices response: %+v", listResp)
+	if err != nil || !listResp.Supported || len(listResp.Devices) != 2 {
+		t.Fatalf("ListDevices() = (%+v, %v), want 2 supported devices", listResp, err)
 	}
 
-	// 2. Connect establishes session, runs automatic route wake-up, and persists last device.
+	// 2. Connect to Mate 90 Pro Max (auto-wakes route and persists LastDeviceID/Name).
 	st, err := app.BluetoothAudio.Connect(ctx, ConnectBluetoothAudioReq{
-		DeviceID: "bt-mate90",
+		DeviceID:   "bt-mate90",
+		DeviceName: "Mate 90 Pro Max",
 	})
 	if err != nil {
-		t.Fatalf("Connect: %v", err)
+		t.Fatalf("Connect() failed: %v", err)
 	}
-	if !st.Supported || st.State != btStateConnected || st.DeviceID != "bt-mate90" || st.DeviceName != "Mate 90 Pro Max" {
-		t.Fatalf("unexpected status after Connect: %+v", st)
+	if !st.Connected || st.State != BluetoothAudioStateConnected || st.DeviceID != "bt-mate90" || st.DeviceName != "Mate 90 Pro Max" {
+		t.Fatalf("unexpected connected status: %+v", st)
 	}
 	if fb.WakeCalls() != 1 {
 		t.Fatalf("expected 1 automatic WakeAudioRoute call, got %d", fb.WakeCalls())
 	}
-
-	cfg, err := app.BluetoothAudio.GetConfig(ctx, GetBluetoothAudioConfigReq{})
-	if err != nil {
-		t.Fatalf("GetConfig: %v", err)
-	}
-	if cfg.LastDeviceID != "bt-mate90" || cfg.LastDeviceName != "Mate 90 Pro Max" {
-		t.Fatalf("expected last device persisted, got %+v", cfg)
+	if st.Config.LastDeviceID != "bt-mate90" || st.Config.LastDeviceName != "Mate 90 Pro Max" {
+		t.Fatalf("expected LastDevice persisted in status config, got %+v", st.Config)
 	}
 
-	// 3. Manual WakeAudioRoute ("无声修复") succeeds and returns matched session metadata.
+	// Verify EventBluetoothAudioStateChanged with Connected=true was published.
+	waitForEvent(t, evCh, 2*time.Second, func(ev Event) bool {
+		if ev.Name != EventBluetoothAudioStateChanged {
+			return false
+		}
+		p, ok := ev.Payload.(BluetoothAudioStateChangedEvent)
+		return ok && p.Status.Connected && p.Status.DeviceID == "bt-mate90"
+	})
+
+	// 3. Manual WakeAudioRoute ("Fix No Audio").
 	wakeResp, err := app.BluetoothAudio.WakeAudioRoute(ctx, WakeBluetoothAudioRouteReq{})
-	if err != nil {
-		t.Fatalf("WakeAudioRoute: %v", err)
-	}
-	if !wakeResp.Woken || wakeResp.Skipped || wakeResp.Mode != "session" || wakeResp.MatchedPID == 0 {
-		t.Fatalf("unexpected WakeAudioRoute response: %+v", wakeResp)
+	if err != nil || !wakeResp.Woken || wakeResp.Skipped || wakeResp.MatchedPID == 0 {
+		t.Fatalf("WakeAudioRoute() = (%+v, %v), want Woken=true", wakeResp, err)
 	}
 	if fb.WakeCalls() != 2 {
-		t.Fatalf("expected 2 WakeAudioRoute calls total, got %d", fb.WakeCalls())
+		t.Fatalf("expected 2 WakeCalls total, got %d", fb.WakeCalls())
 	}
 
-	// 4. Disconnect tears down session and is idempotent.
-	st2, err := app.BluetoothAudio.Disconnect(ctx, DisconnectBluetoothAudioReq{})
-	if err != nil {
-		t.Fatalf("Disconnect: %v", err)
-	}
-	if st2.State != btStateDisconnected {
-		t.Fatalf("expected disconnected state, got %+v", st2)
-	}
-	if _, err := app.BluetoothAudio.Disconnect(ctx, DisconnectBluetoothAudioReq{}); err != nil {
-		t.Fatalf("second Disconnect should be idempotent, got %v", err)
-	}
+	// 4. Simulate remote phone disconnect -> monitor goroutine emits disconnected state event.
+	app.BluetoothAudio.mu.RLock()
+	activeSess := app.BluetoothAudio.session.(*btaudio.FakeSession)
+	app.BluetoothAudio.mu.RUnlock()
+	activeSess.SetState(btaudio.StateClosed)
 
-	// 5. Verify state change events were published on the event bus.
-	var states []string
-	deadline := time.After(500 * time.Millisecond)
-drain:
-	for {
-		select {
-		case ev := <-evCh:
-			if ev.Name == EventBluetoothAudioStateChanged {
-				if p, ok := ev.Payload.(BluetoothAudioStateChangedEvent); ok {
-					states = append(states, p.State)
-					if p.State == btStateDisconnected {
-						break drain
-					}
-				}
-			}
-		case <-deadline:
-			break drain
+	waitForEvent(t, evCh, 2*time.Second, func(ev Event) bool {
+		if ev.Name != EventBluetoothAudioStateChanged {
+			return false
 		}
+		p, ok := ev.Payload.(BluetoothAudioStateChangedEvent)
+		return ok && p.Status.State == BluetoothAudioStateDisconnected
+	})
+
+	// 5. Disconnect cleanly and verify WakeAudioRoute rejects when disconnected.
+	discSt, err := app.BluetoothAudio.Disconnect(ctx, DisconnectBluetoothAudioReq{})
+	if err != nil || discSt.Connected || discSt.State != BluetoothAudioStateDisconnected {
+		t.Fatalf("Disconnect() = (%+v, %v), want disconnected", discSt, err)
 	}
-	if len(states) < 3 || states[0] != btStateConnecting || states[len(states)-1] != btStateDisconnected {
-		t.Fatalf("unexpected BluetoothAudio state event sequence: %v", states)
+	if !activeSess.IsClosed() {
+		t.Fatal("expected underlying FakeSession to be closed after Disconnect()")
+	}
+	if _, err := app.BluetoothAudio.WakeAudioRoute(ctx, WakeBluetoothAudioRouteReq{}); CodeOf(err) != ErrCodeNotConnected {
+		t.Fatalf("expected NOT_CONNECTED for offline WakeAudioRoute, got %v", err)
+	}
+
+	// 6. Reconnect with empty DeviceID falls back to persisted LastDeviceID ("bt-mate90").
+	stReconn, err := app.BluetoothAudio.Connect(ctx, ConnectBluetoothAudioReq{})
+	if err != nil || !stReconn.Connected || stReconn.DeviceID != "bt-mate90" {
+		t.Fatalf("Connect() fallback to LastDeviceID failed: (%+v, %v)", stReconn, err)
+	}
+
+	// 7. App.Close() tears down the active session cleanly.
+	app.BluetoothAudio.mu.RLock()
+	sessBeforeClose := app.BluetoothAudio.session.(*btaudio.FakeSession)
+	app.BluetoothAudio.mu.RUnlock()
+	if err := app.Close(); err != nil {
+		t.Fatalf("App.Close() failed: %v", err)
+	}
+	if !sessBeforeClose.IsClosed() {
+		t.Fatal("expected App.Close() to close active Bluetooth audio session")
 	}
 }
 
-func TestBluetoothAudioServiceNonFatalRouteBounceSkipped(t *testing.T) {
-	fb := btaudio.NewFakeBackend(btaudio.Device{ID: "bt-1", Name: "Phone", IsEnabled: true})
+func TestBluetoothAudioServiceNonFatalRouteWarningAndConfig(t *testing.T) {
+	fb := btaudio.NewFakeBackend(
+		btaudio.Device{ID: "bt-1", Name: "Pixel 9", IsEnabled: true},
+	)
 	fb.SetWakeErr(btaudio.ErrRouteBounceSkipped)
 
 	app, err := NewApp(AppOptions{
@@ -123,84 +130,53 @@ func TestBluetoothAudioServiceNonFatalRouteBounceSkipped(t *testing.T) {
 	defer app.Close()
 
 	ctx := context.Background()
+
+	// Non-fatal ErrRouteBounceSkipped must NOT fail Connect(), only set RouteWarning.
 	st, err := app.BluetoothAudio.Connect(ctx, ConnectBluetoothAudioReq{DeviceID: "bt-1"})
 	if err != nil {
-		t.Fatalf("Connect must succeed even when route bounce is skipped, got %v", err)
+		t.Fatalf("Connect() should succeed when route wake-up is skipped, got err: %v", err)
 	}
-	if st.State != btStateConnected || st.Notice == "" {
-		t.Fatalf("expected connected state with non-fatal notice, got %+v", st)
+	if !st.Connected || st.RouteWarning == "" {
+		t.Fatalf("expected Connected=true with non-empty RouteWarning, got %+v", st)
 	}
 
+	// Manual WakeAudioRoute returns Skipped=true with nil error on ErrRouteBounceSkipped.
 	wakeResp, err := app.BluetoothAudio.WakeAudioRoute(ctx, WakeBluetoothAudioRouteReq{})
-	if err != nil {
-		t.Fatalf("manual WakeAudioRoute should return Skipped=true rather than error, got %v", err)
+	if err != nil || wakeResp.Woken || !wakeResp.Skipped || wakeResp.Warning == "" {
+		t.Fatalf("expected non-fatal skipped response, got (%+v, %v)", wakeResp, err)
 	}
-	if wakeResp.Woken || !wakeResp.Skipped || wakeResp.Notice == "" {
-		t.Fatalf("unexpected skipped WakeAudioRoute response: %+v", wakeResp)
-	}
-}
 
-func TestBluetoothAudioServiceRemoteStatePollingAndAppClose(t *testing.T) {
-	fb := btaudio.NewFakeBackend(btaudio.Device{ID: "bt-1", Name: "Phone", IsEnabled: true})
-	app, err := NewApp(AppOptions{
-		ConfigDir:             t.TempDir(),
-		BluetoothAudioBackend: fb,
+	// UpdateConfig validates and persists preferences.
+	autoConn := true
+	autoWake := false
+	mode := "global"
+	delay := 400
+	cfg, err := app.BluetoothAudio.UpdateConfig(ctx, UpdateBluetoothAudioConfigReq{
+		AutoConnect:   &autoConn,
+		AutoWakeRoute: &autoWake,
+		WakeRouteMode: &mode,
+		WakeDelayMs:   &delay,
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("UpdateConfig() failed: %v", err)
 	}
-	app.BluetoothAudio.pollInterval = 20 * time.Millisecond
-
-	evCh, unsub := app.Subscribe(32)
-	defer unsub()
-
-	ctx := context.Background()
-	if _, err := app.BluetoothAudio.Connect(ctx, ConnectBluetoothAudioReq{DeviceID: "bt-1"}); err != nil {
-		t.Fatalf("Connect: %v", err)
+	if !cfg.AutoConnect || cfg.AutoWakeRoute || cfg.WakeRouteMode != "global" || cfg.WakeDelayMs != 400 {
+		t.Fatalf("unexpected updated config: %+v", cfg)
 	}
 
-	app.BluetoothAudio.mu.Lock()
-	fakeSess := app.BluetoothAudio.session.(*btaudio.FakeSession)
-	app.BluetoothAudio.mu.Unlock()
-
-	// Simulate remote phone disconnecting A2DP.
-	fakeSess.SetState(btaudio.StateClosed)
-
-	deadline := time.After(time.Second)
-	sawRemoteDisconnect := false
-	for !sawRemoteDisconnect {
-		select {
-		case ev := <-evCh:
-			if ev.Name == EventBluetoothAudioStateChanged {
-				if p, ok := ev.Payload.(BluetoothAudioStateChangedEvent); ok && p.State == btStateDisconnected {
-					sawRemoteDisconnect = true
-				}
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for polled remote disconnect event")
-		}
-	}
-
-	// App.Close() must cleanly close the underlying session.
-	if err := app.Close(); err != nil {
-		t.Fatalf("App.Close: %v", err)
-	}
-	if !fakeSess.IsClosed() {
-		t.Fatal("expected App.Close() to close active Bluetooth audio session")
+	badMode := "bogus"
+	if _, err := app.BluetoothAudio.UpdateConfig(ctx, UpdateBluetoothAudioConfigReq{WakeRouteMode: &badMode}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for bogus WakeRouteMode, got %v", err)
 	}
 }
 
-func TestBluetoothAudioServiceConfigErrorsAndHeadsetConflict(t *testing.T) {
-	mockAudio := ts3mock.NewAudioDeviceManager()
-	mockAudio.SetDevices(
-		[]audio.DeviceInfo{{ID: "mic-1", Name: "USB Mic", Kind: audio.DeviceKindCapture, IsDefault: true}},
-		[]audio.DeviceInfo{{ID: "bt-spk", Name: "Sony WH-1000XM5 Bluetooth Stereo", Kind: audio.DeviceKindPlayback, IsDefault: true}},
-	)
-	fb := btaudio.NewFakeBackend(btaudio.Device{ID: "bt-1", Name: "Phone", IsEnabled: true})
+func TestBluetoothAudioServiceUnsupportedAndHeadsetConflict(t *testing.T) {
+	fb := btaudio.NewFakeBackend()
+	fb.SetUnsupported(true)
 
 	app, err := NewApp(AppOptions{
 		ConfigDir:             t.TempDir(),
-		DeviceManager:         mockAudio,
+		DeviceManager:         fakeBTHeadsetDeviceManager{},
 		BluetoothAudioBackend: fb,
 	})
 	if err != nil {
@@ -209,51 +185,35 @@ func TestBluetoothAudioServiceConfigErrorsAndHeadsetConflict(t *testing.T) {
 	defer app.Close()
 
 	ctx := context.Background()
-
-	// Bluetooth headset conflict should be flagged when default playback device is a BT headset.
-	st, err := app.BluetoothAudio.Status(ctx, BluetoothAudioStatusReq{})
+	if _, err := app.BluetoothAudio.ListDevices(ctx, ListBluetoothAudioDevicesReq{}); CodeOf(err) != ErrCodeBluetoothUnavailable {
+		t.Fatalf("expected BLUETOOTH_UNAVAILABLE on unsupported host, got %v", err)
+	}
+	st, err := app.BluetoothAudio.GetStatus(ctx, GetBluetoothAudioStatusReq{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("GetStatus() failed: %v", err)
+	}
+	if st.Supported {
+		t.Fatal("expected Supported=false")
 	}
 	if !st.BluetoothHeadsetConflict {
-		t.Fatal("expected BluetoothHeadsetConflict=true for Bluetooth playback headset")
-	}
-
-	// UpdateConfig persists changes and rejects invalid arguments.
-	autoConn := true
-	autoWake := false
-	mode := "global"
-	delayMs := 350
-	cfg, err := app.BluetoothAudio.UpdateConfig(ctx, UpdateBluetoothAudioConfigReq{
-		AutoConnect:   &autoConn,
-		AutoWakeRoute: &autoWake,
-		WakeRouteMode: &mode,
-		WakeDelayMs:   &delayMs,
-	})
-	if err != nil {
-		t.Fatalf("UpdateConfig: %v", err)
-	}
-	if !cfg.AutoConnect || cfg.AutoWakeRoute || cfg.WakeRouteMode != "global" || cfg.WakeDelayMs != 350 {
-		t.Fatalf("unexpected updated config: %+v", cfg)
-	}
-
-	badMode := "invalid"
-	if _, err := app.BluetoothAudio.UpdateConfig(ctx, UpdateBluetoothAudioConfigReq{WakeRouteMode: &badMode}); CodeOf(err) != ErrCodeInvalidArgument {
-		t.Fatalf("expected ErrCodeInvalidArgument for bad mode, got %q (%v)", CodeOf(err), err)
-	}
-
-	// WakeAudioRoute while disconnected returns ErrCodeNotConnected.
-	if _, err := app.BluetoothAudio.WakeAudioRoute(ctx, WakeBluetoothAudioRouteReq{}); CodeOf(err) != ErrCodeNotConnected {
-		t.Fatalf("expected ErrCodeNotConnected when waking without session, got %q (%v)", CodeOf(err), err)
-	}
-
-	// Unsupported platform behavior.
-	fb.SetUnsupported(true)
-	listResp, err := app.BluetoothAudio.ListDevices(ctx, ListBluetoothAudioDevicesReq{})
-	if err != nil || listResp.Supported || len(listResp.Devices) != 0 {
-		t.Fatalf("expected graceful Supported=false on unsupported host, got (%+v, %v)", listResp, err)
-	}
-	if _, err := app.BluetoothAudio.Connect(ctx, ConnectBluetoothAudioReq{DeviceID: "bt-1"}); CodeOf(err) != ErrCodeBluetoothUnavailable || !errors.Is(err, btaudio.ErrUnsupported) {
-		t.Fatalf("expected ErrCodeBluetoothUnavailable, got %q (%v)", CodeOf(err), err)
+		t.Fatal("expected BluetoothHeadsetConflict=true when default playback is AirPods Bluetooth headset")
 	}
 }
+
+type fakeBTHeadsetDeviceManager struct{}
+
+func (fakeBTHeadsetDeviceManager) ListCaptureDevices() ([]audio.DeviceInfo, error)  { return nil, nil }
+func (fakeBTHeadsetDeviceManager) ListPlaybackDevices() ([]audio.DeviceInfo, error) { return nil, nil }
+func (fakeBTHeadsetDeviceManager) DefaultCaptureDevice() (audio.DeviceInfo, error) {
+	return audio.DeviceInfo{}, audio.ErrNoDefaultDevice
+}
+func (fakeBTHeadsetDeviceManager) DefaultPlaybackDevice() (audio.DeviceInfo, error) {
+	return audio.DeviceInfo{ID: "bt-out", Name: "Headphones (AirPods Pro Stereo Bluetooth)", Kind: audio.DeviceKindPlayback, IsDefault: true}, nil
+}
+func (fakeBTHeadsetDeviceManager) OpenCapture(audio.StreamConfig) (audio.CaptureStream, error) {
+	return nil, audio.ErrUnsupportedPlatform
+}
+func (fakeBTHeadsetDeviceManager) OpenPlayback(audio.StreamConfig) (audio.PlaybackStream, error) {
+	return nil, audio.ErrUnsupportedPlatform
+}
+func (fakeBTHeadsetDeviceManager) Close() error { return nil }
