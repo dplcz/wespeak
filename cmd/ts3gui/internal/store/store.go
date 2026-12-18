@@ -386,6 +386,10 @@ type AppStore struct {
 	// Launch configuration state (persisted in default AppData launcher.json)
 	ConfiguredLaunchDir string
 
+	// Manual in-app update UI state & mirror input
+	Update            UpdateUIState
+	UpdateMirrorInput string
+
 	// Runtime hooks supplied by main / desktop integration
 	Dispatch                 func(fn func())
 	NotifyDesktop            func(title, body string)
@@ -397,7 +401,9 @@ type AppStore struct {
 	OpenDirDialog            func(title string) (string, error)
 	SaveFileDialog           func(title, defaultName string, exts []string) (string, error)
 	OpenFolder               func(path string)
+	OpenExternalURL          func(rawURL string)
 	RelaunchWithConfigDir    func(dir string) error
+	RelaunchAfterUpdate      func(exePath string) error
 
 	msgSeq atomic.Uint64
 	actSeq atomic.Uint64
@@ -427,6 +433,7 @@ func NewAppStore(app *service.App) *AppStore {
 		Sessions:          make(map[string]*SessionState),
 		DefaultSession:    defSess,
 		IdentityTargetLvl: 18,
+		UpdateMirrorInput: prefs.UpdateMirrorPrefix,
 		debouncers:        make(map[string]*time.Timer),
 		QuickConnect: QuickConnectForm{
 			Address:          prefs.LastQuickAddress,

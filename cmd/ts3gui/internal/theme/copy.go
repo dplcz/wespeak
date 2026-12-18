@@ -48,6 +48,16 @@ func FriendlyError(err error) string {
 			return "操作已取消"
 		case service.ErrCodeInvalidArgument:
 			return "输入内容有误，请检查后重试"
+		case service.ErrCodeUpdateCheckFailed:
+			return "无法连接更新服务器，请检查网络或填写下载加速地址"
+		case service.ErrCodeUpdateVerifyFailed:
+			return "更新文件安全校验未通过，已中止更新"
+		case service.ErrCodeUpdateDownloadFailed:
+			return "下载更新文件失败，请稍后重试或切换加速地址"
+		case service.ErrCodeUpdateDirReadOnly:
+			return "当前程序目录没有写入权限，请前往下载页手动替换"
+		case service.ErrCodeUpdateApplyFailed:
+			return "替换程序文件失败，请稍后重试或手动下载替换"
 		case service.ErrCodeTS3Error:
 			msg := strings.TrimSpace(se.Message)
 			lower := strings.ToLower(msg)

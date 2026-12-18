@@ -6,7 +6,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -33,7 +35,13 @@ func main() {
 	}
 
 	configDir := flag.String("config-dir", "", "optional local configuration directory override")
+	waitPID := flag.Int("wait-pid", 0, "optional previous process pid to wait for after in-app update")
 	flag.Parse()
+
+	if *waitPID > 0 {
+		waitForParentExit(*waitPID, 5*time.Second)
+	}
+	cleanupStaleUpdateFiles()
 
 	stopProf := startProfiling()
 
@@ -83,6 +91,8 @@ func main() {
 			st.OnHotkeysDirty = nil
 			st.OnRecordingHotkeyChanged = nil
 			st.OnThemeDirty = nil
+			st.OpenExternalURL = nil
+			st.RelaunchAfterUpdate = nil
 			saveWindowSize()
 			st.Shutdown()
 			bridge.Stop()
@@ -321,6 +331,14 @@ func main() {
 		st.OpenFolder = func(path string) {
 			_ = mygo.Shell.OpenPath(path)
 		}
+		st.OpenExternalURL = func(rawURL string) {
+			if rawURL == "" {
+				return
+			}
+			go func() {
+				_ = mygo.Shell.OpenExternal(rawURL)
+			}()
+		}
 		st.RelaunchWithConfigDir = func(dir string) error {
 			exe, err := os.Executable()
 			if err != nil {
@@ -331,6 +349,18 @@ func main() {
 				args = append(args, "-config-dir", dir)
 			}
 			cmd := exec.Command(exe, args...)
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			mygo.RunOnMain(beginGracefulQuit)
+			return nil
+		}
+		st.RelaunchAfterUpdate = func(exePath string) error {
+			args := []string{"-wait-pid", strconv.Itoa(os.Getpid())}
+			if *configDir != "" {
+				args = append(args, "-config-dir", *configDir)
+			}
+			cmd := exec.Command(exePath, args...)
 			if err := cmd.Start(); err != nil {
 				return err
 			}
@@ -414,4 +444,16 @@ func main() {
 		log.Fatalf("ts3gui: app exited with error: %v", err)
 	}
 	cleanup()
+}
+
+func cleanupStaleUpdateFiles() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	_ = os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".new")
 }

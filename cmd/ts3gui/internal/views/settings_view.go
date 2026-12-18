@@ -1,7 +1,9 @@
 package views
 
 import (
+	"fmt"
 	"math"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,7 +13,7 @@ import (
 )
 
 // SettingsView renders the L2 General Settings page: appearance, tray behavior,
-// desktop notifications, unified keyboard/mouse shortcuts, data folder, and reset.
+// desktop notifications, unified keyboard/mouse shortcuts, data folder, reset, and manual updates.
 func SettingsView(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 
@@ -145,8 +147,184 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 					}
 				})
 			})
+
+			// Version & manual update card
+			settingsCard(c, p, "版本与更新", func() {
+				curVer := st.App.Version()
+				if curVer == "" || curVer == "dev" {
+					curVer = "开发版"
+				}
+				busy := st.Update.Phase == store.UpdatePhaseChecking ||
+					st.Update.Phase == store.UpdatePhaseDownloading ||
+					st.Update.Phase == store.UpdatePhaseVerifying
+
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+						ui.Text(c, "WeSpeak 版本").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+						ui.Text(c, "当前版本："+curVer).FontSize(12).TextColor(p.TextMuted)
+					})
+					checkLabel := "检查更新"
+					if st.Update.Phase == store.UpdatePhaseChecking {
+						checkLabel = "正在检查…"
+					}
+					if ui.Button(c, checkLabel).Disabled(busy).Height(32).Clicked() {
+						st.CheckForUpdate()
+					}
+				})
+
+				ui.Divider(c)
+
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, "下载加速地址（可选）").FontSize(13).FontWeight(500).TextColor(p.Text)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+							ui.TextInput(c, &st.UpdateMirrorInput).
+								Placeholder("留空则自动使用系统代理或直接连接").
+								WidthPercent(100)
+						})
+						if ui.Button(c, "保存").Disabled(busy).Height(32).Clicked() {
+							st.SaveUpdateMirrorPrefix(st.UpdateMirrorInput)
+						}
+						if strings.TrimSpace(st.UpdateMirrorInput) != "" || st.Prefs.UpdateMirrorPrefix != "" {
+							if ui.Button(c, "清空").Disabled(busy).Height(32).Clicked() {
+								st.ClearUpdateMirrorPrefix()
+							}
+						}
+					})
+					ui.Text(c, "网络访问受限时可填写镜像加速前缀；未填写时将自动识别系统代理。").
+						FontSize(11.5).TextColor(p.TextMuted)
+				})
+
+				renderUpdateStatusSection(c, st, p)
+			})
 		})
 	})
+}
+
+func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+	u := st.Update
+	if u.Phase == store.UpdatePhaseIdle {
+		return
+	}
+
+	ui.Divider(c)
+
+	switch u.Phase {
+	case store.UpdatePhaseChecking:
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, "正在连接更新源并校验版本信息…").FontSize(12.5).TextColor(p.TextSecondary)
+		})
+
+	case store.UpdatePhaseUpToDate:
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "当前已是最新版本（"+u.LatestVersion+"）").FontSize(12.5).FontWeight(500).TextColor(p.Talking)
+		})
+
+	case store.UpdatePhaseAvailable:
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "发现新版本 "+u.LatestVersion).FontSize(13.5).Bold().TextColor(p.Text)
+				if u.AssetSize > 0 {
+					ui.Text(c, formatFileSizeMB(u.AssetSize)).FontSize(11.5).TextColor(p.TextMuted).
+						Padding(2, 8).Radius(999).Background(p.Elevated)
+				}
+				if u.UsedMirror {
+					ui.Text(c, "已通过加速源获取").FontSize(11).TextColor(p.Accent).
+						Padding(2, 8).Radius(999).Background(p.AccentSoft)
+				}
+			})
+			if strings.TrimSpace(u.Notes) != "" {
+				ui.Text(c, strings.TrimSpace(u.Notes)).FontSize(12).TextColor(p.TextSecondary).
+					Padding(10, 12).Radius(8).Background(p.Elevated).Border(1, p.BorderSubtle)
+			}
+			if !u.CanSelfUpdate {
+				ui.Text(c, "当前目录不支持应用内直接替换，请前往发布页手动下载替换。").
+					FontSize(12).TextColor(p.TextMuted)
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if u.CanSelfUpdate {
+					if ui.PrimaryButton(c, "下载并更新").Height(32).Clicked() {
+						st.StartDownloadUpdate()
+					}
+				}
+				if ui.Button(c, "前往下载页").Height(32).Clicked() {
+					st.OpenUpdateReleasePage()
+				}
+			})
+		})
+
+	case store.UpdatePhaseDownloading, store.UpdatePhaseVerifying:
+		ui.Column(c).Gap(8).Children(func() {
+			prog := -1.0
+			if u.Phase == store.UpdatePhaseVerifying {
+				prog = 1.0
+			} else if u.TotalBytes > 0 && u.Percent > 0 {
+				prog = u.Percent / 100.0
+				if prog > 1.0 {
+					prog = 1.0
+				}
+			}
+			ui.Progress(c, prog).WidthPercent(100)
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c)
+				if u.Phase == store.UpdatePhaseVerifying {
+					ui.Text(c, "正在进行安装包安全校验…").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+				} else if u.TotalBytes > 0 {
+					ui.Textf(c, "正在下载 %s（%s / %s · %.0f%%）",
+						u.LatestVersion, formatFileSizeMB(u.DownloadedBytes), formatFileSizeMB(u.TotalBytes), u.Percent).
+						FontSize(12.5).FontFeatures("tnum").TextColor(p.TextSecondary).Grow(1)
+				} else {
+					ui.Textf(c, "正在下载 %s（已下载 %s）", u.LatestVersion, formatFileSizeMB(u.DownloadedBytes)).
+						FontSize(12.5).FontFeatures("tnum").TextColor(p.TextSecondary).Grow(1)
+				}
+				if u.Phase == store.UpdatePhaseDownloading {
+					if ui.Button(c, "取消").Height(28).Clicked() {
+						st.CancelUpdateDownload()
+					}
+				}
+			})
+		})
+
+	case store.UpdatePhaseReady:
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Gap(2).Grow(1).Children(func() {
+				ui.Text(c, "新版本 "+u.LatestVersion+" 已下载并校验完成").FontSize(13).FontWeight(500).TextColor(p.Talking)
+				ui.Text(c, "重启后自动完成切换并清理旧文件").FontSize(12).TextColor(p.TextMuted)
+			})
+			if ui.PrimaryButton(c, "立即重启并更新").Height(32).Clicked() {
+				st.ApplyUpdateAndRestart()
+			}
+		})
+
+	case store.UpdatePhaseError:
+		ui.Column(c).Gap(8).Children(func() {
+			msg := u.ErrorMessage
+			if msg == "" {
+				msg = "检查更新失败，请稍后重试"
+			}
+			ui.Text(c, msg).FontSize(12.5).TextColor(p.Danger)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "重试检查").Height(30).Clicked() {
+					st.CheckForUpdate()
+				}
+				if ui.Button(c, "前往下载页").Height(30).Clicked() {
+					st.OpenUpdateReleasePage()
+				}
+			})
+		})
+	}
+}
+
+func formatFileSizeMB(bytes int64) string {
+	if bytes <= 0 {
+		return "0 MB"
+	}
+	mb := float64(bytes) / (1024.0 * 1024.0)
+	if mb < 0.1 {
+		return fmt.Sprintf("%.0f KB", float64(bytes)/1024.0)
+	}
+	return fmt.Sprintf("%.1f MB", mb)
 }
 
 func prefSwitchRow(c *ui.Context, p *theme.Palette, title, subtitle string, val *bool, onChanged func()) {
