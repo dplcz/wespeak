@@ -122,7 +122,7 @@ func (s *AppStore) RefreshBluetoothAudio() {
 				s.applyBluetoothAudioStatus(st)
 			}
 			if listErr != nil {
-				if service.CodeOf(listErr) == service.ErrCodeBluetoothUnavailable && !listResp.Supported {
+				if !listResp.Supported && service.CodeOf(listErr) == service.ErrCodeBluetoothUnavailable {
 					s.BluetoothAudio.Supported = false
 					s.BluetoothAudio.Devices = nil
 					s.BluetoothAudio.LastError = ""
