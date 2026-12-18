@@ -244,7 +244,8 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 				service.EventChannelTreeSnapshot,
 				service.EventTextMessage,
 				service.EventPoke,
-				service.EventClientTalkingChanged:
+				service.EventClientTalkingChanged,
+				service.EventUpdateProgress:
 				if timer != nil {
 					timer.Stop()
 					timer = nil
@@ -728,6 +729,20 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 						s.Identities[i].KeyOffset = p.KeyOffset
 					}
 				}
+			}
+		}
+
+	case service.EventUpdateProgress:
+		p, ok := ev.Payload.(service.UpdateProgressEvent)
+		if !ok {
+			return
+		}
+		if s.Update.Phase == UpdatePhaseDownloading || s.Update.Phase == UpdatePhaseVerifying {
+			s.Update.DownloadedBytes = p.DownloadedBytes
+			s.Update.TotalBytes = p.TotalBytes
+			s.Update.Percent = p.Percent
+			if p.Stage == "verifying" {
+				s.Update.Phase = UpdatePhaseVerifying
 			}
 		}
 	}

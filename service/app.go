@@ -49,10 +49,10 @@ type AppOptions struct {
 }
 
 // App is the top-level UI-agnostic coordinator owning local storage, the active TS3 session,
-// the unified typed event bus, and the seven bindable service facades ready for egoist/mygo.
+// the unified typed event bus, and the bindable service facades ready for egoist/mygo.
 //
-// IMPORTANT: Event subscription and lifecycle methods live exclusively on *App so each of the
-// seven service structs exposes ONLY JSON-serializable Method(ctx, ReqDTO) (RespDTO, error) methods.
+// IMPORTANT: Event subscription and lifecycle methods live exclusively on *App so each
+// service struct exposes ONLY JSON-serializable Method(ctx, ReqDTO) (RespDTO, error) methods.
 type App struct {
 	Connection  *ConnectionService
 	Channel     *ChannelService
@@ -61,6 +61,7 @@ type App struct {
 	Identity    *IdentityService
 	Bookmark    *BookmarkService
 	AudioDevice *AudioDeviceService
+	Update      *UpdateService
 
 	opts  AppOptions
 	store *storage.Store
@@ -169,6 +170,7 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.Identity = &IdentityService{app: app}
 	app.Bookmark = &BookmarkService{app: app}
 	app.AudioDevice = &AudioDeviceService{app: app}
+	app.Update = newUpdateService(app)
 	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
 }
@@ -176,6 +178,11 @@ func NewApp(opts AppOptions) (*App, error) {
 // ConfigDir returns the resolved local persistence directory.
 func (a *App) ConfigDir() string {
 	return a.store.Dir()
+}
+
+// Version returns the build version string injected at compile time (or "dev").
+func (a *App) Version() string {
+	return BuildVersion
 }
 
 // Subscribe registers a non-blocking buffered channel receiving all service events.
@@ -219,6 +226,9 @@ func (a *App) Close() error {
 	a.session = nil
 	a.sessMu.Unlock()
 
+	if a.Update != nil {
+		a.Update.cancel()
+	}
 	a.stopMicTest()
 	if a.soundPlayer != nil {
 		a.soundPlayer.Close()

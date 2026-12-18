@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"ts3client/cmd/ts3gui/internal/theme"
 )
@@ -34,8 +35,9 @@ type GUIPrefs struct {
 	AutoSubscribeOnQuick bool   `json:"autoSubscribeOnQuick"`
 	AutoReconnectOnQuick bool   `json:"autoReconnectOnQuick"`
 
-	ShowWindowHotkey string `json:"showWindowHotkey,omitempty"`
-	ToggleAwayHotkey string `json:"toggleAwayHotkey,omitempty"`
+	ShowWindowHotkey   string `json:"showWindowHotkey,omitempty"`
+	ToggleAwayHotkey   string `json:"toggleAwayHotkey,omitempty"`
+	UpdateMirrorPrefix string `json:"updateMirrorPrefix,omitempty"`
 }
 
 // DefaultGUIPrefs returns the Calm Studio Dark-First defaults.
@@ -57,6 +59,7 @@ func DefaultGUIPrefs() GUIPrefs {
 		AutoReconnectOnQuick: true,
 		ShowWindowHotkey:     "",
 		ToggleAwayHotkey:     "",
+		UpdateMirrorPrefix:   "",
 	}
 }
 
@@ -136,4 +139,5 @@ func normalizePrefs(p *GUIPrefs) {
 	if p.RightInspectorWidth < 240 || p.RightInspectorWidth > 420 {
 		p.RightInspectorWidth = 296
 	}
+	p.UpdateMirrorPrefix = strings.TrimSpace(p.UpdateMirrorPrefix)
 }

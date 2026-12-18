@@ -76,6 +76,13 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "tar failed for $($t.GOOS)/$($t.GOARCH)" }
             }
           }
+      - name: Generate & sign latest.json manifest
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          go run ./scripts/release_manifest.go -version $tag -dir release
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
