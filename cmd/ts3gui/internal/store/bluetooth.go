@@ -15,34 +15,66 @@ const (
 	BTAudioStateConnected    = "connected"
 )
 
-// BluetoothAudioUIState tracks the local Bluetooth audio receiver state rendered
-// in AudioView and the OS system tray menu.
+// BluetoothAudioUIState tracks the phone Bluetooth audio receiver state
+// rendered in the Audio Settings page and system tray menu.
 type BluetoothAudioUIState struct {
-	Supported        bool
-	State            string
-	Devices          []service.BluetoothAudioDeviceDTO
-	SelectedDeviceID string
-	DeviceID         string
-	DeviceName       string
-	LoadingDevices   bool
-	WakeRouteRunning bool
-	Notice           string
-	LastError        string
-	HeadsetConflict  bool
-	Config           service.BluetoothAudioConfigDTO
+	Loaded                   bool
+	Supported                bool
+	LoadingDevices           bool
+	Busy                     bool
+	WakeRouteRunning         bool
+	State                    string
+	SelectedDeviceID         string
+	DeviceID                 string
+	DeviceName               string
+	Devices                  []service.BluetoothAudioDeviceDTO
+	Config                   service.BluetoothAudioConfigDTO
+	Notice                   string
+	LastError                string
+	BluetoothHeadsetConflict bool
 }
 
-func (s *AppStore) initBluetoothAudioState() {
-	s.BluetoothAudio.State = BTAudioStateDisconnected
-	if s.App == nil || s.App.BluetoothAudio == nil {
+// ActiveDisplayName returns the best user-facing phone name for the active or remembered device.
+func (bt BluetoothAudioUIState) ActiveDisplayName() string {
+	if name := strings.TrimSpace(bt.DeviceName); name != "" {
+		return name
+	}
+	if bt.SelectedDeviceID != "" {
+		for _, d := range bt.Devices {
+			if d.ID == bt.SelectedDeviceID && strings.TrimSpace(d.Name) != "" {
+				return d.Name
+			}
+		}
+	}
+	if name := strings.TrimSpace(bt.Config.LastDeviceName); name != "" {
+		return name
+	}
+	return ""
+}
+
+// TargetDeviceID returns the currently selected or last remembered Bluetooth device ID.
+func (bt BluetoothAudioUIState) TargetDeviceID() string {
+	if id := strings.TrimSpace(bt.SelectedDeviceID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(bt.DeviceID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(bt.Config.LastDeviceID)
+}
+
+func (s *AppStore) initBluetoothAudioSync() {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
-	if st, err := s.App.BluetoothAudio.Status(context.Background(), service.BluetoothAudioStatusReq{}); err == nil {
-		s.applyBluetoothStatus(st)
+	st, err := s.App.BluetoothAudio.Status(context.Background(), service.BluetoothAudioStatusReq{})
+	if err != nil {
+		return
 	}
+	s.applyBluetoothAudioStatus(st)
 }
 
-func (s *AppStore) applyBluetoothStatus(st service.BluetoothAudioStatusDTO) {
+func (s *AppStore) applyBluetoothAudioStatus(st service.BluetoothAudioStatusDTO) {
 	s.BluetoothAudio.Supported = st.Supported
 	if st.State != "" {
 		s.BluetoothAudio.State = st.State
@@ -54,43 +86,21 @@ func (s *AppStore) applyBluetoothStatus(st service.BluetoothAudioStatusDTO) {
 	s.BluetoothAudio.WakeRouteRunning = st.WakeRouteRunning
 	s.BluetoothAudio.Notice = st.Notice
 	s.BluetoothAudio.LastError = st.LastError
-	s.BluetoothAudio.HeadsetConflict = st.BluetoothHeadsetConflict
+	s.BluetoothAudio.BluetoothHeadsetConflict = st.BluetoothHeadsetConflict
 	s.BluetoothAudio.Config = st.Config
 
-	if st.DeviceID != "" {
-		s.BluetoothAudio.SelectedDeviceID = st.DeviceID
-	} else if s.BluetoothAudio.SelectedDeviceID == "" && st.Config.LastDeviceID != "" {
-		s.BluetoothAudio.SelectedDeviceID = st.Config.LastDeviceID
+	if s.BluetoothAudio.SelectedDeviceID == "" {
+		if st.DeviceID != "" {
+			s.BluetoothAudio.SelectedDeviceID = st.DeviceID
+		} else if st.Config.LastDeviceID != "" {
+			s.BluetoothAudio.SelectedDeviceID = st.Config.LastDeviceID
+		}
 	}
 }
 
-func (s *AppStore) reconcileSelectedBluetoothDevice() {
-	devs := s.BluetoothAudio.Devices
-	if len(devs) == 0 {
-		return
-	}
-	cur := s.BluetoothAudio.SelectedDeviceID
-	if cur != "" {
-		for _, d := range devs {
-			if d.ID == cur {
-				return
-			}
-		}
-	}
-	if last := s.BluetoothAudio.Config.LastDeviceID; last != "" {
-		for _, d := range devs {
-			if d.ID == last {
-				s.BluetoothAudio.SelectedDeviceID = d.ID
-				return
-			}
-		}
-	}
-	s.BluetoothAudio.SelectedDeviceID = devs[0].ID
-}
-
-// RefreshBluetoothAudio queries current Bluetooth audio status and paired devices asynchronously.
+// RefreshBluetoothAudio refreshes Bluetooth A2DP Sink status and paired phone list asynchronously.
 func (s *AppStore) RefreshBluetoothAudio() {
-	if s.App == nil || s.App.BluetoothAudio == nil {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
 	if s.BluetoothAudio.LoadingDevices {
@@ -99,7 +109,7 @@ func (s *AppStore) RefreshBluetoothAudio() {
 	s.BluetoothAudio.LoadingDevices = true
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
 		st, stErr := s.App.BluetoothAudio.Status(ctx, service.BluetoothAudioStatusReq{})
@@ -107,58 +117,90 @@ func (s *AppStore) RefreshBluetoothAudio() {
 
 		s.DispatchUI(func() {
 			s.BluetoothAudio.LoadingDevices = false
+			s.BluetoothAudio.Loaded = true
 			if stErr == nil {
-				s.applyBluetoothStatus(st)
+				s.applyBluetoothAudioStatus(st)
 			}
 			if listErr != nil {
 				s.BluetoothAudio.LastError = theme.FriendlyError(listErr)
-			} else {
-				s.BluetoothAudio.Supported = listResp.Supported
-				s.BluetoothAudio.Devices = listResp.Devices
-				s.reconcileSelectedBluetoothDevice()
+				s.notifyTrayDirty()
+				return
+			}
+			s.BluetoothAudio.Supported = listResp.Supported
+			s.BluetoothAudio.Devices = listResp.Devices
+
+			// Keep SelectedDeviceID pointing to a valid paired device when possible.
+			valid := false
+			if s.BluetoothAudio.SelectedDeviceID != "" {
+				for _, d := range listResp.Devices {
+					if d.ID == s.BluetoothAudio.SelectedDeviceID {
+						valid = true
+						break
+					}
+				}
+			}
+			if !valid {
+				if s.BluetoothAudio.Config.LastDeviceID != "" {
+					for _, d := range listResp.Devices {
+						if d.ID == s.BluetoothAudio.Config.LastDeviceID {
+							s.BluetoothAudio.SelectedDeviceID = d.ID
+							valid = true
+							break
+						}
+					}
+				}
+			}
+			if !valid && len(listResp.Devices) > 0 {
+				s.BluetoothAudio.SelectedDeviceID = listResp.Devices[0].ID
 			}
 			s.notifyTrayDirty()
 		})
 	}()
 }
 
-// SelectBluetoothDevice updates the currently selected paired phone in AudioView.
-func (s *AppStore) SelectBluetoothDevice(deviceID string) {
+// SelectBluetoothAudioDevice sets the active phone dropdown selection.
+func (s *AppStore) SelectBluetoothAudioDevice(deviceID string) {
 	s.BluetoothAudio.SelectedDeviceID = strings.TrimSpace(deviceID)
+	s.notifyTrayDirty()
 }
 
-// ConnectBluetoothAudio connects to deviceID (or the currently selected / last saved device).
+// ConnectBluetoothAudio connects to deviceID (or the currently selected / last used phone).
 func (s *AppStore) ConnectBluetoothAudio(deviceID string) {
-	if s.App == nil || s.App.BluetoothAudio == nil {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
-	if s.BluetoothAudio.State == BTAudioStateConnecting {
+	if s.BluetoothAudio.Busy {
 		return
 	}
-
 	targetID := strings.TrimSpace(deviceID)
 	if targetID == "" {
-		targetID = strings.TrimSpace(s.BluetoothAudio.SelectedDeviceID)
-	}
-	if targetID == "" {
-		targetID = strings.TrimSpace(s.BluetoothAudio.Config.LastDeviceID)
+		targetID = s.BluetoothAudio.TargetDeviceID()
 	}
 	if targetID == "" {
 		s.PushToast(ToastNotice{
-			Title:       "请先选择已配对的手机设备",
-			Description: "请先在系统蓝牙设置中配对手机，然后点击刷新手机",
+			Title:       "请先选择手机设备",
+			Description: "请先在系统蓝牙设置中配对手机，再点击刷新设备",
 			Type:        "warning",
 		})
 		return
 	}
 
-	targetName := s.bluetoothDeviceNameFor(targetID)
+	targetName := ""
+	for _, d := range s.BluetoothAudio.Devices {
+		if d.ID == targetID {
+			targetName = d.Name
+			break
+		}
+	}
+	if targetName == "" && targetID == s.BluetoothAudio.Config.LastDeviceID {
+		targetName = s.BluetoothAudio.Config.LastDeviceName
+	}
+
 	s.BluetoothAudio.SelectedDeviceID = targetID
+	s.BluetoothAudio.Busy = true
 	s.BluetoothAudio.State = BTAudioStateConnecting
 	s.BluetoothAudio.DeviceID = targetID
-	if targetName != "" {
-		s.BluetoothAudio.DeviceName = targetName
-	}
+	s.BluetoothAudio.DeviceName = targetName
 	s.BluetoothAudio.LastError = ""
 	s.BluetoothAudio.Notice = ""
 	s.notifyTrayDirty()
@@ -172,55 +214,66 @@ func (s *AppStore) ConnectBluetoothAudio(deviceID string) {
 			DeviceName: targetName,
 		})
 		s.DispatchUI(func() {
-			s.applyBluetoothStatus(st)
+			s.BluetoothAudio.Busy = false
+			s.applyBluetoothAudioStatus(st)
 			if err != nil {
-				msg := theme.FriendlyError(err)
-				s.BluetoothAudio.LastError = msg
-				s.PushToast(ToastNotice{
-					Title:       "连接手机音频失败",
-					Description: msg,
-					Type:        "error",
-				})
-			} else {
-				name := st.DeviceName
-				if name == "" {
-					name = "手机"
-				}
-				s.PushToast(ToastNotice{
-					Title: "已连接手机音频：" + name,
-					Type:  "success",
-				})
+				s.BluetoothAudio.LastError = theme.FriendlyError(err)
+				s.PushErrorToast(err)
+				s.notifyTrayDirty()
+				return
 			}
+			label := s.BluetoothAudio.ActiveDisplayName()
+			if label == "" {
+				label = "手机蓝牙音频"
+			}
+			s.PushToast(ToastNotice{
+				Title:       "已连接 " + label,
+				Description: "现在可直接通过电脑耳机收听手机播放的声音",
+				Type:        "success",
+			})
 			s.notifyTrayDirty()
 		})
 	}()
 }
 
-// DisconnectBluetoothAudio disconnects the active Bluetooth audio receiver session.
+// DisconnectBluetoothAudio disconnects the active phone Bluetooth audio receiver cleanly.
 func (s *AppStore) DisconnectBluetoothAudio() {
-	if s.App == nil || s.App.BluetoothAudio == nil {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
+	s.BluetoothAudio.Busy = true
+	s.notifyTrayDirty()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 
 		st, err := s.App.BluetoothAudio.Disconnect(ctx, service.DisconnectBluetoothAudioReq{})
 		s.DispatchUI(func() {
-			s.applyBluetoothStatus(st)
+			s.BluetoothAudio.Busy = false
+			s.applyBluetoothAudioStatus(st)
 			if err != nil {
 				s.PushErrorToast(err)
 			} else {
-				s.PushToast(ToastNotice{Title: "已断开手机音频", Type: "info"})
+				s.PushToast(ToastNotice{Title: "已断开手机蓝牙音频", Type: "info"})
 			}
 			s.notifyTrayDirty()
 		})
 	}()
 }
 
-// WakeBluetoothAudioRoute manually triggers the per-session audio output route refresh ("无声修复").
+// ToggleBluetoothAudio connects or disconnects the selected/last phone (used by system tray).
+func (s *AppStore) ToggleBluetoothAudio() {
+	if s.BluetoothAudio.State == BTAudioStateConnected || s.BluetoothAudio.State == BTAudioStateConnecting {
+		s.DisconnectBluetoothAudio()
+		return
+	}
+	s.ConnectBluetoothAudio("")
+}
+
+// WakeBluetoothAudioRoute manually triggers the single-session audio output refresh ("无声修复").
 func (s *AppStore) WakeBluetoothAudioRoute() {
-	if s.App == nil || s.App.BluetoothAudio == nil {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
 	if s.BluetoothAudio.State != BTAudioStateConnected || s.BluetoothAudio.WakeRouteRunning {
@@ -230,50 +283,44 @@ func (s *AppStore) WakeBluetoothAudioRoute() {
 	s.BluetoothAudio.Notice = ""
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 
 		resp, err := s.App.BluetoothAudio.WakeAudioRoute(ctx, service.WakeBluetoothAudioRouteReq{})
 		s.DispatchUI(func() {
 			s.BluetoothAudio.WakeRouteRunning = false
 			if err != nil {
-				msg := theme.FriendlyError(err)
-				s.BluetoothAudio.LastError = msg
-				s.PushToast(ToastNotice{
-					Title:       "修复音频输出失败",
-					Description: msg,
-					Type:        "warning",
-				})
+				s.PushErrorToast(err)
 				return
 			}
 			if resp.Skipped {
-				s.BluetoothAudio.Notice = "当前仅检测到 1 个可用播放设备或会话未就绪，已跳过自动唤醒"
+				s.BluetoothAudio.Notice = "当前系统仅检测到单个可用播放设备，无法自动刷新音频路由"
 				s.PushToast(ToastNotice{
-					Title:       "未执行路由刷新",
+					Title:       "已跳过无声修复",
 					Description: s.BluetoothAudio.Notice,
-					Type:        "warning",
+					Type:        "info",
 				})
 				return
 			}
 			s.BluetoothAudio.Notice = ""
 			s.PushToast(ToastNotice{
-				Title: "已刷新手机音频输出路由",
-				Type:  "success",
+				Title:       "已刷新手机音频输出",
+				Description: "如仍无声，请检查手机音量或重新播放媒体",
+				Type:        "success",
 			})
 		})
 	}()
 }
 
-// SetBluetoothAutoWakeRoute updates and persists whether to automatically wake audio routing after connecting.
-func (s *AppStore) SetBluetoothAutoWakeRoute(enabled bool) {
-	if s.App == nil || s.App.BluetoothAudio == nil {
+// SetBluetoothAudioAutoWake toggles automatic post-connect audio route wake-up and persists it.
+func (s *AppStore) SetBluetoothAudioAutoWake(enabled bool) {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
 	s.BluetoothAudio.Config.AutoWakeRoute = enabled
-	val := enabled
 	go func() {
 		cfg, err := s.App.BluetoothAudio.UpdateConfig(context.Background(), service.UpdateBluetoothAudioConfigReq{
-			AutoWakeRoute: &val,
+			AutoWakeRoute: &enabled,
 		})
 		s.DispatchUI(func() {
 			if err != nil {
@@ -285,40 +332,43 @@ func (s *AppStore) SetBluetoothAutoWakeRoute(enabled bool) {
 	}()
 }
 
-// ToggleLastBluetoothAudio toggles the phone audio receiver from quick entry points such as the system tray.
-func (s *AppStore) ToggleLastBluetoothAudio() {
-	if s.BluetoothAudio.State == BTAudioStateConnected || s.BluetoothAudio.State == BTAudioStateConnecting {
-		s.DisconnectBluetoothAudio()
+// SetBluetoothAudioWakeMode updates the route wake-up mode ("session" | "global" | "none").
+func (s *AppStore) SetBluetoothAudioWakeMode(mode string) {
+	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
-	s.ConnectBluetoothAudio("")
+	s.BluetoothAudio.Config.WakeRouteMode = mode
+	go func() {
+		cfg, err := s.App.BluetoothAudio.UpdateConfig(context.Background(), service.UpdateBluetoothAudioConfigReq{
+			WakeRouteMode: &mode,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.BluetoothAudio.Config = cfg
+		})
+	}()
 }
 
-// BluetoothQuickTargetName returns the best display name for the active, selected, or last saved phone.
-func (s *AppStore) BluetoothQuickTargetName() string {
-	if s.BluetoothAudio.DeviceName != "" {
-		return s.BluetoothAudio.DeviceName
+// ApplyBluetoothAudioEvent applies a pushed service.BluetoothAudioStateChangedEvent on the UI thread.
+func (s *AppStore) ApplyBluetoothAudioEvent(p service.BluetoothAudioStateChangedEvent) {
+	if p.State != "" {
+		s.BluetoothAudio.State = p.State
 	}
-	if name := s.bluetoothDeviceNameFor(s.BluetoothAudio.SelectedDeviceID); name != "" {
-		return name
-	}
-	if s.BluetoothAudio.Config.LastDeviceName != "" {
-		return s.BluetoothAudio.Config.LastDeviceName
-	}
-	return ""
-}
-
-func (s *AppStore) bluetoothDeviceNameFor(deviceID string) string {
-	if deviceID == "" {
-		return ""
-	}
-	for _, d := range s.BluetoothAudio.Devices {
-		if d.ID == deviceID && strings.TrimSpace(d.Name) != "" {
-			return d.Name
+	if p.DeviceID != "" {
+		s.BluetoothAudio.DeviceID = p.DeviceID
+		if s.BluetoothAudio.SelectedDeviceID == "" {
+			s.BluetoothAudio.SelectedDeviceID = p.DeviceID
 		}
 	}
-	if s.BluetoothAudio.Config.LastDeviceID == deviceID && s.BluetoothAudio.Config.LastDeviceName != "" {
-		return s.BluetoothAudio.Config.LastDeviceName
+	if p.DeviceName != "" {
+		s.BluetoothAudio.DeviceName = p.DeviceName
 	}
-	return ""
+	s.BluetoothAudio.WakeRouteRunning = p.WakeRouteRunning
+	s.BluetoothAudio.Notice = p.Notice
+	s.BluetoothAudio.LastError = p.Error
+	s.BluetoothAudio.BluetoothHeadsetConflict = p.BluetoothHeadsetConflict
+	s.notifyTrayDirty()
 }

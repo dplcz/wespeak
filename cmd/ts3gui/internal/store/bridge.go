@@ -779,21 +779,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
-		if p.State != "" {
-			s.BluetoothAudio.State = p.State
-		}
-		if p.DeviceID != "" {
-			s.BluetoothAudio.DeviceID = p.DeviceID
-			s.BluetoothAudio.SelectedDeviceID = p.DeviceID
-		}
-		if p.DeviceName != "" {
-			s.BluetoothAudio.DeviceName = p.DeviceName
-		}
-		s.BluetoothAudio.WakeRouteRunning = p.WakeRouteRunning
-		s.BluetoothAudio.Notice = p.Notice
-		s.BluetoothAudio.LastError = p.Error
-		s.BluetoothAudio.HeadsetConflict = p.BluetoothHeadsetConflict
-		s.notifyTrayDirty()
+		s.ApplyBluetoothAudioEvent(p)
 	}
 }
 

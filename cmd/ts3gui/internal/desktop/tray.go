@@ -165,39 +165,53 @@ func (tc *TrayController) buildMenu() *mygo.Menu {
 		},
 	}
 
-	// Quick phone Bluetooth audio toggle
+	// Phone Bluetooth audio quick controls
 	if st.BluetoothAudio.Supported {
 		bt := st.BluetoothAudio
-		btName := st.BluetoothQuickTargetName()
-		if bt.State == store.BTAudioStateConnected || bt.State == store.BTAudioStateConnecting {
+		devName := bt.ActiveDisplayName()
+		items = append(items, mygo.Separator())
+		switch {
+		case bt.State == store.BTAudioStateConnected || bt.State == store.BTAudioStateConnecting:
 			lbl := "断开手机音频"
-			if btName != "" {
-				lbl = "断开手机音频（" + btName + "）"
+			if devName != "" {
+				lbl = "断开手机音频（" + devName + "）"
 			}
-			items = append(items, mygo.Separator(), &mygo.MenuItem{
-				Label: lbl,
+			items = append(items, &mygo.MenuItem{
+				Label:    lbl,
+				Disabled: bt.Busy,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					st.DispatchUI(func() { st.DisconnectBluetoothAudio() })
 				},
 			})
 			if bt.State == store.BTAudioStateConnected {
 				items = append(items, &mygo.MenuItem{
-					Label:    "手机音频无声修复",
-					Disabled: bt.WakeRouteRunning,
+					Label:    "修复手机无声",
+					Disabled: bt.WakeRouteRunning || bt.Busy,
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						st.DispatchUI(func() { st.WakeBluetoothAudioRoute() })
 					},
 				})
 			}
-		} else if bt.SelectedDeviceID != "" || bt.Config.LastDeviceID != "" {
+		case bt.TargetDeviceID() != "":
 			lbl := "连接手机音频"
-			if btName != "" {
-				lbl = "连接手机音频（" + btName + "）"
+			if devName != "" {
+				lbl = "连接手机音频（" + devName + "）"
 			}
-			items = append(items, mygo.Separator(), &mygo.MenuItem{
-				Label: lbl,
+			items = append(items, &mygo.MenuItem{
+				Label:    lbl,
+				Disabled: bt.Busy,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					st.DispatchUI(func() { st.ToggleLastBluetoothAudio() })
+					st.DispatchUI(func() { st.ToggleBluetoothAudio() })
+				},
+			})
+		default:
+			items = append(items, &mygo.MenuItem{
+				Label: "手机蓝牙音频（前往设置）",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if tc.showWin != nil {
+						tc.showWin()
+					}
+					st.DispatchUI(func() { st.Navigate(store.PageAudio) })
 				},
 			})
 		}

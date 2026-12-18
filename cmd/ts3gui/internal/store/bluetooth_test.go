@@ -9,7 +9,7 @@ import (
 	"ts3client/voice/btaudio"
 )
 
-func TestBluetoothAudioStoreRefreshConnectWakeDisconnectAndEvents(t *testing.T) {
+func TestBluetoothAudioStoreActionsAndEventBridge(t *testing.T) {
 	fb := btaudio.NewFakeBackend(
 		btaudio.Device{ID: "bt-mate90", Name: "Mate 90 Pro Max", IsEnabled: true},
 		btaudio.Device{ID: "bt-iphone", Name: "iPhone 16", IsEnabled: true},
@@ -25,7 +25,6 @@ func TestBluetoothAudioStoreRefreshConnectWakeDisconnectAndEvents(t *testing.T) 
 
 	var uiMu sync.Mutex
 	trayDirtyCount := 0
-
 	st := NewAppStore(app)
 	defer st.WaitPrefs()
 	st.Dispatch = func(fn func()) {
@@ -52,48 +51,49 @@ func TestBluetoothAudioStoreRefreshConnectWakeDisconnectAndEvents(t *testing.T) 
 		t.Fatalf("timed out waiting for: %s", desc)
 	}
 
-	// 1. Refresh populates paired devices and selects the first one.
+	// 1. RefreshBluetoothAudio loads paired devices and selects first device.
 	uiMu.Lock()
 	st.RefreshBluetoothAudio()
 	uiMu.Unlock()
 
-	waitUntil("devices refreshed", func() bool {
-		return !st.BluetoothAudio.LoadingDevices &&
+	waitUntil("devices loaded and first phone selected", func() bool {
+		return st.BluetoothAudio.Loaded &&
 			st.BluetoothAudio.Supported &&
 			len(st.BluetoothAudio.Devices) == 2 &&
 			st.BluetoothAudio.SelectedDeviceID == "bt-mate90"
 	})
 
-	// 2. Connect establishes session and updates UI state.
+	// 2. ConnectBluetoothAudio connects and persists last device.
 	uiMu.Lock()
 	st.ConnectBluetoothAudio("bt-mate90")
 	uiMu.Unlock()
 
-	waitUntil("bluetooth audio connected", func() bool {
-		return st.BluetoothAudio.State == BTAudioStateConnected &&
+	waitUntil("connected to Mate 90 Pro Max", func() bool {
+		return !st.BluetoothAudio.Busy &&
+			st.BluetoothAudio.State == BTAudioStateConnected &&
 			st.BluetoothAudio.DeviceID == "bt-mate90" &&
-			st.BluetoothAudio.DeviceName == "Mate 90 Pro Max"
+			st.BluetoothAudio.ActiveDisplayName() == "Mate 90 Pro Max"
 	})
 
-	// 3. Manual wake route ("无声修复") invokes backend WakeAudioRoute.
+	// 3. Manual WakeBluetoothAudioRoute runs and clears WakeRouteRunning.
 	uiMu.Lock()
 	st.WakeBluetoothAudioRoute()
 	uiMu.Unlock()
 
-	waitUntil("manual wake completed", func() bool {
+	waitUntil("manual wake route completed", func() bool {
 		return !st.BluetoothAudio.WakeRouteRunning && fb.WakeCalls() >= 2
 	})
 
-	// 4. Toggle auto wake route preference persists via service.
+	// 4. Toggle auto-wake preference persists to service config.
 	uiMu.Lock()
-	st.SetBluetoothAutoWakeRoute(false)
+	st.SetBluetoothAudioAutoWake(false)
 	uiMu.Unlock()
 
-	waitUntil("auto wake config persisted", func() bool {
+	waitUntil("auto-wake config updated to false", func() bool {
 		return !st.BluetoothAudio.Config.AutoWakeRoute
 	})
 
-	// 5. ApplyEvent updates state and marks tray dirty.
+	// 5. ApplyEvent handles EventBluetoothAudioStateChanged and marks tray dirty.
 	uiMu.Lock()
 	beforeTray := trayDirtyCount
 	st.ApplyEvent(service.Event{
@@ -106,7 +106,7 @@ func TestBluetoothAudioStoreRefreshConnectWakeDisconnectAndEvents(t *testing.T) 
 			Notice:                   "test notice",
 		},
 	})
-	conflict := st.BluetoothAudio.HeadsetConflict
+	conflict := st.BluetoothAudio.BluetoothHeadsetConflict
 	notice := st.BluetoothAudio.Notice
 	afterTray := trayDirtyCount
 	uiMu.Unlock()
@@ -116,12 +116,12 @@ func TestBluetoothAudioStoreRefreshConnectWakeDisconnectAndEvents(t *testing.T) 
 			conflict, notice, beforeTray, afterTray)
 	}
 
-	// 6. Disconnect tears down cleanly.
+	// 6. ToggleBluetoothAudio disconnects when currently connected.
 	uiMu.Lock()
-	st.DisconnectBluetoothAudio()
+	st.ToggleBluetoothAudio()
 	uiMu.Unlock()
 
-	waitUntil("bluetooth audio disconnected", func() bool {
-		return st.BluetoothAudio.State == BTAudioStateDisconnected
+	waitUntil("disconnected via ToggleBluetoothAudio", func() bool {
+		return !st.BluetoothAudio.Busy && st.BluetoothAudio.State == BTAudioStateDisconnected
 	})
 }
