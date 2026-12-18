@@ -15,6 +15,7 @@ func TestUpdateMirrorPrefixValidationAndPersistence(t *testing.T) {
 	defer app.Close()
 
 	st := NewAppStore(app)
+	defer st.WaitPrefs()
 
 	// Reject plain http:// non-localhost mirror prefixes.
 	if st.SaveUpdateMirrorPrefix("http://mirror.example.com/") {
@@ -24,16 +25,14 @@ func TestUpdateMirrorPrefixValidationAndPersistence(t *testing.T) {
 		t.Fatalf("expected empty persisted prefix after rejection, got %q", st.Prefs.UpdateMirrorPrefix)
 	}
 
-	// Accept valid https:// mirror prefix and verify prefs round-trip.
+	// Accept valid https:// mirror prefix and verify async prefs persistence round-trip.
 	if !st.SaveUpdateMirrorPrefix("  https://gh.example.com/  ") {
 		t.Fatal("expected valid https mirror prefix to be accepted")
 	}
 	if st.Prefs.UpdateMirrorPrefix != "https://gh.example.com/" {
 		t.Fatalf("unexpected saved prefix: %q", st.Prefs.UpdateMirrorPrefix)
 	}
-	if err := SaveGUIPrefs(dir, st.Prefs); err != nil {
-		t.Fatalf("SaveGUIPrefs: %v", err)
-	}
+	st.WaitPrefs()
 	loaded := LoadGUIPrefs(dir)
 	if loaded.UpdateMirrorPrefix != "https://gh.example.com/" {
 		t.Fatalf("loaded UpdateMirrorPrefix = %q, want https://gh.example.com/", loaded.UpdateMirrorPrefix)
