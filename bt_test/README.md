@@ -24,25 +24,28 @@ go build -o bt_test.exe .
 # 3. 枚举支持 A2DP Sink 的已配对蓝牙设备
 .\bt_test.exe -list
 
-# 4. 默认单次握手连接（基线对照）
+# 4. 连接第 1 台设备（默认启用 Core Audio 路由唤醒：OpenAsync 成功后自动短暂切换默认输出设备再切回）
 .\bt_test.exe -index 1
 
-# 5. 开启 Windows 11 二次握手策略（首次 OpenAsync 成功后等待 1.2s -> Close -> 自动重新建链）
-.\bt_test.exe -index 1 -double-open
+# 5. 调整路由切换停留时间（默认 250ms；若部分声卡切换较慢可适当拉长到 400ms~500ms）
+.\bt_test.exe -index 1 -bounce-delay 400ms
 
-# 可选：自定义二次握手等待时长（默认 1.2s）或单步超时（默认 15s）
-.\bt_test.exe -index 1 -double-open -double-open-delay 1500ms -op-timeout 20s
+# 6. 对比测试：关闭 Core Audio 路由唤醒
+.\bt_test.exe -index 1 -bounce-audio=false
+
+# 可选：开启二次握手策略（默认关闭）
+.\bt_test.exe -index 1 -double-open=true -reopen-delay 1200ms
 
 # 可选：被动模式（只注册接收端，不主动发起连接，从手机蓝牙列表点选电脑连接）
 .\bt_test.exe -index 1 -passive
 ```
 
-> 整个生命周期（设备枚举、`StartAsync`、`OpenAsync`、二次握手等待与保活监听）均支持按 `Ctrl+C` 随时安全取消并自动执行 `IClosable::Close()` 释放连接。
+> 整个生命周期（设备枚举、`StartAsync`、`OpenAsync`、Core Audio 路由唤醒与保活监听）均支持按 `Ctrl+C` 随时安全取消；即使在路由切换期间中断也会强制恢复原默认输出设备，并执行 `IClosable::Close()` 释放连接。
 
 ## Phase 1 重点验收项
 
 1. **枚举正常**：`-list` 能正确列出已在 Windows 配对的手机设备名及 `DeviceId`。
-2. **建链播放与 Win11 二次握手对比**：对比默认模式与 `-double-open` 在重启程序后的出声表现，确认二次握手是否能规避“显示已连接但需切换输出设备才出声”的问题。
+2. **Core Audio 路由唤醒验证**：使用默认 `-bounce-audio=true` 连续重启程序，验证无需手动打开音量合成器即可稳定出声（注：需系统存在至少 2 个已启用的音频播放设备）。
 3. **与 WeSpeak 并发混音**：同时运行 `WeSpeak.exe` 进行 TeamSpeak 语音通话，验证手机音频与 TS3 语音在电脑耳机中正常叠加、无爆音或崩溃。
 4. **蓝牙耳机冲突观测**：若电脑同时连接蓝牙耳机并在 TS3 开麦（触发 HFP），记录是否出现卡顿或断流，作为 Phase 2 UI 警告提示的实测依据。
 5. **干净退出**：任意阶段按下 `Ctrl+C` 后触发 `IAsyncInfo::Cancel()` / `IClosable::Close()` 与 `Release()`，手机媒体音频通道立即断开，无残留僵尸连接。
