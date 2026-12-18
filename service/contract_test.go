@@ -13,6 +13,7 @@ import (
 	"ts3client/protocol"
 	"ts3client/storage"
 	"ts3client/voice/audio"
+	"ts3client/voice/btaudio"
 )
 
 // TestMyGoBindingContractAndZeroInternalTypeLeak enforces via reflection that:
@@ -106,6 +107,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		&IdentityService{},
 		&BookmarkService{},
 		&AudioDeviceService{},
+		&BluetoothAudioService{},
 		&UpdateService{},
 	}
 
@@ -184,6 +186,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		ClientTalkingChangedEvent{},
 		AudioLevelEvent{},
 		VoiceDeviceEvent{},
+		BluetoothAudioStateChangedEvent{},
 		IdentityMiningProgressEvent{},
 		UpdateProgressEvent{},
 	}
@@ -250,6 +253,10 @@ func TestUnifiedErrorCodeMappingAndFloodRetryHint(t *testing.T) {
 		{"storage_exists", storage.ErrAlreadyExists, ErrCodeAlreadyExists},
 		{"storage_arg", storage.ErrInvalidArgument, ErrCodeInvalidArgument},
 		{"audio_invalidated", audio.ErrDeviceInvalidated, ErrCodeAudioUnavailable},
+		{"bt_not_found", btaudio.ErrDeviceNotFound, ErrCodeNotFound},
+		{"bt_timeout", btaudio.ErrOpenTimedOut, ErrCodeTimeout},
+		{"bt_unsupported", btaudio.ErrUnsupported, ErrCodeBluetoothUnavailable},
+		{"bt_denied", btaudio.ErrOpenDenied, ErrCodeBluetoothUnavailable},
 		{"canceled", context.Canceled, ErrCodeCanceled},
 		{"timeout", context.DeadlineExceeded, ErrCodeTimeout},
 	}

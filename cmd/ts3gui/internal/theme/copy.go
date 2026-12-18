@@ -34,6 +34,8 @@ func FriendlyError(err error) string {
 			return "没有执行此操作的权限"
 		case service.ErrCodeAudioUnavailable:
 			return "未检测到可用音频设备"
+		case service.ErrCodeBluetoothUnavailable:
+			return "手机蓝牙音频当前不可用，请确认系统支持且手机蓝牙已开启并在附近"
 		case service.ErrCodeNotConnected:
 			return "当前未连接到服务器"
 		case service.ErrCodeAlreadyConnected:
@@ -43,7 +45,7 @@ func FriendlyError(err error) string {
 		case service.ErrCodeAlreadyExists:
 			return "名称已存在，请更换其他名称"
 		case service.ErrCodeTimeout:
-			return "连接或操作超时，请检查网络后重试"
+			return "连接或操作超时，请检查网络或蓝牙后重试"
 		case service.ErrCodeCanceled:
 			return "操作已取消"
 		case service.ErrCodeInvalidArgument:

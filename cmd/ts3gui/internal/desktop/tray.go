@@ -165,6 +165,58 @@ func (tc *TrayController) buildMenu() *mygo.Menu {
 		},
 	}
 
+	// Phone Bluetooth audio quick controls
+	if st.BluetoothAudio.Supported {
+		bt := st.BluetoothAudio
+		devName := bt.ActiveDisplayName()
+		items = append(items, mygo.Separator())
+		switch {
+		case bt.State == store.BTAudioStateConnected || bt.State == store.BTAudioStateConnecting:
+			lbl := "断开手机音频"
+			if devName != "" {
+				lbl = "断开手机音频（" + devName + "）"
+			}
+			items = append(items, &mygo.MenuItem{
+				Label:    lbl,
+				Disabled: bt.Busy,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					st.DispatchUI(func() { st.DisconnectBluetoothAudio() })
+				},
+			})
+			if bt.State == store.BTAudioStateConnected {
+				items = append(items, &mygo.MenuItem{
+					Label:    "修复手机无声",
+					Disabled: bt.WakeRouteRunning || bt.Busy,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						st.DispatchUI(func() { st.WakeBluetoothAudioRoute() })
+					},
+				})
+			}
+		case bt.TargetDeviceID() != "":
+			lbl := "连接手机音频"
+			if devName != "" {
+				lbl = "连接手机音频（" + devName + "）"
+			}
+			items = append(items, &mygo.MenuItem{
+				Label:    lbl,
+				Disabled: bt.Busy,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					st.DispatchUI(func() { st.ToggleBluetoothAudio() })
+				},
+			})
+		default:
+			items = append(items, &mygo.MenuItem{
+				Label: "手机蓝牙音频（前往设置）",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if tc.showWin != nil {
+						tc.showWin()
+					}
+					st.DispatchUI(func() { st.Navigate(store.PageAudio) })
+				},
+			})
+		}
+	}
+
 	// Favorite bookmarks submenu
 	if len(st.Bookmarks) > 0 {
 		sub := make([]*mygo.MenuItem, 0, min(8, len(st.Bookmarks)))

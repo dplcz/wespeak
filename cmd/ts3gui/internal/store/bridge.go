@@ -245,7 +245,8 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 				service.EventTextMessage,
 				service.EventPoke,
 				service.EventClientTalkingChanged,
-				service.EventUpdateProgress:
+				service.EventUpdateProgress,
+				service.EventBluetoothAudioStateChanged:
 				if timer != nil {
 					timer.Stop()
 					timer = nil
@@ -772,6 +773,13 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 				s.Update.Phase = UpdatePhaseVerifying
 			}
 		}
+
+	case service.EventBluetoothAudioStateChanged:
+		p, ok := ev.Payload.(service.BluetoothAudioStateChangedEvent)
+		if !ok {
+			return
+		}
+		s.ApplyBluetoothAudioEvent(p)
 	}
 }
 

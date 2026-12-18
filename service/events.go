@@ -31,6 +31,7 @@ const (
 	EventClientTalkingChanged       = "ts3:voice:talking_changed"
 	EventAudioLevel                 = "ts3:voice:audio_level"
 	EventVoiceDevice                = "ts3:voice:device"
+	EventBluetoothAudioStateChanged = "ts3:bluetooth_audio:state_changed"
 	EventIdentityMiningProgress     = "ts3:identity:mining_progress"
 	EventUpdateProgress             = "ts3:update:progress"
 )
@@ -244,6 +245,10 @@ type VoiceDeviceEvent struct {
 	Kind      string         `json:"kind"`
 	Device    AudioDeviceDTO `json:"device"`
 	Error     string         `json:"error,omitempty"`
+}
+
+type BluetoothAudioStateChangedEvent struct {
+	Status BluetoothAudioStatusDTO `json:"status"`
 }
 
 type IdentityMiningProgressEvent struct {
