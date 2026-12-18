@@ -5,74 +5,63 @@ package btaudio
 import (
 	"context"
 	"errors"
-	"fmt"
 	"runtime"
 	"sync"
 	"time"
 )
 
-type comJob struct {
+type workerTask struct {
 	fn   func() error
 	done chan error
 }
 
-// comWorker owns a single OS-locked thread initialized in WinRT MTA
-// (RO_INIT_MULTITHREADED). All WinRT and Core Audio COM operations for btaudio
-// are serialized onto this thread so they never collide with the GUI STA thread
-// or WASAPI real-time audio threads.
+// comWorker runs all WinRT and Core Audio COM calls on a single dedicated OS
+// thread initialized with RO_INIT_MULTITHREADED, isolating Bluetooth COM state
+// from the GUI main thread and WASAPI audio threads.
 type comWorker struct {
-	mu      sync.Mutex
-	started bool
-	closed  bool
-	initErr error
-
-	jobs    chan comJob
-	closing chan struct{}
-	stopped chan struct{}
-	wg      sync.WaitGroup
+	tasks  chan workerTask
+	stopCh chan struct{}
+	doneCh chan struct{}
 }
 
-func newCOMWorker() *comWorker {
-	return &comWorker{
-		jobs:    make(chan comJob),
-		closing: make(chan struct{}),
-		stopped: make(chan struct{}),
+func startCOMWorker() (*comWorker, error) {
+	w := &comWorker{
+		tasks:  make(chan workerTask),
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
 	}
-}
-
-// ensureStartedLocked lazily spawns the dedicated COM OS thread on first use.
-// Caller must hold w.mu.
-func (w *comWorker) ensureStartedLocked() error {
-	if w.started {
-		return w.initErr
-	}
-	ready := make(chan error, 1)
-	w.started = true
+	initCh := make(chan error, 1)
 
 	go func() {
-		defer close(w.stopped)
+		defer close(w.doneCh)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
 		cleanup, err := initWinRT()
-		ready <- err
 		if err != nil {
+			initCh <- err
 			return
 		}
 		defer cleanup()
+		initCh <- nil
 
-		for job := range w.jobs {
-			job.done <- job.fn()
+		for {
+			select {
+			case <-w.stopCh:
+				return
+			case task := <-w.tasks:
+				task.done <- task.fn()
+			}
 		}
 	}()
 
-	w.initErr = <-ready
-	return w.initErr
+	if err := <-initCh; err != nil {
+		<-w.doneCh
+		return nil, err
+	}
+	return w, nil
 }
 
-// do executes fn synchronously on the dedicated COM thread.
-// Once accepted by the worker, do always waits for fn to finish so COM cleanup
-// completes before returning; long-running fn should observe ctx.Done() internally.
 func (w *comWorker) do(ctx context.Context, fn func() error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -80,90 +69,82 @@ func (w *comWorker) do(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return ErrClosed
-	}
-	if err := w.ensureStartedLocked(); err != nil {
-		w.mu.Unlock()
-		return err
-	}
-	w.wg.Add(1)
-	w.mu.Unlock()
-	defer w.wg.Done()
-
-	job := comJob{
+	task := workerTask{
 		fn:   fn,
 		done: make(chan error, 1),
 	}
-
 	select {
+	case <-w.stopCh:
+		return ErrClosed
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-w.closing:
-		return ErrClosed
-	case w.jobs <- job:
+	case w.tasks <- task:
 	}
 
-	return <-job.done
+	// Once accepted by the COM thread, always wait for fn to finish so COM
+	// objects are cleaned up cleanly on the worker thread (fn itself observes ctx).
+	return <-task.done
 }
 
-func (w *comWorker) close() {
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return
-	}
-	w.closed = true
-	started := w.started
-	close(w.closing)
-	w.mu.Unlock()
-
-	// Wait for all in-flight do() calls to complete before shutting down the loop.
-	w.wg.Wait()
-
-	if started {
-		close(w.jobs)
-		<-w.stopped
-	}
+func (w *comWorker) stop() {
+	close(w.stopCh)
+	<-w.doneCh
 }
 
 type windowsBackend struct {
-	worker *comWorker
-
-	supportedOnce sync.Once
-	supported     bool
-
-	mu       sync.Mutex
-	closed   bool
-	sessions map[*windowsSession]struct{}
+	mu        sync.Mutex
+	worker    *comWorker
+	closed    bool
+	closeDone chan struct{}
+	sessions  map[*windowsSession]struct{}
+	inflight  sync.WaitGroup
 }
 
-func newPlatformBackend() Backend {
+// NewSystemBackend returns the Windows WinRT A2DP Sink backend.
+// The underlying COM worker thread is started lazily on first operation and
+// torn down cleanly when Close() is called.
+func NewSystemBackend() Backend {
 	return &windowsBackend{
-		worker:   newCOMWorker(),
-		sessions: make(map[*windowsSession]struct{}),
+		closeDone: make(chan struct{}),
+		sessions:  make(map[*windowsSession]struct{}),
 	}
 }
 
 func (b *windowsBackend) Supported() bool {
-	b.supportedOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		err := b.worker.do(ctx, func() error {
-			_, err := getAudioPlaybackSelector()
-			return err
-		})
-		b.supported = err == nil
-	})
-	return b.supported
+	return true
+}
+
+func (b *windowsBackend) beginOp() (*comWorker, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.closed {
+		return nil, ErrClosed
+	}
+	if b.worker == nil {
+		w, err := startCOMWorker()
+		if err != nil {
+			return nil, err
+		}
+		b.worker = w
+	}
+	b.inflight.Add(1)
+	return b.worker, nil
+}
+
+func (b *windowsBackend) endOp() {
+	b.inflight.Done()
 }
 
 func (b *windowsBackend) ListDevices(ctx context.Context) ([]Device, error) {
+	w, err := b.beginOp()
+	if err != nil {
+		return nil, err
+	}
+	defer b.endOp()
+
 	var devices []Device
-	err := b.worker.do(ctx, func() error {
+	err = w.do(ctx, func() error {
 		var listErr error
 		devices, listErr = listAudioPlaybackDevices(ctx)
 		return listErr
@@ -176,63 +157,47 @@ func (b *windowsBackend) ListDevices(ctx context.Context) ([]Device, error) {
 
 func (b *windowsBackend) Connect(ctx context.Context, deviceID string, opts ConnectOptions) (Session, error) {
 	if deviceID == "" {
-		return nil, fmt.Errorf("%w: empty device ID", ErrDeviceNotFound)
+		return nil, ErrDeviceNotFound
+	}
+	opTimeout := opts.OpTimeout
+	if opTimeout <= 0 {
+		opTimeout = DefaultOpTimeout
 	}
 
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return nil, ErrClosed
+	w, err := b.beginOp()
+	if err != nil {
+		return nil, err
 	}
-	b.mu.Unlock()
+	defer b.endOp()
 
 	var conn *playbackConnection
-	var wakeWarn error
-
-	err := b.worker.do(ctx, func() error {
-		c, err := tryCreateConnection(deviceID)
-		if err != nil {
-			return err
+	err = w.do(ctx, func() error {
+		c, createErr := tryCreateConnection(deviceID)
+		if createErr != nil {
+			return createErr
 		}
 
-		if err := c.startAsync(ctx); err != nil {
+		startCtx, startCancel := context.WithTimeout(ctx, opTimeout)
+		startErr := c.startAsync(startCtx)
+		startCancel()
+		if startErr != nil {
 			_ = c.close()
-			return err
+			return startErr
 		}
 
 		if !opts.Passive {
-			res, err := c.openAsync(ctx)
-			if err != nil {
+			openCtx, openCancel := context.WithTimeout(ctx, opTimeout)
+			res, openErr := c.openAsync(openCtx)
+			openCancel()
+			if openErr != nil {
 				_ = c.close()
-				return err
+				return openErr
 			}
 			if res.Status != OpenStatusSuccess {
 				_ = c.close()
-				switch res.Status {
-				case OpenStatusRequestTimedOut:
-					return fmt.Errorf("%w (extended=%s)", ErrOpenTimedOut, formatHRESULT(res.ExtendedError))
-				case OpenStatusDeniedBySystem:
-					return fmt.Errorf("%w (extended=%s)", ErrOpenDenied, formatHRESULT(res.ExtendedError))
-				default:
-					return fmt.Errorf("%w: status=%s extended=%s", ErrOpenFailed, res.Status, formatHRESULT(res.ExtendedError))
-				}
-			}
-
-			if opts.AutoWakeRoute {
-				mode := opts.WakeRouteMode
-				if mode == "" {
-					mode = RouteBounceSession
-				}
-				delay := opts.WakeDelay
-				if delay <= 0 {
-					delay = DefaultWakeDelay
-				}
-				if wErr := wakeAudioRouteOnCOMThread(ctx, opts.DeviceName, mode, delay); wErr != nil {
-					if ctx.Err() != nil && errors.Is(wErr, context.Canceled) {
-						_ = c.close()
-						return wErr
-					}
-					wakeWarn = wErr
+				return &OpenError{
+					Status:        res.Status,
+					ExtendedError: res.ExtendedError,
 				}
 			}
 		}
@@ -246,62 +211,60 @@ func (b *windowsBackend) Connect(ctx context.Context, deviceID string, opts Conn
 
 	sess := &windowsSession{
 		backend:    b,
-		worker:     b.worker,
-		conn:       conn,
 		deviceID:   deviceID,
 		deviceName: opts.DeviceName,
-		wakeWarn:   wakeWarn,
+		conn:       conn,
 	}
 
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		_ = sess.Close()
-		return nil, ErrClosed
-	}
 	b.sessions[sess] = struct{}{}
 	b.mu.Unlock()
 
 	return sess, nil
 }
 
-func (b *windowsBackend) unregisterSession(s *windowsSession) {
-	b.mu.Lock()
-	delete(b.sessions, s)
-	b.mu.Unlock()
-}
-
 func (b *windowsBackend) Close() error {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
+		<-b.closeDone
 		return nil
 	}
 	b.closed = true
-	active := make([]*windowsSession, 0, len(b.sessions))
+	b.mu.Unlock()
+
+	defer close(b.closeDone)
+
+	// Wait for all in-flight operations to finish before closing sessions and
+	// stopping the COM worker thread.
+	b.inflight.Wait()
+
+	b.mu.Lock()
+	worker := b.worker
+	b.worker = nil
+	sessions := make([]*windowsSession, 0, len(b.sessions))
 	for s := range b.sessions {
-		active = append(active, s)
+		sessions = append(sessions, s)
 	}
 	clear(b.sessions)
 	b.mu.Unlock()
 
 	var firstErr error
-	for _, s := range active {
-		if err := s.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	if worker != nil {
+		for _, s := range sessions {
+			if err := s.closeOnWorker(worker); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+		worker.stop()
 	}
-
-	b.worker.close()
 	return firstErr
 }
 
 type windowsSession struct {
 	backend    *windowsBackend
-	worker     *comWorker
 	deviceID   string
 	deviceName string
-	wakeWarn   error
 
 	mu     sync.Mutex
 	conn   *playbackConnection
@@ -316,52 +279,89 @@ func (s *windowsSession) DeviceName() string {
 	return s.deviceName
 }
 
-func (s *windowsSession) WakeWarning() error {
-	return s.wakeWarn
-}
-
 func (s *windowsSession) State(ctx context.Context) (ConnectionState, error) {
+	w, err := s.backend.beginOp()
+	if err != nil {
+		return StateClosed, err
+	}
+	defer s.backend.endOp()
+
 	s.mu.Lock()
 	if s.closed || s.conn == nil {
 		s.mu.Unlock()
-		return StateDisconnected, ErrClosed
+		return StateClosed, ErrClosed
 	}
 	conn := s.conn
 	s.mu.Unlock()
 
 	var st ConnectionState
-	err := s.worker.do(ctx, func() error {
-		var stateErr error
-		st, stateErr = conn.state()
-		return stateErr
+	err = w.do(ctx, func() error {
+		var stErr error
+		st, stErr = conn.state()
+		return stErr
 	})
-	if err != nil {
-		return StateDisconnected, err
-	}
-	return st, nil
+	return st, err
 }
 
-func (s *windowsSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) error {
-	s.mu.Lock()
-	if s.closed || s.conn == nil {
-		s.mu.Unlock()
-		return ErrClosed
-	}
-	s.mu.Unlock()
-
+func (s *windowsSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) (RouteBounceResult, error) {
 	if mode == "" {
 		mode = RouteBounceSession
 	}
-	if delay <= 0 {
-		delay = DefaultWakeDelay
+	if mode == RouteBounceNone {
+		return RouteBounceResult{Mode: RouteBounceNone}, nil
 	}
 
-	return s.worker.do(ctx, func() error {
-		return wakeAudioRouteOnCOMThread(ctx, s.deviceName, mode, delay)
+	w, err := s.backend.beginOp()
+	if err != nil {
+		return RouteBounceResult{Mode: mode}, err
+	}
+	defer s.backend.endOp()
+
+	s.mu.Lock()
+	if s.closed || s.conn == nil {
+		s.mu.Unlock()
+		return RouteBounceResult{Mode: mode}, ErrClosed
+	}
+	targetName := s.deviceName
+	if targetName == "" {
+		targetName = s.deviceID
+	}
+	s.mu.Unlock()
+
+	if delay <= 0 {
+		delay = DefaultRouteBounceDelay
+	}
+
+	var res RouteBounceResult
+	err = w.do(ctx, func() error {
+		var wakeErr error
+		res, wakeErr = wakeAudioRoute(ctx, targetName, mode, delay)
+		return wakeErr
 	})
+	return res, err
 }
 
 func (s *windowsSession) Close() error {
+	w, err := s.backend.beginOp()
+	if err != nil {
+		if errors.Is(err, ErrClosed) {
+			// Backend.Close() owns tearing down all remaining sessions; wait for it
+			// to finish so Close() guarantees the session is closed upon return.
+			<-s.backend.closeDone
+			return nil
+		}
+		return err
+	}
+	defer s.backend.endOp()
+
+	s.backend.mu.Lock()
+	delete(s.backend.sessions, s)
+	s.backend.mu.Unlock()
+
+	return s.closeOnWorker(w)
+}
+
+func (s *windowsSession) closeOnWorker(w *comWorker) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -372,31 +372,10 @@ func (s *windowsSession) Close() error {
 	s.conn = nil
 	s.mu.Unlock()
 
-	if s.backend != nil {
-		s.backend.unregisterSession(s)
-	}
 	if conn == nil {
 		return nil
 	}
-
-	// Always use Background context so IClosable::Close() is never skipped on cancel.
-	return s.worker.do(context.Background(), func() error {
+	return w.do(context.Background(), func() error {
 		return conn.close()
 	})
-}
-
-func wakeAudioRouteOnCOMThread(ctx context.Context, deviceName string, mode RouteBounceMode, delay time.Duration) error {
-	switch mode {
-	case RouteBounceSession:
-		_, _, err := bounceSessionAudioEndpoint(ctx, deviceName, delay)
-		return err
-	case RouteBounceGlobal:
-		_, _, err := bounceDefaultAudioEndpoint(ctx, delay)
-		return err
-	case RouteBounceNone:
-		return nil
-	default:
-		_, _, err := bounceSessionAudioEndpoint(ctx, deviceName, delay)
-		return err
-	}
 }

@@ -90,7 +90,7 @@ type comObject struct {
 
 func (o *comObject) queryInterface(iid *guid) (*comObject, error) {
 	if o == nil {
-		return nil, errors.New("winrt: nil COM object")
+		return nil, errors.New("btaudio: nil COM object")
 	}
 	var out *comObject
 	r1, _, _ := syscall.SyscallN(
@@ -151,7 +151,6 @@ func (h hstring) toGoString() string {
 	if rawPtr == 0 || length == 0 {
 		return ""
 	}
-	// Copy via RtlMoveMemory into a Go-owned slice to stay go vet / checkptr clean.
 	buf := make([]uint16, length)
 	_, _, _ = procRtlMoveMemory.Call(
 		uintptr(unsafe.Pointer(&buf[0])),
@@ -162,8 +161,8 @@ func (h hstring) toGoString() string {
 }
 
 // initWinRT initializes the Windows Runtime on the calling OS thread (MTA).
-// Caller must lock the goroutine to the OS thread (runtime.LockOSThread)
-// and invoke cleanup before unlocking.
+// Caller must keep the goroutine locked via runtime.LockOSThread() and invoke
+// cleanup before unlocking.
 func initWinRT() (cleanup func(), err error) {
 	for _, p := range []*syscall.LazyProc{
 		procRoInitialize,
@@ -209,7 +208,7 @@ func getActivationFactory(className string, iid *guid) (*comObject, error) {
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
 		if hr == hresultClassNotReg && className == classAudioPlaybackConnection {
-			return nil, fmt.Errorf("%w: AudioPlaybackConnection not registered (%s); requires Windows 10 2004+", ErrUnsupported, formatHRESULT(hr))
+			return nil, fmt.Errorf("%w: AudioPlaybackConnection not registered (%s); Windows 10 2004 (Build 19041) or newer required", ErrUnsupported, formatHRESULT(hr))
 		}
 		return nil, fmt.Errorf("RoGetActivationFactory(%s) failed: %s", className, formatHRESULT(hr))
 	}
@@ -243,7 +242,7 @@ func listAudioPlaybackDevices(ctx context.Context) ([]Device, error) {
 		return nil, err
 	}
 	if selector == "" {
-		return nil, errors.New("AudioPlaybackConnection.GetDeviceSelector returned empty string")
+		return nil, errors.New("btaudio: AudioPlaybackConnection.GetDeviceSelector returned empty string")
 	}
 
 	statics, err := getActivationFactory(classDeviceInformation, &iidIDeviceInformationStatics)
@@ -361,7 +360,6 @@ func readDeviceInfo(item *comObject) (Device, error) {
 }
 
 // waitAsyncInfo polls IAsyncInfo.Status until completion or context cancellation.
-// Polling avoids Go syscall.NewCallback cross-thread WinRT delegate traps.
 func waitAsyncInfo(ctx context.Context, asyncObj *comObject) error {
 	info, err := asyncObj.queryInterface(&iidIAsyncInfo)
 	if err != nil {
@@ -425,7 +423,7 @@ func closeAsyncInfo(asyncObj *comObject) {
 }
 
 type openResult struct {
-	Status        OpenStatus
+	Status        OpenResultStatus
 	ExtendedError int32
 }
 
@@ -481,7 +479,7 @@ func (c *playbackConnection) startAsync(ctx context.Context) error {
 		return fmt.Errorf("AudioPlaybackConnection.StartAsync failed: %s", formatHRESULT(hr))
 	}
 	if asyncAct == nil {
-		return errors.New("AudioPlaybackConnection.StartAsync returned nil IAsyncAction")
+		return errors.New("btaudio: StartAsync returned nil IAsyncAction")
 	}
 	defer asyncAct.release()
 	defer closeAsyncInfo(asyncAct)
@@ -513,7 +511,7 @@ func (c *playbackConnection) openAsync(ctx context.Context) (openResult, error) 
 		return openResult{}, fmt.Errorf("AudioPlaybackConnection.OpenAsync failed: %s", formatHRESULT(hr))
 	}
 	if asyncOp == nil {
-		return openResult{}, errors.New("AudioPlaybackConnection.OpenAsync returned nil IAsyncOperation")
+		return openResult{}, errors.New("btaudio: OpenAsync returned nil IAsyncOperation")
 	}
 	defer asyncOp.release()
 	defer closeAsyncInfo(asyncOp)
@@ -533,16 +531,13 @@ func (c *playbackConnection) openAsync(ctx context.Context) (openResult, error) 
 		return openResult{}, fmt.Errorf("AudioPlaybackConnection.OpenAsync GetResults failed: %s", formatHRESULT(hr))
 	}
 	if resObj == nil {
-		return openResult{}, errors.New("AudioPlaybackConnection.OpenAsync returned nil result")
+		return openResult{}, errors.New("btaudio: OpenAsync returned nil result")
 	}
 	defer resObj.release()
-	return readOpenResult(resObj)
-}
 
-func readOpenResult(resObj *comObject) (openResult, error) {
 	var status int32
 	// IAudioPlaybackConnectionOpenResult::get_Status (vtable slot 6)
-	r1, _, _ := syscall.SyscallN(
+	r1, _, _ = syscall.SyscallN(
 		resObj.vtbl[6],
 		uintptr(unsafe.Pointer(resObj)),
 		uintptr(unsafe.Pointer(&status)),
@@ -563,14 +558,14 @@ func readOpenResult(resObj *comObject) (openResult, error) {
 	}
 
 	return openResult{
-		Status:        OpenStatus(status),
+		Status:        OpenResultStatus(status),
 		ExtendedError: extErr,
 	}, nil
 }
 
 func (c *playbackConnection) state() (ConnectionState, error) {
 	if c == nil || c.obj == nil {
-		return StateDisconnected, ErrClosed
+		return StateClosed, ErrClosed
 	}
 	var st int32
 	// IAudioPlaybackConnection::get_State (vtable slot 9)
@@ -580,7 +575,7 @@ func (c *playbackConnection) state() (ConnectionState, error) {
 		uintptr(unsafe.Pointer(&st)),
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
-		return StateDisconnected, fmt.Errorf("AudioPlaybackConnection.get_State failed: %s", formatHRESULT(hr))
+		return StateClosed, fmt.Errorf("AudioPlaybackConnection.get_State failed: %s", formatHRESULT(hr))
 	}
 	return ConnectionState(st), nil
 }

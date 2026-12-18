@@ -6,22 +6,24 @@ import "context"
 
 type stubBackend struct{}
 
-func newPlatformBackend() Backend {
+// NewSystemBackend returns a non-Windows placeholder backend that reports
+// Supported() == false and returns ErrUnsupported for device operations.
+func NewSystemBackend() Backend {
 	return &stubBackend{}
 }
 
-func (s *stubBackend) Supported() bool {
+func (*stubBackend) Supported() bool {
 	return false
 }
 
-func (s *stubBackend) ListDevices(context.Context) ([]Device, error) {
+func (*stubBackend) ListDevices(context.Context) ([]Device, error) {
 	return nil, ErrUnsupported
 }
 
-func (s *stubBackend) Connect(context.Context, string, ConnectOptions) (Session, error) {
+func (*stubBackend) Connect(context.Context, string, ConnectOptions) (Session, error) {
 	return nil, ErrUnsupported
 }
 
-func (s *stubBackend) Close() error {
+func (*stubBackend) Close() error {
 	return nil
 }

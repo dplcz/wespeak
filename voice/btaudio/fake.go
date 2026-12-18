@@ -2,85 +2,137 @@ package btaudio
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"sync"
 	"time"
 )
 
-// FakeBackend is an in-memory, thread-safe Backend implementation for offline
-// unit tests in voice/btaudio and service layers.
+// FakeBackend is a thread-safe in-memory Backend implementation for offline
+// unit tests in voice/btaudio and service.
 type FakeBackend struct {
-	mu sync.Mutex
-
-	Unsupported  bool
-	Devices      []Device
-	ListErr      error
-	ConnectErr   error
-	WakeErr      error
-	ConnectDelay time.Duration
-
+	mu           sync.Mutex
+	unsupported  bool
 	closed       bool
-	sessions     map[string]*FakeSession
-	ConnectCalls int
-	WakeCalls    int
-	CloseCalls   int
-	LastWakeMode RouteBounceMode
-	LastWakeWait time.Duration
+	devices      []Device
+	listErr      error
+	connectErr   error
+	stateErr     error
+	wakeErr      error
+	closeErr     error
+	connectDelay time.Duration
+	wakeDelay    time.Duration
+
+	connectCalls int
+	wakeCalls    int
+	sessions     []*FakeSession
 }
 
-// NewFakeBackend creates a FakeBackend pre-populated with the given paired devices.
+// NewFakeBackend creates a FakeBackend pre-populated with the given devices.
 func NewFakeBackend(devices ...Device) *FakeBackend {
-	copied := make([]Device, len(devices))
-	copy(copied, devices)
-	return &FakeBackend{
-		Devices:  copied,
-		sessions: make(map[string]*FakeSession),
-	}
+	copied := append([]Device(nil), devices...)
+	return &FakeBackend{devices: copied}
+}
+
+func (f *FakeBackend) SetUnsupported(v bool) {
+	f.mu.Lock()
+	f.unsupported = v
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetDevices(devices ...Device) {
+	f.mu.Lock()
+	f.devices = append([]Device(nil), devices...)
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetListErr(err error) {
+	f.mu.Lock()
+	f.listErr = err
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetConnectErr(err error) {
+	f.mu.Lock()
+	f.connectErr = err
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetWakeErr(err error) {
+	f.mu.Lock()
+	f.wakeErr = err
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetStateErr(err error) {
+	f.mu.Lock()
+	f.stateErr = err
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetCloseErr(err error) {
+	f.mu.Lock()
+	f.closeErr = err
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) SetDelays(connectDelay, wakeDelay time.Duration) {
+	f.mu.Lock()
+	f.connectDelay = connectDelay
+	f.wakeDelay = wakeDelay
+	f.mu.Unlock()
+}
+
+func (f *FakeBackend) ConnectCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connectCalls
+}
+
+func (f *FakeBackend) WakeCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.wakeCalls
 }
 
 func (f *FakeBackend) Supported() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return !f.Unsupported
+	return !f.unsupported
 }
 
 func (f *FakeBackend) ListDevices(ctx context.Context) ([]Device, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-
 	if f.closed {
 		return nil, ErrClosed
 	}
-	if f.Unsupported {
+	if f.unsupported {
 		return nil, ErrUnsupported
 	}
-	if f.ListErr != nil {
-		return nil, f.ListErr
+	if f.listErr != nil {
+		return nil, f.listErr
 	}
-	out := make([]Device, len(f.Devices))
-	copy(out, f.Devices)
-	return out, nil
+	return append([]Device(nil), f.devices...), nil
 }
 
 func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts ConnectOptions) (Session, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if f.Unsupported {
+	if f.unsupported {
 		f.mu.Unlock()
 		return nil, ErrUnsupported
 	}
-	delay := f.ConnectDelay
+	delay := f.connectDelay
 	f.mu.Unlock()
 
 	if delay > 0 {
@@ -91,86 +143,48 @@ func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts Connect
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
+	} else if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-
 	if f.closed {
 		return nil, ErrClosed
 	}
-	f.ConnectCalls++
-	if f.ConnectErr != nil {
-		return nil, f.ConnectErr
+	f.connectCalls++
+	if f.connectErr != nil {
+		return nil, f.connectErr
 	}
 
 	var matched *Device
-	for i := range f.Devices {
-		if f.Devices[i].ID == deviceID {
-			matched = &f.Devices[i]
+	for i := range f.devices {
+		if f.devices[i].ID == deviceID {
+			matched = &f.devices[i]
 			break
 		}
 	}
 	if matched == nil {
-		return nil, fmt.Errorf("%w: %s", ErrDeviceNotFound, deviceID)
+		return nil, ErrDeviceNotFound
 	}
 
 	name := opts.DeviceName
 	if name == "" {
 		name = matched.Name
 	}
-
-	state := StateConnected
+	initialState := StateOpened
 	if opts.Passive {
-		state = StateDisconnected
-	}
-
-	var wakeWarn error
-	if !opts.Passive && opts.AutoWakeRoute {
-		mode := opts.WakeRouteMode
-		if mode == "" {
-			mode = RouteBounceSession
-		}
-		wakeDelay := opts.WakeDelay
-		if wakeDelay <= 0 {
-			wakeDelay = DefaultWakeDelay
-		}
-		if mode != RouteBounceNone {
-			f.WakeCalls++
-			f.LastWakeMode = mode
-			f.LastWakeWait = wakeDelay
-			if f.WakeErr != nil {
-				if ctx.Err() != nil && errors.Is(f.WakeErr, context.Canceled) {
-					return nil, f.WakeErr
-				}
-				wakeWarn = f.WakeErr
-			}
-		}
+		initialState = StateClosed
 	}
 
 	sess := &FakeSession{
 		backend:    f,
 		deviceID:   deviceID,
 		deviceName: name,
-		state:      state,
-		wakeWarn:   wakeWarn,
+		state:      initialState,
 	}
-	f.sessions[deviceID] = sess
+	f.sessions = append(f.sessions, sess)
 	return sess, nil
-}
-
-// SimulateDisconnect transitions an active fake session to StateDisconnected,
-// simulating a remote phone disconnect or Bluetooth range drop.
-func (f *FakeBackend) SimulateDisconnect(deviceID string) {
-	f.mu.Lock()
-	sess := f.sessions[deviceID]
-	f.mu.Unlock()
-	if sess == nil {
-		return
-	}
-	sess.mu.Lock()
-	sess.state = StateDisconnected
-	sess.mu.Unlock()
 }
 
 func (f *FakeBackend) Close() error {
@@ -180,26 +194,21 @@ func (f *FakeBackend) Close() error {
 		return nil
 	}
 	f.closed = true
-	f.CloseCalls++
-	active := make([]*FakeSession, 0, len(f.sessions))
-	for _, s := range f.sessions {
-		active = append(active, s)
-	}
-	clear(f.sessions)
+	sessions := append([]*FakeSession(nil), f.sessions...)
+	closeErr := f.closeErr
 	f.mu.Unlock()
 
-	for _, s := range active {
+	for _, s := range sessions {
 		_ = s.Close()
 	}
-	return nil
+	return closeErr
 }
 
-// FakeSession is the in-memory Session returned by FakeBackend.
+// FakeSession is an in-memory Session created by FakeBackend.
 type FakeSession struct {
 	backend    *FakeBackend
 	deviceID   string
 	deviceName string
-	wakeWarn   error
 
 	mu     sync.Mutex
 	state  ConnectionState
@@ -208,47 +217,92 @@ type FakeSession struct {
 
 func (s *FakeSession) DeviceID() string   { return s.deviceID }
 func (s *FakeSession) DeviceName() string { return s.deviceName }
-func (s *FakeSession) WakeWarning() error { return s.wakeWarn }
 
-func (s *FakeSession) State(ctx context.Context) (ConnectionState, error) {
-	if err := ctx.Err(); err != nil {
-		return StateDisconnected, err
-	}
+// SetState simulates an external state change (e.g. phone disconnected or reconnected).
+func (s *FakeSession) SetState(st ConnectionState) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return StateDisconnected, ErrClosed
-	}
-	return s.state, nil
+	s.state = st
+	s.mu.Unlock()
 }
 
-func (s *FakeSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (s *FakeSession) IsClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *FakeSession) State(ctx context.Context) (ConnectionState, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return StateClosed, err
+		}
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return ErrClosed
+		return StateClosed, ErrClosed
 	}
+	st := s.state
 	s.mu.Unlock()
 
+	s.backend.mu.Lock()
+	stateErr := s.backend.stateErr
+	s.backend.mu.Unlock()
+	if stateErr != nil {
+		return StateClosed, stateErr
+	}
+	return st, nil
+}
+
+func (s *FakeSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) (RouteBounceResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if mode == "" {
 		mode = RouteBounceSession
 	}
-	if delay <= 0 {
-		delay = DefaultWakeDelay
-	}
 	if mode == RouteBounceNone {
-		return nil
+		return RouteBounceResult{Mode: RouteBounceNone}, nil
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return RouteBounceResult{Mode: mode}, ErrClosed
+	}
+	name := s.deviceName
+	s.mu.Unlock()
+
 	s.backend.mu.Lock()
-	defer s.backend.mu.Unlock()
-	s.backend.WakeCalls++
-	s.backend.LastWakeMode = mode
-	s.backend.LastWakeWait = delay
-	return s.backend.WakeErr
+	wakeDelay := s.backend.wakeDelay
+	wakeErr := s.backend.wakeErr
+	s.backend.wakeCalls++
+	s.backend.mu.Unlock()
+
+	if wakeDelay > 0 {
+		timer := time.NewTimer(wakeDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return RouteBounceResult{Mode: mode}, ctx.Err()
+		case <-timer.C:
+		}
+	} else if err := ctx.Err(); err != nil {
+		return RouteBounceResult{Mode: mode}, err
+	}
+
+	if wakeErr != nil {
+		return RouteBounceResult{Mode: mode}, wakeErr
+	}
+	return RouteBounceResult{
+		Mode: mode,
+		MatchedSession: AudioSessionInfo{
+			PID:         4242,
+			DisplayName: name + " A2DP SNK",
+		},
+		OriginalEndpointID:  "fake-default-endpoint",
+		AlternateEndpointID: "fake-alt-endpoint",
+	}, nil
 }
 
 func (s *FakeSession) Close() error {
@@ -258,13 +312,7 @@ func (s *FakeSession) Close() error {
 		return nil
 	}
 	s.closed = true
-	s.state = StateDisconnected
+	s.state = StateClosed
 	s.mu.Unlock()
-
-	s.backend.mu.Lock()
-	if cur, ok := s.backend.sessions[s.deviceID]; ok && cur == s {
-		delete(s.backend.sessions, s.deviceID)
-	}
-	s.backend.mu.Unlock()
 	return nil
 }

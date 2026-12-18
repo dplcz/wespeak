@@ -1,3 +1,11 @@
+// Package btaudio provides a pure-Go, zero-CGO abstraction for hosting a
+// Bluetooth A2DP Sink audio playback receiver on the local machine.
+//
+// On Windows 10 (2004 / Build 19041) and Windows 11, it uses WinRT
+// Windows.Media.Audio.AudioPlaybackConnection on a dedicated MTA COM worker
+// thread, plus an optional non-fatal per-session Core Audio route wake-up
+// workaround for Windows 11 A2DP Sink routing quirks. Non-Windows platforms
+// compile cleanly with an unsupported stub.
 package btaudio
 
 import (
@@ -8,66 +16,65 @@ import (
 	"time"
 )
 
-// DefaultWakeDelay is the default settle time used when bouncing the audio
-// output route on Windows 11 to wake the A2DP Sink rendering pipeline.
-const DefaultWakeDelay = 250 * time.Millisecond
-
+// Sentinel errors returned by Backend and Session implementations.
 var (
-	// ErrUnsupported indicates the current platform or OS build does not support
-	// Bluetooth A2DP Sink playback connections.
-	ErrUnsupported = errors.New("btaudio: not supported on this platform")
-
+	// ErrUnsupported indicates the current OS or runtime does not support A2DP Sink hosting.
+	ErrUnsupported = errors.New("btaudio: Bluetooth A2DP Sink is not supported on this platform")
 	// ErrClosed indicates the backend or session has already been closed.
-	ErrClosed = errors.New("btaudio: closed")
-
+	ErrClosed = errors.New("btaudio: connection or backend is closed")
 	// ErrDeviceNotFound indicates the requested paired Bluetooth device ID could not be found.
-	ErrDeviceNotFound = errors.New("btaudio: device not found")
-
+	ErrDeviceNotFound = errors.New("btaudio: Bluetooth device not found")
 	// ErrOpenTimedOut indicates the remote Bluetooth device did not respond in time.
-	ErrOpenTimedOut = errors.New("btaudio: open request timed out")
-
-	// ErrOpenDenied indicates the operating system denied opening the A2DP Sink channel.
-	ErrOpenDenied = errors.New("btaudio: open request denied by system")
-
-	// ErrOpenFailed indicates an unspecified failure when opening the A2DP Sink channel.
-	ErrOpenFailed = errors.New("btaudio: open request failed")
-
-	// ErrRouteBounceSkipped indicates the optional Windows audio route wake-up
-	// could not be executed (for example, only 1 active playback device exists).
-	// Callers should treat this as a non-fatal warning rather than a connection error.
+	ErrOpenTimedOut = errors.New("btaudio: Bluetooth audio connection open timed out")
+	// ErrOpenDenied indicates the operating system denied opening the audio playback connection.
+	ErrOpenDenied = errors.New("btaudio: Bluetooth audio connection denied by system")
+	// ErrOpenFailed indicates opening the audio playback connection failed for another reason.
+	ErrOpenFailed = errors.New("btaudio: Bluetooth audio connection open failed")
+	// ErrRouteBounceSkipped indicates the non-fatal audio route wake-up could not run
+	// (e.g. only 1 active playback endpoint exists or the internal policy API is unavailable).
 	ErrRouteBounceSkipped = errors.New("btaudio: audio route wake-up skipped")
+	// ErrSessionNotFound indicates the A2DP Sink WASAPI render session could not be located.
+	ErrSessionNotFound = errors.New("btaudio: A2DP Sink audio session not found")
 )
 
-// ConnectionState represents the current state of an A2DP Sink playback session.
+// DefaultRouteBounceDelay is the default settle duration used when waking the
+// Windows 11 A2DP Sink audio rendering route.
+const DefaultRouteBounceDelay = 250 * time.Millisecond
+
+// DefaultOpTimeout is the default timeout for StartAsync / OpenAsync calls when
+// ConnectOptions.OpTimeout is not set.
+const DefaultOpTimeout = 15 * time.Second
+
+// ConnectionState mirrors Windows.Media.Audio.AudioPlaybackConnectionState.
 type ConnectionState int32
 
 const (
-	StateDisconnected ConnectionState = 0
-	StateConnected    ConnectionState = 1
+	StateClosed ConnectionState = 0
+	StateOpened ConnectionState = 1
 )
 
 func (s ConnectionState) String() string {
 	switch s {
-	case StateDisconnected:
-		return "disconnected"
-	case StateConnected:
-		return "connected"
+	case StateClosed:
+		return "Closed"
+	case StateOpened:
+		return "Opened"
 	default:
-		return fmt.Sprintf("unknown(%d)", int32(s))
+		return fmt.Sprintf("Unknown(%d)", int32(s))
 	}
 }
 
-// OpenStatus mirrors Windows.Media.Audio.AudioPlaybackConnectionOpenResultStatus.
-type OpenStatus int32
+// OpenResultStatus mirrors Windows.Media.Audio.AudioPlaybackConnectionOpenResultStatus.
+type OpenResultStatus int32
 
 const (
-	OpenStatusSuccess         OpenStatus = 0
-	OpenStatusRequestTimedOut OpenStatus = 1
-	OpenStatusDeniedBySystem  OpenStatus = 2
-	OpenStatusUnknownFailure  OpenStatus = 3
+	OpenStatusSuccess         OpenResultStatus = 0
+	OpenStatusRequestTimedOut OpenResultStatus = 1
+	OpenStatusDeniedBySystem  OpenResultStatus = 2
+	OpenStatusUnknownFailure  OpenResultStatus = 3
 )
 
-func (s OpenStatus) String() string {
+func (s OpenResultStatus) String() string {
 	switch s {
 	case OpenStatusSuccess:
 		return "Success"
@@ -82,110 +89,164 @@ func (s OpenStatus) String() string {
 	}
 }
 
-// RouteBounceMode controls how Windows audio output route wake-up is performed
-// after establishing an A2DP Sink session.
-type RouteBounceMode string
+// OpenError reports a non-Success AudioPlaybackConnectionOpenResult while
+// unwrapping to ErrOpenTimedOut, ErrOpenDenied, or ErrOpenFailed.
+type OpenError struct {
+	Status        OpenResultStatus
+	ExtendedError int32
+}
 
-const (
-	// RouteBounceSession switches only the A2DP Sink audio session's output device
-	// via AudioPolicyConfig and resets it back to Default (zero impact on other apps).
-	RouteBounceSession RouteBounceMode = "session"
+func (e *OpenError) Error() string {
+	return fmt.Sprintf("btaudio: OpenAsync failed (status=%s, extendedError=%s)", e.Status, formatHRESULT(e.ExtendedError))
+}
 
-	// RouteBounceGlobal briefly switches the global Windows default playback device
-	// and restores it (fallback when per-session routing is unavailable).
-	RouteBounceGlobal RouteBounceMode = "global"
-
-	// RouteBounceNone disables automatic audio route wake-up.
-	RouteBounceNone RouteBounceMode = "none"
-)
-
-// ParseRouteBounceMode normalizes a string configuration value into a RouteBounceMode,
-// defaulting to RouteBounceSession for empty or unrecognized inputs.
-func ParseRouteBounceMode(s string) RouteBounceMode {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case string(RouteBounceSession):
-		return RouteBounceSession
-	case string(RouteBounceGlobal):
-		return RouteBounceGlobal
-	case string(RouteBounceNone):
-		return RouteBounceNone
+func (e *OpenError) Unwrap() error {
+	switch e.Status {
+	case OpenStatusRequestTimedOut:
+		return ErrOpenTimedOut
+	case OpenStatusDeniedBySystem:
+		return ErrOpenDenied
 	default:
-		return RouteBounceSession
+		return ErrOpenFailed
 	}
 }
 
-// Device describes a paired Bluetooth device capable of streaming A2DP audio to this PC.
+// RouteBounceMode controls how WakeAudioRoute refreshes the Windows 11 A2DP Sink
+// rendering pipeline after connecting.
+type RouteBounceMode string
+
+const (
+	// RouteBounceSession switches only the A2DP Sink session's output endpoint via
+	// Windows.Media.Internal.AudioPolicyConfig and resets it to Default.
+	RouteBounceSession RouteBounceMode = "session"
+	// RouteBounceGlobal briefly switches the system-wide default render endpoint
+	// via IPolicyConfig and restores it.
+	RouteBounceGlobal RouteBounceMode = "global"
+	// RouteBounceNone disables audio route wake-up.
+	RouteBounceNone RouteBounceMode = "none"
+)
+
+// ParseRouteBounceMode normalizes a string into a RouteBounceMode.
+// An empty string defaults to RouteBounceSession.
+func ParseRouteBounceMode(s string) (RouteBounceMode, error) {
+	switch RouteBounceMode(strings.ToLower(strings.TrimSpace(s))) {
+	case "", RouteBounceSession:
+		return RouteBounceSession, nil
+	case RouteBounceGlobal:
+		return RouteBounceGlobal, nil
+	case RouteBounceNone:
+		return RouteBounceNone, nil
+	default:
+		return "", fmt.Errorf("btaudio: invalid route bounce mode %q (want session, global, or none)", s)
+	}
+}
+
+// Device represents a paired Bluetooth device capable of streaming audio to this PC.
 type Device struct {
 	ID        string
 	Name      string
 	IsEnabled bool
 }
 
-// ConnectOptions configures how a Bluetooth A2DP Sink session is established.
-type ConnectOptions struct {
-	// DeviceName is an optional friendly name hint (e.g. "Mate 90 Pro Max")
-	// used to match the A2DP Sink WASAPI audio session during per-session route wake-up.
-	DeviceName string
-
-	// Passive registers the A2DP Sink endpoint (StartAsync) without actively
-	// initiating OpenAsync, letting the phone initiate playback from its Bluetooth menu.
-	Passive bool
-
-	// AutoWakeRoute automatically invokes WakeAudioRoute after OpenAsync succeeds.
-	// Any non-fatal failure is recorded on Session.WakeWarning() without failing Connect.
-	AutoWakeRoute bool
-
-	// WakeRouteMode selects the route wake-up strategy (defaults to RouteBounceSession).
-	WakeRouteMode RouteBounceMode
-
-	// WakeDelay specifies how long to hold the alternate endpoint before restoring
-	// (defaults to DefaultWakeDelay when <= 0).
-	WakeDelay time.Duration
+// AudioSessionInfo describes an active WASAPI render session on the default playback device.
+type AudioSessionInfo struct {
+	PID         uint32
+	DisplayName string
+	Identifier  string
+	IsSystem    bool
 }
 
-// Backend abstracts platform-specific Bluetooth A2DP Sink device discovery and connection.
+// ConnectOptions configures how Backend.Connect establishes an A2DP Sink session.
+type ConnectOptions struct {
+	// DeviceName is an optional friendly name (e.g. "Mate 90 Pro Max") used to match
+	// the corresponding WASAPI render session during per-session route wake-up.
+	DeviceName string
+	// Passive only registers the A2DP Sink endpoint (StartAsync) without actively
+	// calling OpenAsync, allowing the phone to initiate playback from its Bluetooth menu.
+	Passive bool
+	// OpTimeout bounds StartAsync and OpenAsync individually when > 0.
+	// Defaults to DefaultOpTimeout if <= 0.
+	OpTimeout time.Duration
+}
+
+// RouteBounceResult captures diagnostic details of a WakeAudioRoute call.
+type RouteBounceResult struct {
+	Mode                RouteBounceMode
+	MatchedSession      AudioSessionInfo
+	OriginalEndpointID  string
+	AlternateEndpointID string
+}
+
+// Backend enumerates paired A2DP Sink sources and establishes playback sessions.
 type Backend interface {
-	// Supported reports whether the current OS supports Bluetooth A2DP Sink reception.
+	// Supported reports whether this backend can host A2DP Sink on the current host.
 	Supported() bool
-
-	// ListDevices enumerates paired Bluetooth devices that support A2DP Sink playback.
+	// ListDevices enumerates paired Bluetooth devices supporting A2DP Sink.
 	ListDevices(ctx context.Context) ([]Device, error)
-
-	// Connect creates and activates a Bluetooth A2DP Sink session for the given device ID.
+	// Connect creates, starts, and (unless opts.Passive) opens an A2DP Sink session.
 	Connect(ctx context.Context, deviceID string, opts ConnectOptions) (Session, error)
-
-	// Close releases all active sessions and any underlying platform worker threads.
+	// Close releases all active sessions and stops any underlying COM worker thread.
 	Close() error
 }
 
-// Session represents an active Bluetooth A2DP Sink playback connection.
+// Session represents an active Bluetooth A2DP Sink connection to a paired device.
 type Session interface {
 	// DeviceID returns the platform device identifier bound to this session.
 	DeviceID() string
-
-	// DeviceName returns the friendly device name provided when opening this session.
+	// DeviceName returns the friendly device name provided at Connect time (if any).
 	DeviceName() string
-
-	// State queries the current connection state (disconnected / connected).
+	// State queries the current connection state (Closed / Opened).
 	State(ctx context.Context) (ConnectionState, error)
-
-	// WakeAudioRoute triggers a Windows Core Audio route bounce to recover from
-	// "connected but silent" states. Returns ErrRouteBounceSkipped if unavailable.
-	WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) error
-
-	// WakeWarning returns any non-fatal warning captured during Connect's AutoWakeRoute.
-	WakeWarning() error
-
-	// Close tears down the A2DP Sink session and releases platform resources. Idempotent.
+	// WakeAudioRoute attempts to wake the OS audio rendering route for this session.
+	// Callers should treat ErrRouteBounceSkipped / ErrSessionNotFound as non-fatal.
+	WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) (RouteBounceResult, error)
+	// Close tears down the A2DP Sink session (idempotent).
 	Close() error
 }
 
-// NewBackend creates the platform-native Bluetooth A2DP Sink backend.
-func NewBackend() Backend {
-	return newPlatformBackend()
-}
-
-// formatHRESULT formats a 32-bit Windows HRESULT in canonical uppercase hex form.
+// formatHRESULT formats a 32-bit Windows HRESULT in canonical hex form.
 func formatHRESULT(hr int32) string {
 	return fmt.Sprintf("0x%08X", uint32(hr))
+}
+
+// matchA2DPSession locates the WASAPI render session belonging to the Bluetooth
+// A2DP Sink stream using a 3-tier priority:
+//  1. DisplayName contains the paired device's friendly name (excluding raw \\?\ IDs).
+//  2. DisplayName or SessionIdentifier contains A2DP / SNK / BTHENUM markers.
+//  3. Fallback to selfPID if our own process registered a render session.
+func matchA2DPSession(sessions []AudioSessionInfo, targetName string, selfPID uint32) (AudioSessionInfo, bool) {
+	lowerName := strings.ToLower(strings.TrimSpace(targetName))
+	if strings.HasPrefix(lowerName, `\\?\`) {
+		lowerName = ""
+	}
+
+	if lowerName != "" {
+		for _, s := range sessions {
+			if s.PID != 0 && strings.Contains(strings.ToLower(s.DisplayName), lowerName) {
+				return s, true
+			}
+		}
+	}
+
+	for _, s := range sessions {
+		if s.PID == 0 {
+			continue
+		}
+		dn := strings.ToLower(s.DisplayName)
+		id := strings.ToLower(s.Identifier)
+		if strings.Contains(dn, "a2dp") || strings.Contains(dn, "snk") ||
+			strings.Contains(id, "a2dp") || strings.Contains(id, "bthenum") {
+			return s, true
+		}
+	}
+
+	if selfPID != 0 {
+		for _, s := range sessions {
+			if s.PID == selfPID {
+				return s, true
+			}
+		}
+	}
+
+	return AudioSessionInfo{}, false
 }

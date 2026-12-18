@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -81,11 +80,17 @@ var (
 	procLstrlenW = modKernel32.NewProc("lstrlenW")
 )
 
-type audioSessionInfo struct {
-	PID         uint32
-	DisplayName string
-	Identifier  string
-	IsSystem    bool
+func wakeAudioRoute(ctx context.Context, targetName string, mode RouteBounceMode, settleDelay time.Duration) (RouteBounceResult, error) {
+	switch mode {
+	case RouteBounceNone, "":
+		return RouteBounceResult{Mode: RouteBounceNone}, nil
+	case RouteBounceSession:
+		return bounceSessionAudioEndpoint(ctx, targetName, settleDelay)
+	case RouteBounceGlobal:
+		return bounceDefaultAudioEndpoint(ctx, settleDelay)
+	default:
+		return RouteBounceResult{Mode: mode}, fmt.Errorf("btaudio: unsupported route bounce mode %q", mode)
+	}
 }
 
 func coCreateInstance(clsid, iid *guid) (*comObject, error) {
@@ -101,7 +106,7 @@ func coCreateInstance(clsid, iid *guid) (*comObject, error) {
 		return nil, fmt.Errorf("CoCreateInstance failed: %s", formatHRESULT(hr))
 	}
 	if out == nil {
-		return nil, errors.New("CoCreateInstance returned nil object")
+		return nil, errors.New("btaudio: CoCreateInstance returned nil object")
 	}
 	return out, nil
 }
@@ -141,7 +146,7 @@ func getMMDeviceID(dev *comObject) (string, error) {
 	return readAndFreeCoTaskPWSTR(pwszID), nil
 }
 
-func listDefaultRenderSessions() ([]audioSessionInfo, error) {
+func listDefaultRenderSessions() ([]AudioSessionInfo, error) {
 	enumerator, err := coCreateInstance(&clsidMMDeviceEnumerator, &iidIMMDeviceEnumerator)
 	if err != nil {
 		return nil, fmt.Errorf("create MMDeviceEnumerator: %w", err)
@@ -209,7 +214,7 @@ func listDefaultRenderSessions() ([]audioSessionInfo, error) {
 		return nil, fmt.Errorf("IAudioSessionEnumerator.GetCount failed: %s", formatHRESULT(hr))
 	}
 
-	sessions := make([]audioSessionInfo, 0, count)
+	sessions := make([]AudioSessionInfo, 0, count)
 	for i := int32(0); i < count; i++ {
 		var ctrl *comObject
 		// IAudioSessionEnumerator::GetSession (vtable slot 4)
@@ -230,8 +235,8 @@ func listDefaultRenderSessions() ([]audioSessionInfo, error) {
 	return sessions, nil
 }
 
-func readAudioSessionInfo(ctrl *comObject) audioSessionInfo {
-	var info audioSessionInfo
+func readAudioSessionInfo(ctrl *comObject) AudioSessionInfo {
+	var info AudioSessionInfo
 
 	var namePtr uintptr
 	// IAudioSessionControl::GetDisplayName (vtable slot 4)
@@ -272,50 +277,11 @@ func readAudioSessionInfo(ctrl *comObject) audioSessionInfo {
 		info.PID = pid
 	}
 
-	// IAudioSessionControl2::IsSystemSoundsSession (vtable slot 15): S_OK (0) means true
+	// IAudioSessionControl2::IsSystemSoundsSession (vtable slot 15)
 	r1, _, _ = syscall.SyscallN(ctrl2.vtbl[15], uintptr(unsafe.Pointer(ctrl2)))
 	info.IsSystem = int32(uint32(r1)) == hresultOK
 
 	return info
-}
-
-func findA2DPSession(sessions []audioSessionInfo, targetName string) (audioSessionInfo, bool) {
-	lowerName := strings.ToLower(strings.TrimSpace(targetName))
-	if strings.HasPrefix(lowerName, `\\?\`) {
-		lowerName = ""
-	}
-
-	// Priority 1: DisplayName contains the paired device name (e.g. "Mate 90 Pro Max").
-	if lowerName != "" {
-		for _, s := range sessions {
-			if s.PID != 0 && strings.Contains(strings.ToLower(s.DisplayName), lowerName) {
-				return s, true
-			}
-		}
-	}
-
-	// Priority 2: DisplayName or SessionIdentifier mentions A2DP / SNK / BTHENUM.
-	for _, s := range sessions {
-		if s.PID == 0 {
-			continue
-		}
-		dn := strings.ToLower(s.DisplayName)
-		id := strings.ToLower(s.Identifier)
-		if strings.Contains(dn, "a2dp") || strings.Contains(dn, "snk") ||
-			strings.Contains(id, "a2dp") || strings.Contains(id, "bthenum") {
-			return s, true
-		}
-	}
-
-	// Priority 3: Fallback to our own process PID if it registered a render session.
-	selfPID := uint32(os.Getpid())
-	for _, s := range sessions {
-		if s.PID == selfPID {
-			return s, true
-		}
-	}
-
-	return audioSessionInfo{}, false
 }
 
 func getDefaultAndActiveRenderEndpointIDs() (defaultID string, activeIDs []string, err error) {
@@ -440,58 +406,57 @@ func setPersistedDefaultAudioEndpoint(factory *comObject, pid uint32, flow, role
 	return nil
 }
 
-// bounceSessionAudioEndpoint switches only the A2DP Sink audio session's output
-// device to an alternate render endpoint and resets it back to Default.
-func bounceSessionAudioEndpoint(ctx context.Context, targetName string, settleDelay time.Duration) (matched audioSessionInfo, altID string, err error) {
+func bounceSessionAudioEndpoint(ctx context.Context, targetName string, settleDelay time.Duration) (res RouteBounceResult, err error) {
+	res.Mode = RouteBounceSession
+
 	origID, activeIDs, err := getDefaultAndActiveRenderEndpointIDs()
 	if err != nil {
-		return audioSessionInfo{}, "", fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+		return res, err
 	}
+	res.OriginalEndpointID = origID
 	if origID == "" {
-		return audioSessionInfo{}, "", fmt.Errorf("%w: no default audio render endpoint found", ErrRouteBounceSkipped)
+		return res, fmt.Errorf("%w: no default audio render endpoint found", ErrRouteBounceSkipped)
 	}
 	for _, id := range activeIDs {
 		if id != origID {
-			altID = id
+			res.AlternateEndpointID = id
 			break
 		}
 	}
-	if altID == "" {
-		return audioSessionInfo{}, "", fmt.Errorf("%w: only 1 active playback device found", ErrRouteBounceSkipped)
+	if res.AlternateEndpointID == "" {
+		return res, fmt.Errorf("%w: only 1 active audio render endpoint found (%s)", ErrRouteBounceSkipped, origID)
 	}
 
-	// Poll briefly for the A2DP Sink audio session to appear on the default render device.
+	// Poll briefly for the A2DP Sink session to register on the default render endpoint.
 	deadline := time.Now().Add(2 * time.Second)
-	var lastSessions []audioSessionInfo
+	selfPID := uint32(os.Getpid())
+	var matched AudioSessionInfo
 	var found bool
 	for {
-		lastSessions, err = listDefaultRenderSessions()
-		if err != nil {
-			return audioSessionInfo{}, altID, fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+		sessions, listErr := listDefaultRenderSessions()
+		if listErr != nil {
+			return res, listErr
 		}
-		matched, found = findA2DPSession(lastSessions, targetName)
-		if found {
-			break
-		}
-		if time.Now().After(deadline) {
+		matched, found = matchA2DPSession(sessions, targetName, selfPID)
+		if found || time.Now().After(deadline) {
 			break
 		}
 		timer := time.NewTimer(150 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return audioSessionInfo{}, altID, ctx.Err()
+			return res, ctx.Err()
 		case <-timer.C:
 		}
 	}
-
 	if !found {
-		return audioSessionInfo{}, altID, fmt.Errorf("%w: A2DP Sink session not found for %q among %d session(s)", ErrRouteBounceSkipped, targetName, len(lastSessions))
+		return res, fmt.Errorf("%w: no matching render session for %q", ErrSessionNotFound, targetName)
 	}
+	res.MatchedSession = matched
 
 	factory, err := getAudioPolicyConfigFactory()
 	if err != nil {
-		return matched, altID, err
+		return res, err
 	}
 	defer factory.release()
 
@@ -512,12 +477,12 @@ func bounceSessionAudioEndpoint(ctx context.Context, targetName string, settleDe
 		}
 	}()
 
-	if err = setPersistedDefaultAudioEndpoint(factory, matched.PID, eRender, eConsole, altID); err != nil {
-		return matched, altID, fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+	if err = setPersistedDefaultAudioEndpoint(factory, matched.PID, eRender, eConsole, res.AlternateEndpointID); err != nil {
+		return res, fmt.Errorf("switch session to alternate endpoint (eConsole): %w", err)
 	}
 	switched = true
-	if err = setPersistedDefaultAudioEndpoint(factory, matched.PID, eRender, eMultimedia, altID); err != nil {
-		return matched, altID, fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+	if err = setPersistedDefaultAudioEndpoint(factory, matched.PID, eRender, eMultimedia, res.AlternateEndpointID); err != nil {
+		return res, fmt.Errorf("switch session to alternate endpoint (eMultimedia): %w", err)
 	}
 
 	if settleDelay > 0 {
@@ -525,12 +490,12 @@ func bounceSessionAudioEndpoint(ctx context.Context, targetName string, settleDe
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return matched, altID, ctx.Err()
+			return res, ctx.Err()
 		case <-timer.C:
 		}
 	}
 
-	return matched, altID, nil
+	return res, nil
 }
 
 func setDefaultEndpoint(policy *comObject, deviceID string, role uint32) error {
@@ -552,29 +517,30 @@ func setDefaultEndpoint(policy *comObject, deviceID string, role uint32) error {
 	return nil
 }
 
-// bounceDefaultAudioEndpoint briefly switches the global Windows default render
-// endpoint and restores it. Used only when RouteBounceGlobal is explicitly requested.
-func bounceDefaultAudioEndpoint(ctx context.Context, settleDelay time.Duration) (origID, altID string, err error) {
+func bounceDefaultAudioEndpoint(ctx context.Context, settleDelay time.Duration) (res RouteBounceResult, err error) {
+	res.Mode = RouteBounceGlobal
+
 	origID, activeIDs, err := getDefaultAndActiveRenderEndpointIDs()
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+		return res, err
 	}
+	res.OriginalEndpointID = origID
 	if origID == "" {
-		return "", "", fmt.Errorf("%w: no default audio render endpoint found", ErrRouteBounceSkipped)
+		return res, fmt.Errorf("%w: no default audio render endpoint found", ErrRouteBounceSkipped)
 	}
 	for _, id := range activeIDs {
 		if id != origID {
-			altID = id
+			res.AlternateEndpointID = id
 			break
 		}
 	}
-	if altID == "" {
-		return origID, "", fmt.Errorf("%w: only 1 active playback device found", ErrRouteBounceSkipped)
+	if res.AlternateEndpointID == "" {
+		return res, fmt.Errorf("%w: only 1 active audio render endpoint found (%s)", ErrRouteBounceSkipped, origID)
 	}
 
 	policy, err := coCreateInstance(&clsidPolicyConfigClient, &iidIPolicyConfig)
 	if err != nil {
-		return origID, altID, fmt.Errorf("%w: create PolicyConfigClient: %v", ErrRouteBounceSkipped, err)
+		return res, fmt.Errorf("%w: create PolicyConfigClient: %v", ErrRouteBounceSkipped, err)
 	}
 	defer policy.release()
 
@@ -594,12 +560,12 @@ func bounceDefaultAudioEndpoint(ctx context.Context, settleDelay time.Duration) 
 		}
 	}()
 
-	if err = setDefaultEndpoint(policy, altID, eConsole); err != nil {
-		return origID, altID, fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+	if err = setDefaultEndpoint(policy, res.AlternateEndpointID, eConsole); err != nil {
+		return res, fmt.Errorf("switch to alternate endpoint (eConsole): %w", err)
 	}
 	switched = true
-	if err = setDefaultEndpoint(policy, altID, eMultimedia); err != nil {
-		return origID, altID, fmt.Errorf("%w: %v", ErrRouteBounceSkipped, err)
+	if err = setDefaultEndpoint(policy, res.AlternateEndpointID, eMultimedia); err != nil {
+		return res, fmt.Errorf("switch to alternate endpoint (eMultimedia): %w", err)
 	}
 
 	if settleDelay > 0 {
@@ -607,10 +573,10 @@ func bounceDefaultAudioEndpoint(ctx context.Context, settleDelay time.Duration) 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return origID, altID, ctx.Err()
+			return res, ctx.Err()
 		case <-timer.C:
 		}
 	}
 
-	return origID, altID, nil
+	return res, nil
 }
