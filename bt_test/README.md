@@ -27,9 +27,14 @@ go build -o bt_test.exe .
 # 4. 连接第 1 台设备并启动音频通道（保持运行，手机播放音乐/视频即可在电脑默认输出设备上听到）
 .\bt_test.exe -index 1
 
+# 可选：自定义 StartAsync / OpenAsync 超时（默认 15s）
+.\bt_test.exe -index 1 -op-timeout 20s
+
 # 可选：被动模式（只注册接收端，不主动发起连接，从手机蓝牙列表点选电脑连接）
 .\bt_test.exe -index 1 -passive
 ```
+
+> 整个生命周期（设备枚举、`StartAsync`、`OpenAsync` 与保活监听）均支持按 `Ctrl+C` 随时安全取消并自动执行 `IClosable::Close()` 释放连接。
 
 ## Phase 1 重点验收项
 
@@ -37,4 +42,4 @@ go build -o bt_test.exe .
 2. **建链播放**：`-index 1` 返回 `Status=Success` 且状态变为 `Opened`，手机端蓝牙显示“已连接（媒体音频）”，手机播放音频可通过电脑默认播放设备输出。
 3. **与 WeSpeak 并发混音**：同时运行 `WeSpeak.exe` 进行 TeamSpeak 语音通话，验证手机音频与 TS3 语音在电脑耳机中正常叠加、无爆音或崩溃。
 4. **蓝牙耳机冲突观测**：若电脑同时连接蓝牙耳机并在 TS3 开麦（触发 HFP），记录是否出现卡顿或断流，作为 Phase 2 UI 警告提示的实测依据。
-5. **干净退出**：按下 `Ctrl+C` 后触发 `IClosable::Close()` 与 `Release()`，手机媒体音频通道立即断开，无残留僵尸连接。
+5. **干净退出**：任意阶段按下 `Ctrl+C` 后触发 `IAsyncInfo::Cancel()` / `IClosable::Close()` 与 `Release()`，手机媒体音频通道立即断开，无残留僵尸连接。

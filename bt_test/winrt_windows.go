@@ -72,13 +72,13 @@ var (
 )
 
 var (
-	modCombase                   = syscall.NewLazyDLL("combase.dll")
-	procRoInitialize             = modCombase.NewProc("RoInitialize")
-	procRoUninitialize           = modCombase.NewProc("RoUninitialize")
-	procRoGetActivationFactory   = modCombase.NewProc("RoGetActivationFactory")
-	procWindowsCreateString      = modCombase.NewProc("WindowsCreateString")
-	procWindowsDeleteString      = modCombase.NewProc("WindowsDeleteString")
-	procWindowsGetStringRawBuf   = modCombase.NewProc("WindowsGetStringRawBuffer")
+	modCombase                 = syscall.NewLazyDLL("combase.dll")
+	procRoInitialize           = modCombase.NewProc("RoInitialize")
+	procRoUninitialize         = modCombase.NewProc("RoUninitialize")
+	procRoGetActivationFactory = modCombase.NewProc("RoGetActivationFactory")
+	procWindowsCreateString    = modCombase.NewProc("WindowsCreateString")
+	procWindowsDeleteString    = modCombase.NewProc("WindowsDeleteString")
+	procWindowsGetStringRawBuf = modCombase.NewProc("WindowsGetStringRawBuffer")
 
 	modKernel32       = syscall.NewLazyDLL("kernel32.dll")
 	procRtlMoveMemory = modKernel32.NewProc("RtlMoveMemory")
@@ -272,6 +272,7 @@ func ListAudioPlaybackDevices(ctx context.Context) ([]Device, error) {
 		return nil, fmt.Errorf("DeviceInformation.FindAllAsyncAqsFilter failed: %s", formatHRESULT(hr))
 	}
 	defer asyncOp.release()
+	defer closeAsyncInfo(asyncOp)
 
 	if err := waitAsyncInfo(ctx, asyncOp); err != nil {
 		return nil, fmt.Errorf("DeviceInformation.FindAllAsyncAqsFilter wait: %w", err)
@@ -411,6 +412,23 @@ func waitAsyncInfo(ctx context.Context, asyncObj *comObject) error {
 	}
 }
 
+// closeAsyncInfo invokes IAsyncInfo::Close() to release WinRT async state
+// machine resources before releasing the COM reference. Must be called after
+// GetResults() (LIFO defer right after defer asyncObj.release()).
+func closeAsyncInfo(asyncObj *comObject) {
+	if asyncObj == nil {
+		return
+	}
+	info, err := asyncObj.queryInterface(&iidIAsyncInfo)
+	if err != nil {
+		return
+	}
+	defer info.release()
+
+	// IAsyncInfo::Close (vtable slot 10)
+	_, _, _ = syscall.SyscallN(info.vtbl[10], uintptr(unsafe.Pointer(info)))
+}
+
 // PlaybackConnection wraps Windows.Media.Audio.AudioPlaybackConnection.
 type PlaybackConnection struct {
 	obj *comObject
@@ -450,7 +468,7 @@ func TryCreateConnection(deviceID string) (*PlaybackConnection, error) {
 	return &PlaybackConnection{obj: conn}, nil
 }
 
-// Start enables the Bluetooth A2DP Sink endpoint for this paired device.
+// Start synchronously enables the Bluetooth A2DP Sink endpoint for this paired device.
 func (c *PlaybackConnection) Start() error {
 	if c == nil || c.obj == nil {
 		return errors.New("connection is closed")
@@ -463,7 +481,40 @@ func (c *PlaybackConnection) Start() error {
 	return nil
 }
 
-// Open actively initiates the Bluetooth audio connection with the remote device.
+// StartAsync asynchronously enables the Bluetooth A2DP Sink endpoint and supports context cancellation.
+func (c *PlaybackConnection) StartAsync(ctx context.Context) error {
+	if c == nil || c.obj == nil {
+		return errors.New("connection is closed")
+	}
+	var asyncAct *comObject
+	// IAudioPlaybackConnection::StartAsync (vtable slot 7)
+	r1, _, _ := syscall.SyscallN(
+		c.obj.vtbl[7],
+		uintptr(unsafe.Pointer(c.obj)),
+		uintptr(unsafe.Pointer(&asyncAct)),
+	)
+	if hr := int32(uint32(r1)); hr < 0 {
+		return fmt.Errorf("AudioPlaybackConnection.StartAsync failed: %s", formatHRESULT(hr))
+	}
+	if asyncAct == nil {
+		return errors.New("AudioPlaybackConnection.StartAsync returned nil IAsyncAction")
+	}
+	defer asyncAct.release()
+	defer closeAsyncInfo(asyncAct)
+
+	if err := waitAsyncInfo(ctx, asyncAct); err != nil {
+		return fmt.Errorf("AudioPlaybackConnection.StartAsync wait: %w", err)
+	}
+
+	// IAsyncAction::GetResults (vtable slot 8)
+	r1, _, _ = syscall.SyscallN(asyncAct.vtbl[8], uintptr(unsafe.Pointer(asyncAct)))
+	if hr := int32(uint32(r1)); hr < 0 {
+		return fmt.Errorf("AudioPlaybackConnection.StartAsync GetResults failed: %s", formatHRESULT(hr))
+	}
+	return nil
+}
+
+// Open synchronously initiates the Bluetooth audio connection with the remote device.
 func (c *PlaybackConnection) Open() (OpenResult, error) {
 	if c == nil || c.obj == nil {
 		return OpenResult{}, errors.New("connection is closed")
@@ -482,10 +533,55 @@ func (c *PlaybackConnection) Open() (OpenResult, error) {
 		return OpenResult{}, errors.New("AudioPlaybackConnection.Open returned nil result")
 	}
 	defer resObj.release()
+	return readOpenResult(resObj)
+}
 
+// OpenAsync asynchronously initiates the Bluetooth audio connection and supports context cancellation.
+func (c *PlaybackConnection) OpenAsync(ctx context.Context) (OpenResult, error) {
+	if c == nil || c.obj == nil {
+		return OpenResult{}, errors.New("connection is closed")
+	}
+	var asyncOp *comObject
+	// IAudioPlaybackConnection::OpenAsync (vtable slot 11)
+	r1, _, _ := syscall.SyscallN(
+		c.obj.vtbl[11],
+		uintptr(unsafe.Pointer(c.obj)),
+		uintptr(unsafe.Pointer(&asyncOp)),
+	)
+	if hr := int32(uint32(r1)); hr < 0 {
+		return OpenResult{}, fmt.Errorf("AudioPlaybackConnection.OpenAsync failed: %s", formatHRESULT(hr))
+	}
+	if asyncOp == nil {
+		return OpenResult{}, errors.New("AudioPlaybackConnection.OpenAsync returned nil IAsyncOperation")
+	}
+	defer asyncOp.release()
+	defer closeAsyncInfo(asyncOp)
+
+	if err := waitAsyncInfo(ctx, asyncOp); err != nil {
+		return OpenResult{}, fmt.Errorf("AudioPlaybackConnection.OpenAsync wait: %w", err)
+	}
+
+	var resObj *comObject
+	// IAsyncOperation<AudioPlaybackConnectionOpenResult>::GetResults (vtable slot 8)
+	r1, _, _ = syscall.SyscallN(
+		asyncOp.vtbl[8],
+		uintptr(unsafe.Pointer(asyncOp)),
+		uintptr(unsafe.Pointer(&resObj)),
+	)
+	if hr := int32(uint32(r1)); hr < 0 {
+		return OpenResult{}, fmt.Errorf("AudioPlaybackConnection.OpenAsync GetResults failed: %s", formatHRESULT(hr))
+	}
+	if resObj == nil {
+		return OpenResult{}, errors.New("AudioPlaybackConnection.OpenAsync returned nil result")
+	}
+	defer resObj.release()
+	return readOpenResult(resObj)
+}
+
+func readOpenResult(resObj *comObject) (OpenResult, error) {
 	var status int32
 	// IAudioPlaybackConnectionOpenResult::get_Status (vtable slot 6)
-	r1, _, _ = syscall.SyscallN(
+	r1, _, _ := syscall.SyscallN(
 		resObj.vtbl[6],
 		uintptr(unsafe.Pointer(resObj)),
 		uintptr(unsafe.Pointer(&status)),
