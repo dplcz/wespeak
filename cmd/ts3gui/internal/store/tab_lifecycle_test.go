@@ -231,3 +231,64 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 1
 	})
 }
+
+func TestAutoReconnectResetsPerTabTrafficBytes(t *testing.T) {
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: mockAudio,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	var uiMu sync.Mutex
+	st := NewAppStore(app)
+	defer st.WaitPrefs()
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+
+	const sessID = "sess-auto-reconnect"
+	uiMu.Lock()
+	sess := st.SessionByID(sessID)
+	sess.RecordStats(service.ConnectionStatsDTO{
+		SessionID: sessID,
+		Connected: true,
+		Local: service.LocalTransportStatsDTO{
+			PingMs:          28.5,
+			BytesSentSpeech: 4096,
+			BytesRecvSpeech: 8192,
+		},
+	})
+	if sess.BytesSentTotal != 4096 || sess.BytesRecvTotal != 8192 || len(sess.PingHistory) == 0 {
+		uiMu.Unlock()
+		t.Fatalf("expected seeded stats before reconnect, got sent=%d recv=%d pings=%d",
+			sess.BytesSentTotal, sess.BytesRecvTotal, len(sess.PingHistory))
+	}
+
+	st.ApplyEvent(service.Event{
+		Name:      service.EventReady,
+		SessionID: sessID,
+		Payload: service.ReadyEvent{
+			SessionID:   sessID,
+			Reconnected: true,
+			Server:      service.ServerSummaryDTO{Name: "Test TS3"},
+		},
+	})
+	st.stopStatsPolling()
+
+	sent := sess.BytesSentTotal
+	recv := sess.BytesRecvTotal
+	latest := sess.LatestStats
+	pings := len(sess.PingHistory)
+	uiMu.Unlock()
+
+	if sent != 0 || recv != 0 || latest != nil || pings != 0 {
+		t.Fatalf("expected auto-reconnect EventReady to reset traffic stats, got sent=%d recv=%d latest=%v pings=%d",
+			sent, recv, latest, pings)
+	}
+}

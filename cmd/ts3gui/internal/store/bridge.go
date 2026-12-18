@@ -310,6 +310,12 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess.StatusBanner = ""
 		sess.ReconnectAttempt = 0
 		sess.ReadyAt = time.Now()
+		if p.Reconnected {
+			sess.LatestStats = nil
+			sess.BytesSentTotal = 0
+			sess.BytesRecvTotal = 0
+			sess.PingHistory = nil
+		}
 		s.PlayCue(sounds.CueConnected)
 		if p.Reconnected {
 			s.AppendActivity(sess, "server", "已重新连接到 "+p.Server.Name)
