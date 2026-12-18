@@ -24,14 +24,14 @@ go build -o bt_test.exe .
 # 3. 枚举支持 A2DP Sink 的已配对蓝牙设备
 .\bt_test.exe -list
 
-# 4. 连接第 1 台设备（默认启用 Win11 二次握手：首次 OpenAsync 成功后等待 1.2s Close 并自动重连）
+# 4. 默认单次握手连接（基线对照）
 .\bt_test.exe -index 1
 
-# 5. 对比测试：关闭二次握手（仅单次 OpenAsync）
-.\bt_test.exe -index 1 -double-open=false
+# 5. 开启 Windows 11 二次握手策略（首次 OpenAsync 成功后等待 1.2s -> Close -> 自动重新建链）
+.\bt_test.exe -index 1 -double-open
 
-# 可选：自定义二次握手等待时长（默认 1200ms）与单次操作超时（默认 15s）
-.\bt_test.exe -index 1 -reopen-delay 1500ms -op-timeout 20s
+# 可选：自定义二次握手等待时长（默认 1.2s）或单步超时（默认 15s）
+.\bt_test.exe -index 1 -double-open -double-open-delay 1500ms -op-timeout 20s
 
 # 可选：被动模式（只注册接收端，不主动发起连接，从手机蓝牙列表点选电脑连接）
 .\bt_test.exe -index 1 -passive
@@ -42,7 +42,7 @@ go build -o bt_test.exe .
 ## Phase 1 重点验收项
 
 1. **枚举正常**：`-list` 能正确列出已在 Windows 配对的手机设备名及 `DeviceId`。
-2. **建链播放与 Win11 二次握手对比**：对比 `-double-open=true`（默认）与 `-double-open=false` 在重启程序后的出声表现，确认二次握手能否在不手动切换音量合成器的情况下唤醒音频路由。
+2. **建链播放与 Win11 二次握手对比**：对比默认模式与 `-double-open` 在重启程序后的出声表现，确认二次握手是否能规避“显示已连接但需切换输出设备才出声”的问题。
 3. **与 WeSpeak 并发混音**：同时运行 `WeSpeak.exe` 进行 TeamSpeak 语音通话，验证手机音频与 TS3 语音在电脑耳机中正常叠加、无爆音或崩溃。
 4. **蓝牙耳机冲突观测**：若电脑同时连接蓝牙耳机并在 TS3 开麦（触发 HFP），记录是否出现卡顿或断流，作为 Phase 2 UI 警告提示的实测依据。
 5. **干净退出**：任意阶段按下 `Ctrl+C` 后触发 `IAsyncInfo::Cancel()` / `IClosable::Close()` 与 `Release()`，手机媒体音频通道立即断开，无残留僵尸连接。
