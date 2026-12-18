@@ -11,6 +11,7 @@ import (
 	"ts3client/storage"
 	"ts3client/transport"
 	"ts3client/voice/audio"
+	"ts3client/voice/btaudio"
 	vproto "ts3client/voice/protocol"
 )
 
@@ -18,25 +19,27 @@ import (
 type ErrorCode string
 
 const (
-	ErrCodeInvalidArgument      ErrorCode = "INVALID_ARGUMENT"
-	ErrCodeNotFound             ErrorCode = "NOT_FOUND"
-	ErrCodeAlreadyExists        ErrorCode = "ALREADY_EXISTS"
-	ErrCodeNotConnected         ErrorCode = "NOT_CONNECTED"
-	ErrCodeAlreadyConnected     ErrorCode = "ALREADY_CONNECTED"
-	ErrCodeSessionMismatch      ErrorCode = "SESSION_MISMATCH"
-	ErrCodeTS3PermissionDenied  ErrorCode = "TS3_PERMISSION_DENIED"
-	ErrCodeTS3Flooding          ErrorCode = "TS3_FLOODING"
-	ErrCodeTS3InvalidPassword   ErrorCode = "TS3_INVALID_PASSWORD"
-	ErrCodeTS3Error             ErrorCode = "TS3_ERROR"
-	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
-	ErrCodeCanceled             ErrorCode = "CANCELED"
-	ErrCodeTimeout              ErrorCode = "TIMEOUT"
-	ErrCodeUpdateCheckFailed    ErrorCode = "UPDATE_CHECK_FAILED"
-	ErrCodeUpdateVerifyFailed   ErrorCode = "UPDATE_VERIFY_FAILED"
-	ErrCodeUpdateDownloadFailed ErrorCode = "UPDATE_DOWNLOAD_FAILED"
-	ErrCodeUpdateDirReadOnly    ErrorCode = "UPDATE_DIR_READONLY"
-	ErrCodeUpdateApplyFailed    ErrorCode = "UPDATE_APPLY_FAILED"
-	ErrCodeInternal             ErrorCode = "INTERNAL"
+	ErrCodeInvalidArgument       ErrorCode = "INVALID_ARGUMENT"
+	ErrCodeNotFound              ErrorCode = "NOT_FOUND"
+	ErrCodeAlreadyExists         ErrorCode = "ALREADY_EXISTS"
+	ErrCodeNotConnected          ErrorCode = "NOT_CONNECTED"
+	ErrCodeAlreadyConnected      ErrorCode = "ALREADY_CONNECTED"
+	ErrCodeSessionMismatch       ErrorCode = "SESSION_MISMATCH"
+	ErrCodeTS3PermissionDenied   ErrorCode = "TS3_PERMISSION_DENIED"
+	ErrCodeTS3Flooding           ErrorCode = "TS3_FLOODING"
+	ErrCodeTS3InvalidPassword    ErrorCode = "TS3_INVALID_PASSWORD"
+	ErrCodeTS3Error              ErrorCode = "TS3_ERROR"
+	ErrCodeAudioUnavailable      ErrorCode = "AUDIO_UNAVAILABLE"
+	ErrCodeBluetoothUnavailable  ErrorCode = "BLUETOOTH_UNAVAILABLE"
+	ErrCodeBluetoothOpenFailed   ErrorCode = "BLUETOOTH_OPEN_FAILED"
+	ErrCodeCanceled              ErrorCode = "CANCELED"
+	ErrCodeTimeout               ErrorCode = "TIMEOUT"
+	ErrCodeUpdateCheckFailed     ErrorCode = "UPDATE_CHECK_FAILED"
+	ErrCodeUpdateVerifyFailed    ErrorCode = "UPDATE_VERIFY_FAILED"
+	ErrCodeUpdateDownloadFailed  ErrorCode = "UPDATE_DOWNLOAD_FAILED"
+	ErrCodeUpdateDirReadOnly     ErrorCode = "UPDATE_DIR_READONLY"
+	ErrCodeUpdateApplyFailed     ErrorCode = "UPDATE_APPLY_FAILED"
+	ErrCodeInternal              ErrorCode = "INTERNAL"
 )
 
 // Error is the unified structured error returned by every service method.
@@ -143,13 +146,13 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return newError(ErrCodeCanceled, "operation canceled", err)
-	case errors.Is(err, context.DeadlineExceeded):
-		return newError(ErrCodeTimeout, "operation timed out", err)
-	case errors.Is(err, client.ErrNotConnected), errors.Is(err, client.ErrClientClosed), errors.Is(err, transport.ErrConnectionClosed):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, btaudio.ErrOpenTimedOut):
+		return newError(ErrCodeTimeout, err.Error(), err)
+	case errors.Is(err, client.ErrNotConnected), errors.Is(err, client.ErrClientClosed), errors.Is(err, transport.ErrConnectionClosed), errors.Is(err, btaudio.ErrClosed):
 		return newError(ErrCodeNotConnected, err.Error(), err)
 	case errors.Is(err, client.ErrAlreadyConnected):
 		return newError(ErrCodeAlreadyConnected, err.Error(), err)
-	case errors.Is(err, client.ErrChannelNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, audio.ErrDeviceNotFound):
+	case errors.Is(err, client.ErrChannelNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, audio.ErrDeviceNotFound), errors.Is(err, btaudio.ErrDeviceNotFound):
 		return newError(ErrCodeNotFound, err.Error(), err)
 	case errors.Is(err, storage.ErrAlreadyExists):
 		return newError(ErrCodeAlreadyExists, err.Error(), err)
@@ -157,6 +160,10 @@ func mapError(err error) error {
 		return newError(ErrCodeInvalidArgument, err.Error(), err)
 	case errors.Is(err, audio.ErrUnsupportedPlatform), errors.Is(err, audio.ErrNoDefaultDevice), errors.Is(err, audio.ErrDeviceInvalidated):
 		return newError(ErrCodeAudioUnavailable, err.Error(), err)
+	case errors.Is(err, btaudio.ErrUnsupported):
+		return newError(ErrCodeBluetoothUnavailable, err.Error(), err)
+	case errors.Is(err, btaudio.ErrOpenDenied), errors.Is(err, btaudio.ErrOpenFailed):
+		return newError(ErrCodeBluetoothOpenFailed, err.Error(), err)
 	case errors.Is(err, transport.ErrKeepaliveTimeout):
 		return newError(ErrCodeTimeout, err.Error(), err)
 	default:

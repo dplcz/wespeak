@@ -11,6 +11,7 @@ import (
 	"ts3client/client"
 	"ts3client/storage"
 	"ts3client/voice/audio"
+	"ts3client/voice/btaudio"
 )
 
 const (
@@ -31,6 +32,8 @@ type AppOptions struct {
 	Protector storage.SecretProtector
 	// DeviceManager optionally injects a custom/mock audio.DeviceManager (useful for offline tests).
 	DeviceManager audio.DeviceManager
+	// BluetoothAudioBackend optionally injects a custom/mock btaudio.Backend (useful for offline tests).
+	BluetoothAudioBackend btaudio.Backend
 	// AudioLevelInterval throttles emitted AudioLevelEvent cadence (default 50ms = 20Hz).
 	AudioLevelInterval time.Duration
 	// ServerStatsTTL bounds how often GetStats refreshes server-side ConnectionInfo (default 3s).
@@ -54,14 +57,15 @@ type AppOptions struct {
 // IMPORTANT: Event subscription and lifecycle methods live exclusively on *App so each
 // service struct exposes ONLY JSON-serializable Method(ctx, ReqDTO) (RespDTO, error) methods.
 type App struct {
-	Connection  *ConnectionService
-	Channel     *ChannelService
-	Chat        *ChatService
-	Voice       *VoiceService
-	Identity    *IdentityService
-	Bookmark    *BookmarkService
-	AudioDevice *AudioDeviceService
-	Update      *UpdateService
+	Connection     *ConnectionService
+	Channel        *ChannelService
+	Chat           *ChatService
+	Voice          *VoiceService
+	Identity       *IdentityService
+	Bookmark       *BookmarkService
+	AudioDevice    *AudioDeviceService
+	Update         *UpdateService
+	BluetoothAudio *BluetoothAudioService
 
 	opts  AppOptions
 	store *storage.Store
@@ -171,6 +175,7 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.Bookmark = &BookmarkService{app: app}
 	app.AudioDevice = &AudioDeviceService{app: app}
 	app.Update = newUpdateService(app)
+	app.BluetoothAudio = newBluetoothAudioService(app, opts.BluetoothAudioBackend)
 	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
 }
@@ -226,17 +231,22 @@ func (a *App) Close() error {
 	a.session = nil
 	a.sessMu.Unlock()
 
+	var firstErr error
 	if a.Update != nil {
 		a.Update.cancel()
+	}
+	if a.BluetoothAudio != nil {
+		if err := a.BluetoothAudio.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	a.stopMicTest()
 	if a.soundPlayer != nil {
 		a.soundPlayer.Close()
 	}
 
-	var firstErr error
 	if sess != nil {
-		if err := sess.cli.Disconnect("app shutdown"); err != nil {
+		if err := sess.cli.Disconnect("app shutdown"); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		if sess.unsubClient != nil {

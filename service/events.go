@@ -33,6 +33,7 @@ const (
 	EventVoiceDevice                = "ts3:voice:device"
 	EventIdentityMiningProgress     = "ts3:identity:mining_progress"
 	EventUpdateProgress             = "ts3:update:progress"
+	EventBluetoothAudioStateChanged = "ts3:bluetooth_audio:state_changed"
 )
 
 // Event is the unified event envelope delivered to subscribers of App.
@@ -263,6 +264,16 @@ type UpdateProgressEvent struct {
 	DownloadedBytes int64   `json:"downloadedBytes"`
 	TotalBytes      int64   `json:"totalBytes"`
 	Percent         float64 `json:"percent"`
+}
+
+type BluetoothAudioStateChangedEvent struct {
+	State                    string `json:"state"`
+	DeviceID                 string `json:"deviceId,omitempty"`
+	DeviceName               string `json:"deviceName,omitempty"`
+	WakeRouteRunning         bool   `json:"wakeRouteRunning,omitempty"`
+	Notice                   string `json:"notice,omitempty"`
+	Error                    string `json:"error,omitempty"`
+	BluetoothHeadsetConflict bool   `json:"bluetoothHeadsetConflict,omitempty"`
 }
 
 // --- Non-blocking multi-subscriber event bus with volatile-event shedding ---
