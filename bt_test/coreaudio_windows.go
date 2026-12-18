@@ -14,14 +14,11 @@ import (
 )
 
 const (
-	clsctxAll = 0x17 // CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER | CLSCTX_LOCAL_SERVER | CLSCTX_REMOTE_SERVER
-
-	eRender = 0
-
+	clsctxAll         = 0x17
+	eRender           = 0
+	eConsole          = 0
+	eMultimedia       = 1
 	deviceStateActive = 0x00000001
-
-	eConsole    = 0
-	eMultimedia = 1
 )
 
 var (
@@ -35,8 +32,8 @@ var (
 		0xA95664D2, 0x9614, 0x4F35,
 		[8]byte{0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6},
 	}
-	// CLSID_PolicyConfigClient: {870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}
-	clsidPolicyConfigClient = guid{
+	// CLSID_CPolicyConfigClient: {870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}
+	clsidCPolicyConfigClient = guid{
 		0x870AF99C, 0x171D, 0x4F9E,
 		[8]byte{0xAF, 0x0D, 0xE6, 0x3D, 0xF4, 0x0C, 0x2B, 0xC9},
 	}
@@ -51,35 +48,32 @@ var (
 	modOle32             = syscall.NewLazyDLL("ole32.dll")
 	procCoCreateInstance = modOle32.NewProc("CoCreateInstance")
 	procCoTaskMemFree    = modOle32.NewProc("CoTaskMemFree")
-
-	procLstrlenW = modKernel32.NewProc("lstrlenW")
+	procLstrlenW         = modKernel32.NewProc("lstrlenW")
 )
 
 func coCreateInstance(clsid, iid *guid) (*comObject, error) {
-	var out *comObject
+	var obj *comObject
 	r1, _, _ := procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(clsid)),
 		0,
 		uintptr(clsctxAll),
 		uintptr(unsafe.Pointer(iid)),
-		uintptr(unsafe.Pointer(&out)),
+		uintptr(unsafe.Pointer(&obj)),
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
 		return nil, fmt.Errorf("CoCreateInstance failed: %s", formatHRESULT(hr))
 	}
-	if out == nil {
+	if obj == nil {
 		return nil, errors.New("CoCreateInstance returned nil object")
 	}
-	return out, nil
+	return obj, nil
 }
 
-func readAndFreeCoTaskPWSTR(ptr uintptr) string {
+func readAndFreeCoTaskMemWStr(ptr uintptr) string {
 	if ptr == 0 {
 		return ""
 	}
-	defer func() {
-		_, _, _ = procCoTaskMemFree.Call(ptr)
-	}()
+	defer procCoTaskMemFree.Call(ptr)
 
 	n, _, _ := procLstrlenW.Call(ptr)
 	if n == 0 {
@@ -95,33 +89,33 @@ func readAndFreeCoTaskPWSTR(ptr uintptr) string {
 }
 
 func getMMDeviceID(dev *comObject) (string, error) {
-	var pwszID uintptr
+	var idPtr uintptr
 	// IMMDevice::GetId (vtable slot 5)
 	r1, _, _ := syscall.SyscallN(
 		dev.vtbl[5],
 		uintptr(unsafe.Pointer(dev)),
-		uintptr(unsafe.Pointer(&pwszID)),
+		uintptr(unsafe.Pointer(&idPtr)),
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
 		return "", fmt.Errorf("IMMDevice.GetId failed: %s", formatHRESULT(hr))
 	}
-	return readAndFreeCoTaskPWSTR(pwszID), nil
+	return readAndFreeCoTaskMemWStr(idPtr), nil
 }
 
-// getDefaultAndActiveRenderEndpointIDs returns the current default render endpoint ID
-// (eConsole) along with all active render endpoint IDs.
-func getDefaultAndActiveRenderEndpointIDs() (defaultID string, activeIDs []string, err error) {
-	enumerator, err := coCreateInstance(&clsidMMDeviceEnumerator, &iidIMMDeviceEnumerator)
+// ListActiveRenderEndpoints returns the current default render endpoint ID (eConsole)
+// and the list of all active render endpoint IDs on the system.
+func ListActiveRenderEndpoints() (defaultID string, allIDs []string, err error) {
+	enumObj, err := coCreateInstance(&clsidMMDeviceEnumerator, &iidIMMDeviceEnumerator)
 	if err != nil {
 		return "", nil, fmt.Errorf("create MMDeviceEnumerator: %w", err)
 	}
-	defer enumerator.release()
+	defer enumObj.release()
 
 	var defDev *comObject
 	// IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtable slot 4)
 	r1, _, _ := syscall.SyscallN(
-		enumerator.vtbl[4],
-		uintptr(unsafe.Pointer(enumerator)),
+		enumObj.vtbl[4],
+		uintptr(unsafe.Pointer(enumObj)),
 		uintptr(eRender),
 		uintptr(eConsole),
 		uintptr(unsafe.Pointer(&defDev)),
@@ -137,41 +131,41 @@ func getDefaultAndActiveRenderEndpointIDs() (defaultID string, activeIDs []strin
 		}
 	}
 
-	var collection *comObject
+	var coll *comObject
 	// IMMDeviceEnumerator::EnumAudioEndpoints (vtable slot 3)
 	r1, _, _ = syscall.SyscallN(
-		enumerator.vtbl[3],
-		uintptr(unsafe.Pointer(enumerator)),
+		enumObj.vtbl[3],
+		uintptr(unsafe.Pointer(enumObj)),
 		uintptr(eRender),
 		uintptr(deviceStateActive),
-		uintptr(unsafe.Pointer(&collection)),
+		uintptr(unsafe.Pointer(&coll)),
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
 		return "", nil, fmt.Errorf("EnumAudioEndpoints failed: %s", formatHRESULT(hr))
 	}
-	if collection == nil {
+	if coll == nil {
 		return defaultID, nil, nil
 	}
-	defer collection.release()
+	defer coll.release()
 
 	var count uint32
 	// IMMDeviceCollection::GetCount (vtable slot 3)
 	r1, _, _ = syscall.SyscallN(
-		collection.vtbl[3],
-		uintptr(unsafe.Pointer(collection)),
+		coll.vtbl[3],
+		uintptr(unsafe.Pointer(coll)),
 		uintptr(unsafe.Pointer(&count)),
 	)
 	if hr := int32(uint32(r1)); hr < 0 {
 		return "", nil, fmt.Errorf("IMMDeviceCollection.GetCount failed: %s", formatHRESULT(hr))
 	}
 
-	activeIDs = make([]string, 0, count)
+	allIDs = make([]string, 0, count)
 	for i := uint32(0); i < count; i++ {
 		var dev *comObject
 		// IMMDeviceCollection::Item (vtable slot 4)
 		r1, _, _ = syscall.SyscallN(
-			collection.vtbl[4],
-			uintptr(unsafe.Pointer(collection)),
+			coll.vtbl[4],
+			uintptr(unsafe.Pointer(coll)),
 			uintptr(i),
 			uintptr(unsafe.Pointer(&dev)),
 		)
@@ -181,99 +175,96 @@ func getDefaultAndActiveRenderEndpointIDs() (defaultID string, activeIDs []strin
 		if dev == nil {
 			continue
 		}
-		id, idErr := getMMDeviceID(dev)
+		id, err := getMMDeviceID(dev)
 		dev.release()
-		if idErr != nil {
-			return "", nil, idErr
+		if err != nil {
+			return "", nil, err
 		}
 		if id != "" {
-			activeIDs = append(activeIDs, id)
+			allIDs = append(allIDs, id)
 		}
 	}
-	return defaultID, activeIDs, nil
+	return defaultID, allIDs, nil
 }
 
-func setDefaultEndpoint(policy *comObject, deviceID string, role uint32) error {
-	idPtr, err := syscall.UTF16PtrFromString(deviceID)
-	if err != nil {
-		return err
+// SetDefaultRenderEndpoint switches the Windows default audio render endpoint
+// for both eConsole and eMultimedia roles using IPolicyConfig::SetDefaultEndpoint.
+func SetDefaultRenderEndpoint(deviceID string) error {
+	if deviceID == "" {
+		return errors.New("empty audio endpoint ID")
 	}
-	// IPolicyConfig::SetDefaultEndpoint (vtable slot 13)
-	r1, _, _ := syscall.SyscallN(
-		policy.vtbl[13],
-		uintptr(unsafe.Pointer(policy)),
-		uintptr(unsafe.Pointer(idPtr)),
-		uintptr(role),
-	)
-	runtime.KeepAlive(idPtr)
-	if hr := int32(uint32(r1)); hr < 0 {
-		return fmt.Errorf("IPolicyConfig.SetDefaultEndpoint(role=%d) failed: %s", role, formatHRESULT(hr))
+	u16, err := syscall.UTF16PtrFromString(deviceID)
+	if err != nil {
+		return fmt.Errorf("encode endpoint ID: %w", err)
+	}
+
+	policy, err := coCreateInstance(&clsidCPolicyConfigClient, &iidIPolicyConfig)
+	if err != nil {
+		return fmt.Errorf("create CPolicyConfigClient: %w", err)
+	}
+	defer policy.release()
+
+	for _, role := range []uint32{eConsole, eMultimedia} {
+		// IPolicyConfig::SetDefaultEndpoint (vtable slot 13)
+		r1, _, _ := syscall.SyscallN(
+			policy.vtbl[13],
+			uintptr(unsafe.Pointer(policy)),
+			uintptr(unsafe.Pointer(u16)),
+			uintptr(role),
+		)
+		runtime.KeepAlive(u16)
+		if hr := int32(uint32(r1)); hr < 0 {
+			return fmt.Errorf("IPolicyConfig.SetDefaultEndpoint(role=%d) failed: %s", role, formatHRESULT(hr))
+		}
 	}
 	return nil
 }
 
-// BounceDefaultAudioEndpoint briefly switches the Windows default render endpoint
-// (eConsole + eMultimedia) to another active output device and immediately restores
-// the original default endpoint. This forces Core Audio / Audiosrv to rebind the
-// Windows 11 A2DP Sink audio rendering pipeline without manual Volume Mixer clicks.
-func BounceDefaultAudioEndpoint(ctx context.Context, settleDelay time.Duration) (origID, altID string, err error) {
-	origID, activeIDs, err := getDefaultAndActiveRenderEndpointIDs()
+// BounceDefaultAudioOutput temporarily switches the default Windows audio output
+// to another active render endpoint and immediately switches it back. This forces
+// Windows Core Audio (Audiosrv) to rebuild the A2DP Sink render pipeline.
+func BounceDefaultAudioOutput(ctx context.Context, bounceDelay time.Duration) (origID, tempID string, err error) {
+	origID, allIDs, err := ListActiveRenderEndpoints()
 	if err != nil {
 		return "", "", err
 	}
 	if origID == "" {
 		return "", "", errors.New("no default audio render endpoint found")
 	}
-	for _, id := range activeIDs {
+	for _, id := range allIDs {
 		if id != origID {
-			altID = id
+			tempID = id
 			break
 		}
 	}
-	if altID == "" {
-		return origID, "", fmt.Errorf("only 1 active audio render endpoint found (%s); at least 2 enabled playback devices are required to bounce the route", origID)
+	if tempID == "" {
+		return origID, "", fmt.Errorf("only 1 active render endpoint found (%s); cannot bounce default output", origID)
 	}
 
-	policy, err := coCreateInstance(&clsidPolicyConfigClient, &iidIPolicyConfig)
-	if err != nil {
-		return origID, altID, fmt.Errorf("create PolicyConfigClient: %w", err)
+	if err := SetDefaultRenderEndpoint(tempID); err != nil {
+		return origID, tempID, fmt.Errorf("switch to temporary endpoint: %w", err)
 	}
-	defer policy.release()
 
-	switched := false
+	// Always restore the original default endpoint even if canceled during the delay.
+	var restoreErr error
 	defer func() {
-		if !switched {
-			return
-		}
-		// Always restore the user's original default endpoint even if ctx was canceled.
-		restoreErr1 := setDefaultEndpoint(policy, origID, eConsole)
-		restoreErr2 := setDefaultEndpoint(policy, origID, eMultimedia)
-		if err == nil {
-			if restoreErr1 != nil {
-				err = fmt.Errorf("restore original default endpoint (eConsole): %w", restoreErr1)
-			} else if restoreErr2 != nil {
-				err = fmt.Errorf("restore original default endpoint (eMultimedia): %w", restoreErr2)
+		if rErr := SetDefaultRenderEndpoint(origID); rErr != nil {
+			restoreErr = fmt.Errorf("restore original endpoint: %w", rErr)
+			if err == nil {
+				err = restoreErr
 			}
 		}
 	}()
 
-	if err = setDefaultEndpoint(policy, altID, eConsole); err != nil {
-		return origID, altID, fmt.Errorf("switch to alternate endpoint (eConsole): %w", err)
-	}
-	switched = true
-	if err = setDefaultEndpoint(policy, altID, eMultimedia); err != nil {
-		return origID, altID, fmt.Errorf("switch to alternate endpoint (eMultimedia): %w", err)
-	}
-
-	if settleDelay > 0 {
-		timer := time.NewTimer(settleDelay)
+	if bounceDelay > 0 {
+		timer := time.NewTimer(bounceDelay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return origID, altID, ctx.Err()
+			return origID, tempID, ctx.Err()
 		case <-timer.C:
 		}
 	}
 
-	return origID, altID, nil
+	return origID, tempID, nil
 }

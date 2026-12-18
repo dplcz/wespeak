@@ -19,23 +19,23 @@ func main() {
 	index := flag.Int("index", 0, "1-based index from device list to connect")
 	deviceID := flag.String("id", "", "Explicit WinRT DeviceId to connect (overrides -index)")
 	passive := flag.Bool("passive", false, "Only call StartAsync() without OpenAsync(), letting the phone initiate playback")
-	bounceAudio := flag.Bool("bounce-audio", true, "Win11 workaround: briefly switch Windows default playback endpoint and switch back via Core Audio IPolicyConfig after OpenAsync")
-	bounceDelay := flag.Duration("bounce-delay", 250*time.Millisecond, "Delay before restoring the original default playback endpoint when -bounce-audio is enabled")
-	doubleOpen := flag.Bool("double-open", false, "Optional workaround: after first OpenAsync succeeds, wait -reopen-delay, Close(), and re-open")
+	doubleOpen := flag.Bool("double-open", false, "Win11 workaround: after first OpenAsync succeeds, wait -reopen-delay, Close(), and re-open")
 	reopenDelay := flag.Duration("reopen-delay", 1200*time.Millisecond, "Delay between first OpenAsync success and Close/re-open when -double-open is enabled")
+	bounceOutput := flag.Bool("bounce-output", true, "Win11 workaround: switch default Core Audio render device to an alternate output and back after OpenAsync to wake A2DP Sink routing")
+	bounceDelay := flag.Duration("bounce-delay", 300*time.Millisecond, "How long to stay on the temporary output device before switching back")
 	timeout := flag.Duration("timeout", 10*time.Second, "Timeout for enumerating Bluetooth devices")
 	opTimeout := flag.Duration("op-timeout", 15*time.Second, "Timeout for StartAsync / OpenAsync operations")
 	flag.Parse()
 
-	if err := run(*listOnly, *index, *deviceID, *passive, *bounceAudio, *bounceDelay, *doubleOpen, *reopenDelay, *timeout, *opTimeout); err != nil {
+	if err := run(*listOnly, *index, *deviceID, *passive, *doubleOpen, *reopenDelay, *bounceOutput, *bounceDelay, *timeout, *opTimeout); err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(listOnly bool, index int, explicitID string, passive, bounceAudio bool, bounceDelay time.Duration, doubleOpen bool, reopenDelay, enumTimeout, opTimeout time.Duration) error {
+func run(listOnly bool, index int, explicitID string, passive, doubleOpen bool, reopenDelay time.Duration, bounceOutput bool, bounceDelay, enumTimeout, opTimeout time.Duration) error {
 	// Capture Ctrl+C / SIGTERM early so async enumeration, StartAsync, OpenAsync,
-	// and workaround steps can all be canceled cleanly and still run IClosable::Close().
+	// and workaround delays can all be canceled cleanly and still run IClosable::Close().
 	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
 
@@ -111,15 +111,9 @@ func run(listOnly bool, index int, explicitID string, passive, bounceAudio bool,
 
 	if useDoubleOpen {
 		fmt.Printf("\n[Win11 Double-Open] Pass 1 succeeded; waiting %v before closing and re-opening...\n", reopenDelay)
-		if reopenDelay > 0 {
-			timer := time.NewTimer(reopenDelay)
-			select {
-			case <-sigCtx.Done():
-				timer.Stop()
-				fmt.Println("\nInterrupted during double-open delay.")
-				return nil
-			case <-timer.C:
-			}
+		if err := sleepCtx(sigCtx, reopenDelay); err != nil {
+			fmt.Println("\nInterrupted during double-open delay.")
+			return nil
 		}
 
 		fmt.Println("[Win11 Double-Open] Closing Pass 1 connection...")
@@ -139,17 +133,22 @@ func run(listOnly bool, index int, explicitID string, passive, bounceAudio bool,
 		activeConn = conn2
 	}
 
-	if bounceAudio && !passive {
-		fmt.Printf("\n[CoreAudio Route Bounce] Switching default output endpoint for %v and restoring...\n", bounceDelay)
-		origID, altID, bounceErr := BounceDefaultAudioEndpoint(sigCtx, bounceDelay)
-		if bounceErr != nil {
-			if sigCtx.Err() != nil && errors.Is(bounceErr, context.Canceled) {
-				fmt.Println("\nInterrupted during Core Audio route bounce (original default restored).")
+	if bounceOutput && !passive {
+		// Give Windows Audiosrv a brief moment to register the new A2DP Sink session before bouncing.
+		if err := sleepCtx(sigCtx, 400*time.Millisecond); err != nil {
+			fmt.Println("\nInterrupted before output route bounce.")
+			return nil
+		}
+		fmt.Printf("\n[CoreAudio Bounce] Switching default render endpoint temporarily (%v) and back...\n", bounceDelay)
+		origID, tempID, err := BounceDefaultAudioOutput(sigCtx, bounceDelay)
+		if err != nil {
+			if sigCtx.Err() != nil && errors.Is(err, context.Canceled) {
+				fmt.Println("\nInterrupted during output route bounce (original endpoint restored).")
 				return nil
 			}
-			fmt.Fprintf(os.Stderr, "[WARN] Core Audio route bounce failed: %v\n", bounceErr)
+			fmt.Fprintf(os.Stderr, "[WARN] CoreAudio bounce failed: %v\n", err)
 		} else {
-			fmt.Printf("[CoreAudio Route Bounce] Done (bounced via %s -> restored %s).\n", altID, origID)
+			fmt.Printf("[CoreAudio Bounce] Done: %s -> %s -> %s\n", origID, tempID, origID)
 		}
 	}
 
@@ -181,6 +180,20 @@ func run(listOnly bool, index int, explicitID string, passive, bounceAudio bool,
 				lastState = st
 			}
 		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
