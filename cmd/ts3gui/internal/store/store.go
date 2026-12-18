@@ -417,6 +417,11 @@ type AppStore struct {
 	statsCancel   context.CancelFunc
 	inspectMu     sync.Mutex
 	inspectCancel context.CancelFunc
+
+	// Async preference persistence tracking (prevents concurrent .tmp races and stale overwrites)
+	savePrefsMu  sync.Mutex
+	savePrefsWG  sync.WaitGroup
+	savePrefsSeq atomic.Uint64
 }
 
 // NewAppStore initializes an AppStore backed by a live service.App.
@@ -730,13 +735,37 @@ func (s *AppStore) playCueInternal(cue sounds.Cue, ignoreOutputMute bool) {
 	}()
 }
 
-// SavePrefs persists GUI preferences asynchronously or synchronously.
+// SavePrefs persists GUI preferences asynchronously.
+// Writes are serialized and coalesced so older snapshots never overwrite newer ones,
+// and tests or shutdown paths can call WaitPrefs before removing config directories.
 func (s *AppStore) SavePrefs() {
+	if s == nil || s.App == nil {
+		return
+	}
 	prefs := s.Prefs
 	dir := s.App.ConfigDir()
+	if dir == "" {
+		return
+	}
+	seq := s.savePrefsSeq.Add(1)
+	s.savePrefsWG.Add(1)
 	go func() {
+		defer s.savePrefsWG.Done()
+		s.savePrefsMu.Lock()
+		defer s.savePrefsMu.Unlock()
+		if seq < s.savePrefsSeq.Load() {
+			return
+		}
 		_ = SaveGUIPrefs(dir, prefs)
 	}()
+}
+
+// WaitPrefs blocks until all in-flight asynchronous preference writes finish.
+func (s *AppStore) WaitPrefs() {
+	if s == nil {
+		return
+	}
+	s.savePrefsWG.Wait()
 }
 
 // Navigate switches the L1 page and auto-stops offline mic test when leaving Audio.
