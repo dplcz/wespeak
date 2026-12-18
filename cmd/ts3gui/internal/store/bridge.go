@@ -164,7 +164,7 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 			for _, ev := range events {
 				b.store.ApplyEvent(ev)
 			}
-			if snap != nil {
+			if snap != nil && !b.store.IsSessionClosed(snap.SessionID) {
 				sess := b.store.SessionByID(snap.SessionID)
 				sess.ApplySnapshot(*snap)
 			}
@@ -261,10 +261,23 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 
 // ApplyEvent mutates AppStore state for one service.Event. Must run on the UI thread.
 func (s *AppStore) ApplyEvent(ev service.Event) {
+	// Ignore late session events for tabs that have already been closed or replaced so they
+	// never get resurrected as empty "连接中…" disconnected ghost tabs.
+	if ev.SessionID != "" && s.IsSessionClosed(ev.SessionID) {
+		if ev.Name == service.EventDisconnected {
+			if p, ok := ev.Payload.(service.DisconnectedEvent); ok && p.Voluntary {
+				s.PlayCue(sounds.CueDisconnected)
+			}
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		}
+		return
+	}
+
 	switch ev.Name {
 	case service.EventConnectionStateChanged:
 		p, ok := ev.Payload.(service.ConnectionStateChangedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -285,7 +298,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventReady:
 		p, ok := ev.Payload.(service.ReadyEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -311,7 +324,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventReconnecting:
 		p, ok := ev.Payload.(service.ReconnectingEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -328,6 +341,14 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
+		if s.IsSessionClosed(p.SessionID) {
+			if p.Voluntary {
+				s.PlayCue(sounds.CueDisconnected)
+			}
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+			return
+		}
 		sess := s.SessionByID(p.SessionID)
 		if p.WillReconnect {
 			sess.State = service.ConnectionStateReconnecting
@@ -335,13 +356,13 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			s.AppendActivity(sess, "warn", "连接中断，正在自动重连")
 			s.PlayCue(sounds.CueConnectionLost)
 		} else {
-			sess.State = service.ConnectionStateDisconnected
-			sess.Connecting = false
-			sess.StatusBanner = ""
-			sess.ReadyAt = time.Time{}
-			sess.Talkers = make(map[uint16]TalkerState)
+			keepActive := s.retainActiveOnDisconnectID == p.SessionID
+			if keepActive {
+				s.retainActiveOnDisconnectID = ""
+			}
+			s.markSessionDisconnected(p.SessionID)
 			s.stopStatsPolling()
-			if s.ActiveSessionID == p.SessionID {
+			if s.ActiveSessionID == p.SessionID && !keepActive {
 				s.ActiveSessionID = ""
 			}
 			if p.Voluntary {
@@ -363,7 +384,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChannelTreeSnapshot:
 		p, ok := ev.Payload.(service.ChannelTreeSnapshotEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.Snapshot.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.Snapshot.SessionID)
@@ -375,7 +396,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventServerUpdated:
 		p, ok := ev.Payload.(service.ServerUpdatedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -388,7 +409,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventServerGroupsUpdated:
 		p, ok := ev.Payload.(service.ServerGroupsUpdatedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -399,7 +420,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChannelGroupsUpdated:
 		p, ok := ev.Payload.(service.ChannelGroupsUpdatedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -410,7 +431,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChannelAdded:
 		p, ok := ev.Payload.(service.ChannelAddedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -422,7 +443,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChannelUpdated:
 		p, ok := ev.Payload.(service.ChannelUpdatedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -430,7 +451,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChannelRemoved:
 		p, ok := ev.Payload.(service.ChannelRemovedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -443,7 +464,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventClientEntered:
 		p, ok := ev.Payload.(service.ClientEnteredEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -467,7 +488,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventClientLeft:
 		p, ok := ev.Payload.(service.ClientLeftEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -497,7 +518,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventClientMoved:
 		p, ok := ev.Payload.(service.ClientMovedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -542,7 +563,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventClientUpdated:
 		p, ok := ev.Payload.(service.ClientUpdatedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -566,7 +587,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventTextMessage:
 		p, ok := ev.Payload.(service.TextMessageEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -611,7 +632,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventPoke:
 		p, ok := ev.Payload.(service.PokeEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -647,7 +668,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChatComposing:
 		p, ok := ev.Payload.(service.ChatComposingEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -655,7 +676,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventChatClosed:
 		p, ok := ev.Payload.(service.ChatClosedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
@@ -663,7 +684,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 
 	case service.EventClientTalkingChanged:
 		p, ok := ev.Payload.(service.ClientTalkingChangedEvent)
-		if !ok {
+		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
