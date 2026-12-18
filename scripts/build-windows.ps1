@@ -1,6 +1,7 @@
 param(
     [string]$Arch = "amd64",
-    [string]$Output = "dist\WeSpeak.exe"
+    [string]$Output = "dist\WeSpeak.exe",
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,7 +40,13 @@ try {
     # Remove any leftover .syso files to avoid "too many .rsrc sections"
     Get-ChildItem -Path "cmd/ts3gui" -Filter "*.syso" -ErrorAction SilentlyContinue | Remove-Item -Force
 
-    Invoke-Checked $winresExe @("make", "--in", "cmd/ts3gui/winres/winres.json", "--out", "cmd/ts3gui/rsrc", "--arch", $Arch)
+    $winresArgs = @("make", "--in", "cmd/ts3gui/winres/winres.json", "--out", "cmd/ts3gui/rsrc", "--arch", $Arch)
+    if ($Version) {
+        $cleanVer = $Version.TrimStart("v")
+        $fileVer = ($cleanVer -split "-")[0]
+        $winresArgs += @("--file-version", $fileVer, "--product-version", $cleanVer)
+    }
+    Invoke-Checked $winresExe $winresArgs
 
     if (-not (Test-Path $sysoPath)) {
         throw "Expected resource file not found: $sysoPath"
