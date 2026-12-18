@@ -15,7 +15,8 @@ import (
 
 // AudioView renders the L2 Audio Settings page with strictly plain-language labels,
 // offline/online microphone testing, 4-mode activation controls, smart noise suppression,
-// input gain, auto volume balance, master playback volume, and whisper target summary.
+// input gain, auto volume balance, master playback volume, phone Bluetooth audio receiver,
+// and whisper target summary.
 func AudioView(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	vs := st.Voice
@@ -30,6 +31,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 				})
 				if ui.Button(c, "刷新设备").Clicked() {
 					st.RefreshDevices()
+					st.RefreshBluetoothAudio()
 				}
 			})
 
@@ -257,7 +259,10 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 				})
 			})
 
-			// Card 5: Whisper strip
+			// Card 5: Phone Bluetooth Audio Receiver
+			renderBluetoothAudioCard(c, st, p)
+
+			// Card 6: Whisper strip
 			settingsCard(c, p, "悄悄话（密语）", func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(2).Grow(1).Children(func() {
@@ -291,6 +296,153 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 			})
 		})
 	})
+}
+
+func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+	bt := st.BluetoothAudio
+	settingsCard(c, p, "手机蓝牙音频", func() {
+		if !bt.Supported {
+			ui.Text(c, "当前系统暂不支持电脑接收手机蓝牙音频（需 Windows 10 2004 及以上版本）。").
+				FontSize(12.5).TextColor(p.TextMuted)
+			return
+		}
+
+		isConnected := bt.State == store.BTAudioStateConnected
+		isConnecting := bt.State == store.BTAudioStateConnecting
+
+		// Status bar + refresh button
+		statusText := "未连接"
+		statusCol := p.TextMuted
+		statusBG := p.Elevated
+		if isConnected {
+			statusText = "已连接"
+			if bt.DeviceName != "" {
+				statusText = "已连接 · " + bt.DeviceName
+			}
+			statusCol = p.Talking
+			statusBG = p.TalkingSoft
+		} else if isConnecting {
+			statusText = "连接中…"
+			statusCol = p.Accent
+			statusBG = p.AccentSoft
+		}
+
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "将电脑作为蓝牙音箱接收手机声音，与语音通话同时播放").
+				FontSize(12.5).TextColor(p.TextMuted).Grow(1)
+			ui.Text(c, statusText).FontSize(11.5).FontWeight(500).TextColor(statusCol).
+				Padding(3, 10).Radius(999).Background(statusBG)
+			refreshLabel := "刷新手机"
+			if bt.LoadingDevices {
+				refreshLabel = "扫描中…"
+			}
+			if ui.Button(c, refreshLabel).Disabled(bt.LoadingDevices || isConnecting).Height(30).Clicked() {
+				st.RefreshBluetoothAudio()
+			}
+		})
+
+		// Device selector + Connect / Disconnect + Wake Route ("无声修复")
+		opts, selected, idByLabel := buildBTDeviceOptions(bt)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				if ui.Select(c, &selected, opts).Disabled(isConnecting || isConnected || len(idByLabel) == 0).WidthPercent(100).Changed() {
+					if id, ok := idByLabel[selected]; ok {
+						st.SelectBluetoothDevice(id)
+					}
+				}
+			})
+
+			if isConnected || isConnecting {
+				if ui.Button(c, "断开手机").Height(32).Clicked() {
+					st.DisconnectBluetoothAudio()
+				}
+			} else {
+				canConnect := len(idByLabel) > 0 && st.BluetoothAudio.SelectedDeviceID != ""
+				if ui.PrimaryButton(c, "连接手机").Disabled(!canConnect).Height(32).Clicked() {
+					st.ConnectBluetoothAudio(st.BluetoothAudio.SelectedDeviceID)
+				}
+			}
+
+			if isConnected {
+				wakeLabel := "无声修复"
+				if bt.WakeRouteRunning {
+					wakeLabel = "修复中…"
+				}
+				if ui.Button(c, wakeLabel).Disabled(bt.WakeRouteRunning).Height(32).
+					Tooltip("仅刷新手机音频输出路由，不影响通话和游戏声音").Clicked() {
+					st.WakeBluetoothAudioRoute()
+				}
+			}
+		})
+
+		// Auto wake route toggle
+		autoWake := bt.Config.AutoWakeRoute
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Gap(2).Grow(1).Children(func() {
+				ui.Text(c, "连接后自动唤醒音频输出").FontSize(13).FontWeight(500).TextColor(p.Text)
+				ui.Text(c, "解决部分 Windows 11 电脑连接手机后无声的问题，仅刷新该会话路由").
+					FontSize(12).TextColor(p.TextMuted)
+			})
+			if ui.Switch(c, &autoWake).Label("连接后自动唤醒音频输出").Changed() {
+				st.SetBluetoothAutoWakeRoute(autoWake)
+			}
+		})
+
+		// Contextual conflict warning / notice / error
+		if bt.HeadsetConflict {
+			ui.Text(c, "提示：检测到电脑当前使用蓝牙耳机，同时接收手机音频可能导致音质下降或卡顿，建议改用有线或 2.4G 无线耳机。").
+				FontSize(12).TextColor(p.Danger).Padding(8, 12).Radius(8).Background(p.DangerSoft)
+		}
+		if strings.TrimSpace(bt.Notice) != "" {
+			ui.Text(c, "提示："+bt.Notice).FontSize(12).TextColor(p.TextSecondary)
+		}
+		if strings.TrimSpace(bt.LastError) != "" && !isConnected {
+			ui.Text(c, bt.LastError).FontSize(12).TextColor(p.Danger)
+		}
+
+		ui.Text(c, "使用说明：手机需先在系统蓝牙设置中完成配对；建议将手机媒体音量调至 80%~100%，由电脑端统一调节音量。").
+			FontSize(11.5).TextColor(p.TextMuted)
+	})
+}
+
+func buildBTDeviceOptions(bt store.BluetoothAudioUIState) (opts []string, selected string, idByLabel map[string]string) {
+	idByLabel = make(map[string]string, len(bt.Devices)+1)
+	if len(bt.Devices) == 0 {
+		if bt.Config.LastDeviceID != "" {
+			lbl := bt.Config.LastDeviceName
+			if lbl == "" {
+				lbl = "上次连接的手机"
+			}
+			opts = []string{lbl}
+			idByLabel[lbl] = bt.Config.LastDeviceID
+			return opts, lbl, idByLabel
+		}
+		return []string{"未找到已配对手机（请先在系统蓝牙中配对）"}, "未找到已配对手机（请先在系统蓝牙中配对）", idByLabel
+	}
+
+	activeID := bt.SelectedDeviceID
+	if activeID == "" {
+		activeID = bt.DeviceID
+	}
+	if activeID == "" {
+		activeID = bt.Config.LastDeviceID
+	}
+
+	for _, d := range bt.Devices {
+		lbl := strings.TrimSpace(d.Name)
+		if lbl == "" {
+			lbl = "蓝牙音频设备"
+		}
+		if _, exists := idByLabel[lbl]; exists {
+			lbl = lbl + " (" + d.ID[:min(6, len(d.ID))] + ")"
+		}
+		opts = append(opts, lbl)
+		idByLabel[lbl] = d.ID
+		if selected == "" || d.ID == activeID {
+			selected = lbl
+		}
+	}
+	return opts, selected, idByLabel
 }
 
 func hangoverRow(c *ui.Context, st *store.AppStore, p *theme.Palette, hangMs int) {

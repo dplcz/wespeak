@@ -356,6 +356,9 @@ type AppStore struct {
 	PTTPressed      bool
 	WhisperPressed  bool
 
+	// Phone Bluetooth audio receiver state
+	BluetoothAudio BluetoothAudioUIState
+
 	// Isolated 20Hz audio level slot (written lock-free by EventBridge)
 	audioLevel atomic.Pointer[service.AudioLevelDTO]
 
@@ -463,6 +466,7 @@ func NewAppStore(app *service.App) *AppStore {
 	zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
 	s.audioLevel.Store(&zero)
 	s.ConfiguredLaunchDir = LoadLaunchConfig().ConfigDir
+	s.initBluetoothAudioState()
 	s.Palette.Label = "快捷命令"
 	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
 	s.Palette.EmptyText = "没有找到匹配项"
@@ -802,6 +806,7 @@ func (s *AppStore) Navigate(p Page) {
 	s.ActivePage = p
 	if p == PageAudio {
 		s.RefreshDevices()
+		s.RefreshBluetoothAudio()
 	} else if p == PageBookmarks {
 		s.RefreshBookmarks()
 	} else if p == PageIdentities {
