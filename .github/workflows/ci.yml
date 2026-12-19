@@ -28,8 +28,8 @@ jobs:
           cache: true
       - name: Check native bindings without requesting microphone access
         run: |
-          go vet ./voice/...
-          go test -count=1 -v ./voice/...
+          go vet ./voice/... ./cmd/ts3gui/...
+          go test -count=1 -v ./voice/... ./cmd/ts3gui/...
           go test -c -tags=live -o "$RUNNER_TEMP/audio.test" ./voice/audio
       - name: Build CLI and verify local app signing
         run: |
@@ -92,6 +92,35 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
           WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
+
+  linux-desktop:
+    name: Desktop, PipeWire, X11 and BlueZ (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install virtual desktop and sound services
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libxcb-xinput0 \
+            libgtk-3-0t64 libayatana-appindicator3-1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            dbus-x11 python3-dbus python3-gi pipewire pipewire-pulse wireplumber pulseaudio-utils
+      - name: Build GUI and run headless tests
+        run: |
+          go vet ./cmd/ts3gui/...
+          go build -trimpath -o "$RUNNER_TEMP/WeSpeak" ./cmd/ts3gui
+          xvfb-run -a go test -count=1 ./cmd/ts3gui/...
+      - name: Verify key and mouse press and release on a virtual display
+        run: xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 WESPEAK_X11_TEST=1 go test -count=1 -v -timeout=30s ./cmd/ts3gui/internal/desktop -run '^TestX11HoldKeys$'
+      - name: Check Bluetooth profiles on an isolated D-Bus
+        run: WESPEAK_TEST_BLUEZ=1 go test -v -count=1 -run '^TestBlueZPrivateBus$' ./voice/btaudio
+      - name: Verify PipeWire loopback and launch the GUI
+        run: xvfb-run -a dbus-run-session -- bash scripts/test-linux-desktop.sh
 
   cross-compile-cli:
     name: Cross-compile CLI (${{ matrix.goos }}/${{ matrix.goarch }})
