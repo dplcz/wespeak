@@ -65,17 +65,17 @@ type mockTS3Server struct {
 	disconnectSeen atomic.Bool
 
 	// Current active session crypto & counters (for server-initiated pushes).
-	curAddr      *net.UDPAddr
-	curSharedIV  [64]byte
-	curSharedMac [8]byte
-	curHasShared bool
-	s2cCmdPId      uint16
-	s2cCmdLowPId   uint16
-	s2cAckPId      uint16
-	s2cAckLowPId   uint16
-	s2cVoicePId    uint16
-	s2cWhisperPId  uint16
-	rxVoices       []mockVoiceRx
+	curAddr       *net.UDPAddr
+	curSharedIV   [64]byte
+	curSharedMac  [8]byte
+	curHasShared  bool
+	s2cCmdPId     uint16
+	s2cCmdLowPId  uint16
+	s2cAckPId     uint16
+	s2cAckLowPId  uint16
+	s2cVoicePId   uint16
+	s2cWhisperPId uint16
+	rxVoices      []mockVoiceRx
 
 	stopCh chan struct{}
 	doneCh chan struct{}
@@ -947,6 +947,150 @@ func TestClientAutoReconnectRebuildsBookAndKeepsIdentity(t *testing.T) {
 	srv.mu.Unlock()
 	if len(uids) != 2 || uids[0] == "" || uids[0] != uids[1] {
 		t.Fatalf("expected identical Identity UID across reconnect, got %v", uids)
+	}
+}
+
+func TestClientAutoReconnectRestoresPreviousChannel(t *testing.T) {
+	srv := startMockTS3Server(t)
+	defer srv.close()
+
+	c, err := New(Config{
+		Address:          srv.addr(),
+		Nickname:         "RestoreChBot",
+		MinSecurityLevel: 8,
+		ConnectTimeout:   4 * time.Second,
+		PingInterval:     50 * time.Millisecond,
+		KeepaliveTimeout: 200 * time.Millisecond,
+		Logger:           log.New(testLogWriter{t}, "", 0),
+		Reconnect: ReconnectConfig{
+			Enabled:        Bool(true),
+			InitialBackoff: 100 * time.Millisecond,
+			MaxBackoff:     200 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	evCh, unsub := c.Subscribe(128)
+	defer unsub()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	// Join password-protected channel 3 ("Locked") before disconnecting.
+	if err := c.JoinChannel(ctx, 3, "secret"); err != nil {
+		t.Fatalf("JoinChannel(3, secret) failed: %v", err)
+	}
+	if me, ok := c.Book().OwnClient(); !ok || me.Channel != 3 {
+		t.Fatalf("expected OwnClient in channel 3 before disconnect, got %+v (ok=%v)", me, ok)
+	}
+
+	// Clear recorded move password so we can verify reconnect sends it again.
+	srv.mu.Lock()
+	srv.lastMoveCpw = ""
+	srv.mu.Unlock()
+
+	srv.dropPackets.Store(true)
+
+	var sawReconnectedReady bool
+	deadline := time.After(6 * time.Second)
+	for !sawReconnectedReady {
+		select {
+		case ev := <-evCh:
+			switch e := ev.(type) {
+			case DisconnectedEvent:
+				if !e.Voluntary && e.WillReconnect {
+					srv.dropPackets.Store(false)
+				}
+			case ReadyEvent:
+				if e.Reconnected {
+					sawReconnectedReady = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("reconnect did not complete (state=%v)", c.State())
+		}
+	}
+
+	me, ok := c.Book().OwnClient()
+	if !ok || me.Channel != 3 {
+		t.Fatalf("expected auto-reconnect to restore previous channel 3, got channel %d (ok=%v)", me.Channel, ok)
+	}
+	srv.mu.Lock()
+	gotCpw := srv.lastMoveCpw
+	srv.mu.Unlock()
+	if gotCpw != crypto.HashPassword("secret") {
+		t.Fatalf("expected reconnect channel move to reuse hashed password, got %q", gotCpw)
+	}
+}
+
+func TestClientAutoReconnectFallsBackWhenPreviousChannelDeleted(t *testing.T) {
+	srv := startMockTS3Server(t)
+	defer srv.close()
+
+	c, err := New(Config{
+		Address:          srv.addr(),
+		Nickname:         "FallbackChBot",
+		MinSecurityLevel: 8,
+		ConnectTimeout:   4 * time.Second,
+		PingInterval:     50 * time.Millisecond,
+		KeepaliveTimeout: 200 * time.Millisecond,
+		Logger:           log.New(testLogWriter{t}, "", 0),
+		Reconnect: ReconnectConfig{
+			Enabled:        Bool(true),
+			InitialBackoff: 100 * time.Millisecond,
+			MaxBackoff:     200 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	evCh, unsub := c.Subscribe(128)
+	defer unsub()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	// Join temporary channel 99 ("Session1Only"), which will no longer exist on session 2.
+	if err := c.JoinChannel(ctx, 99, ""); err != nil {
+		t.Fatalf("JoinChannel(99) failed: %v", err)
+	}
+
+	srv.dropPackets.Store(true)
+
+	var sawReconnectedReady bool
+	deadline := time.After(6 * time.Second)
+	for !sawReconnectedReady {
+		select {
+		case ev := <-evCh:
+			switch e := ev.(type) {
+			case DisconnectedEvent:
+				if !e.Voluntary && e.WillReconnect {
+					srv.dropPackets.Store(false)
+				}
+			case ReadyEvent:
+				if e.Reconnected {
+					sawReconnectedReady = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("reconnect did not complete (state=%v)", c.State())
+		}
+	}
+
+	me, ok := c.Book().OwnClient()
+	if !ok || me.Channel != 1 {
+		t.Fatalf("expected fallback to default channel 1 when channel 99 is gone, got channel %d (ok=%v)", me.Channel, ok)
 	}
 }
 

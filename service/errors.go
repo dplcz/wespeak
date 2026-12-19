@@ -11,6 +11,7 @@ import (
 	"ts3client/storage"
 	"ts3client/transport"
 	"ts3client/voice/audio"
+	"ts3client/voice/btaudio"
 	vproto "ts3client/voice/protocol"
 )
 
@@ -30,6 +31,7 @@ const (
 	ErrCodeTS3Error             ErrorCode = "TS3_ERROR"
 	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
 	ErrCodeMicrophonePermission ErrorCode = "MICROPHONE_PERMISSION"
+	ErrCodeBluetoothUnavailable ErrorCode = "BLUETOOTH_UNAVAILABLE"
 	ErrCodeCanceled             ErrorCode = "CANCELED"
 	ErrCodeTimeout              ErrorCode = "TIMEOUT"
 	ErrCodeUpdateCheckFailed    ErrorCode = "UPDATE_CHECK_FAILED"
@@ -144,13 +146,13 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return newError(ErrCodeCanceled, "operation canceled", err)
-	case errors.Is(err, context.DeadlineExceeded):
-		return newError(ErrCodeTimeout, "operation timed out", err)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, btaudio.ErrOpenTimedOut):
+		return newError(ErrCodeTimeout, err.Error(), err)
 	case errors.Is(err, client.ErrNotConnected), errors.Is(err, client.ErrClientClosed), errors.Is(err, transport.ErrConnectionClosed):
 		return newError(ErrCodeNotConnected, err.Error(), err)
 	case errors.Is(err, client.ErrAlreadyConnected):
 		return newError(ErrCodeAlreadyConnected, err.Error(), err)
-	case errors.Is(err, client.ErrChannelNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, audio.ErrDeviceNotFound):
+	case errors.Is(err, client.ErrChannelNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, audio.ErrDeviceNotFound), errors.Is(err, btaudio.ErrDeviceNotFound):
 		return newError(ErrCodeNotFound, err.Error(), err)
 	case errors.Is(err, storage.ErrAlreadyExists):
 		return newError(ErrCodeAlreadyExists, err.Error(), err)
@@ -160,6 +162,8 @@ func mapError(err error) error {
 		return newError(ErrCodeMicrophonePermission, err.Error(), err)
 	case errors.Is(err, audio.ErrUnsupportedPlatform), errors.Is(err, audio.ErrNoDefaultDevice), errors.Is(err, audio.ErrDeviceInvalidated):
 		return newError(ErrCodeAudioUnavailable, err.Error(), err)
+	case errors.Is(err, btaudio.ErrUnsupported), errors.Is(err, btaudio.ErrOpenDenied), errors.Is(err, btaudio.ErrOpenFailed), errors.Is(err, btaudio.ErrClosed):
+		return newError(ErrCodeBluetoothUnavailable, err.Error(), err)
 	case errors.Is(err, transport.ErrKeepaliveTimeout):
 		return newError(ErrCodeTimeout, err.Error(), err)
 	default:
