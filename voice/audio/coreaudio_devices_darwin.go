@@ -200,34 +200,5 @@ func resolveCoreAudioDevice(kind DeviceKind, requested string) (DeviceInfo, erro
 	if err != nil {
 		return DeviceInfo{}, err
 	}
-	return matchCoreAudioDevice(devices, strings.TrimSpace(requested))
-}
-
-// Match WASAPI's precedence: exact UID, exact name, then partial name.
-func matchCoreAudioDevice(devices []DeviceInfo, requested string) (DeviceInfo, error) {
-	if requested == "" || strings.EqualFold(requested, "default") {
-		for _, d := range devices {
-			if d.IsDefault {
-				return d, nil
-			}
-		}
-		return DeviceInfo{}, ErrNoDefaultDevice
-	}
-	for _, d := range devices {
-		if d.ID == requested {
-			return d, nil
-		}
-	}
-	for _, d := range devices {
-		if strings.EqualFold(d.Name, requested) {
-			return d, nil
-		}
-	}
-	lower := strings.ToLower(requested)
-	for _, d := range devices {
-		if strings.Contains(strings.ToLower(d.Name), lower) {
-			return d, nil
-		}
-	}
-	return DeviceInfo{}, fmt.Errorf("%w: %q", ErrDeviceNotFound, requested)
+	return matchAudioDevice(devices, requested)
 }

@@ -65,7 +65,7 @@ jobs:
         run: .\scripts\build-windows.ps1
 
   linux-core-test:
-    name: Core Tests (Linux)
+    name: Core tests and audio loopback (Linux)
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
@@ -84,6 +84,14 @@ jobs:
 
       - name: Run offline core tests (non-GUI packages)
         run: go test -count=1 ./internal/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
+
+      - name: Verify 48 kHz stereo playback and capture on a virtual audio device
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
+          WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
 
   cross-compile-cli:
     name: Cross-compile CLI (${{ matrix.goos }}/${{ matrix.goarch }})

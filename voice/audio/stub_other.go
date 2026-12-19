@@ -1,4 +1,4 @@
-//go:build !windows && (!darwin || ios)
+//go:build !windows && (!darwin || ios) && (!linux || android || (!amd64 && !arm64))
 
 package audio
 
