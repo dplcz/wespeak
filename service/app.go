@@ -80,6 +80,7 @@ type App struct {
 
 	micTestMu sync.Mutex
 	micTest   *micTester
+	micTestID uint64 // Invalidates pending opens when a test is stopped or replaced.
 
 	soundPlayer *soundPlayer
 

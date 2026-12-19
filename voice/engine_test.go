@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"testing"
@@ -163,6 +164,98 @@ func (m *fakeDeviceManager) OpenPlayback(cfg audio.StreamConfig) (audio.Playback
 	return st, nil
 }
 func (m *fakeDeviceManager) Close() error { return nil }
+
+type pendingCaptureManager struct {
+	fakeDeviceManager
+	opened  chan *fakeCaptureStream
+	release chan struct{}
+}
+
+func (m *pendingCaptureManager) OpenCapture(cfg audio.StreamConfig) (audio.CaptureStream, error) {
+	stream, err := m.fakeDeviceManager.OpenCapture(cfg)
+	if cfg.DeviceID == "pending" {
+		m.opened <- stream.(*fakeCaptureStream)
+		<-m.release
+	}
+	return stream, err
+}
+
+type pendingPlaybackManager struct {
+	fakeDeviceManager
+	opened  chan struct{}
+	release chan struct{}
+}
+
+func (m *pendingPlaybackManager) OpenPlayback(cfg audio.StreamConfig) (audio.PlaybackStream, error) {
+	stream, err := m.fakeDeviceManager.OpenPlayback(cfg)
+	close(m.opened)
+	<-m.release
+	return stream, err
+}
+
+func TestInputSwitchWhileStartingPlayback(t *testing.T) {
+	mgr := &pendingPlaybackManager{opened: make(chan struct{}), release: make(chan struct{})}
+	eng := NewEngine(EngineConfig{DeviceManager: mgr})
+	defer eng.Close()
+	result := make(chan error, 1)
+	go func() { result <- eng.Start() }()
+	<-mgr.opened
+	err := eng.SetInputDevice("mic-1")
+	close(mgr.release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if mgr.capOpens != 1 {
+		t.Fatalf("startup reopened the previous microphone: %d opens", mgr.capOpens)
+	}
+}
+
+func TestEnginePendingCapture(t *testing.T) {
+	for _, action := range []string{"stop", "switch", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			mgr := &pendingCaptureManager{opened: make(chan *fakeCaptureStream, 1), release: make(chan struct{})}
+			settings := storage.DefaultSettings().Audio
+			settings.InputDevice = "pending"
+			eng := NewEngine(EngineConfig{Settings: settings, DeviceManager: mgr})
+			defer eng.Close()
+			result := make(chan error, 1)
+			go func() { result <- eng.Start() }()
+			stale := <-mgr.opened
+			if action != "switch" {
+				if err := eng.Stop(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if action != "stop" {
+				if err := eng.SetInputDevice("mic-1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if action == "restart" {
+				if err := eng.Start(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(mgr.release)
+			err := <-result
+			if action == "switch" && err != nil || action != "switch" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("unexpected initial Start result: %v", err)
+			}
+			select {
+			case <-stale.closed:
+			default:
+				t.Fatal("superseded capture still open")
+			}
+			want := action != "stop"
+			if in, out := eng.HardwareStatus(); in != want || out != want {
+				t.Fatalf("unexpected hardware status: input=%v output=%v", in, out)
+			}
+		})
+	}
+}
 
 func synthVoiceFrame(chans int) []float32 {
 	out := make([]float32, codec.FrameSamplesPerChannel*chans)

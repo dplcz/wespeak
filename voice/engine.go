@@ -112,12 +112,14 @@ type Engine struct {
 	capRecovering  bool
 	playRecovering bool
 	capMu          sync.Mutex
+	captureID      uint64
 	capture        audio.CaptureStream
 	captureCancel  context.CancelFunc
 	captureDone    chan struct{}
 	captureChans   int
 	inputHW        bool
 	playMu         sync.Mutex
+	playbackID     uint64
 	playback       audio.PlaybackStream
 	outputHW       bool
 	lastReportedIn *bool
@@ -267,6 +269,10 @@ func (e *Engine) Start() error {
 		e.mu.Unlock()
 		return nil
 	}
+	if e.stopCh != nil { // The previous run is still draining its goroutines.
+		e.mu.Unlock()
+		return context.Canceled
+	}
 	if e.devMgr == nil && (e.enableCapture || e.enablePlayback) {
 		mgr, err := audio.NewDeviceManager()
 		if err != nil {
@@ -287,21 +293,26 @@ func (e *Engine) Start() error {
 	e.mu.Unlock()
 
 	if enablePlay {
-		if err := e.openPlaybackInternal(outReq, true); err != nil {
+		if err := e.openPlaybackInternal(stopCh, outReq, true); err != nil && !errors.Is(err, context.Canceled) {
 			e.logger.Printf("[voice] playback disabled (open failed): %v", err)
 		}
 	}
 	if enableCap {
 		capChans := captureChannelsForCodec(chCodec)
-		if err := e.openCaptureInternal(inReq, capChans, true); err != nil {
+		if err := e.openCaptureInternal(stopCh, inReq, capChans, true); err != nil && !errors.Is(err, context.Canceled) {
 			e.logger.Printf("[voice] capture disabled (open failed): %v", err)
 		}
 	}
 
-	e.reportHardwareIfChanged(true)
-
+	e.mu.Lock()
+	if !e.running || e.stopCh != stopCh {
+		e.mu.Unlock()
+		return context.Canceled
+	}
 	e.wg.Add(1)
+	e.mu.Unlock()
 	go e.playbackAndTimeoutLoop(stopCh)
+	e.reportHardwareIfChanged(true)
 	return nil
 }
 
@@ -315,16 +326,15 @@ func (e *Engine) Stop() error {
 		return nil
 	}
 	e.running = false
-	stopCh := e.stopCh
-	e.stopCh = nil
+	close(e.stopCh)
 	e.mu.Unlock()
 
-	close(stopCh)
-	e.closeCaptureInternal()
+	e.closeCaptureInternal(nil, "")
 	e.wg.Wait()
-	// Close once more after wg.Wait in case an in-flight recoverDevice reopened a stream right as Stop ran.
-	e.closeCaptureInternal()
-	e.closePlaybackInternal()
+	e.closePlaybackInternal(nil)
+	e.mu.Lock()
+	e.stopCh = nil
+	e.mu.Unlock()
 	e.reportHardwareIfChanged(false)
 	return nil
 }
@@ -375,6 +385,7 @@ func (e *Engine) SetChannelAudio(c protocol.Codec, quality uint8, encrypted bool
 	e.channelQuality = quality
 	e.channelEncrypted = encrypted
 	running := e.running
+	stopCh := e.stopCh
 	enableCap := e.enableCapture
 	inReq := e.inputDeviceReq
 	e.mu.Unlock()
@@ -387,7 +398,7 @@ func (e *Engine) SetChannelAudio(c protocol.Codec, quality uint8, encrypted bool
 		hadCap := e.capture != nil
 		e.capMu.Unlock()
 		if hadCap {
-			if err := e.openCaptureInternal(inReq, captureChannelsForCodec(c), true); err != nil {
+			if err := e.openCaptureInternal(stopCh, inReq, captureChannelsForCodec(c), true); err != nil {
 				e.logger.Printf("[voice] failed to switch capture channels for %s: %v", c, err)
 			}
 			e.reportHardwareIfChanged(false)
@@ -478,6 +489,7 @@ func (e *Engine) SetInputDevice(deviceID string) error {
 	e.mu.Lock()
 	e.inputDeviceReq = deviceID
 	running := e.running
+	stopCh := e.stopCh
 	chCodec := e.channelCodec
 	e.mu.Unlock()
 
@@ -485,7 +497,7 @@ func (e *Engine) SetInputDevice(deviceID string) error {
 		return nil
 	}
 	_ = e.FlushTX()
-	err := e.openCaptureInternal(deviceID, captureChannelsForCodec(chCodec), false)
+	err := e.openCaptureInternal(stopCh, deviceID, captureChannelsForCodec(chCodec), false)
 	e.reportHardwareIfChanged(false)
 	return err
 }
@@ -495,12 +507,13 @@ func (e *Engine) SetOutputDevice(deviceID string) error {
 	e.mu.Lock()
 	e.outputDeviceReq = deviceID
 	running := e.running
+	stopCh := e.stopCh
 	e.mu.Unlock()
 
 	if !running {
 		return nil
 	}
-	err := e.openPlaybackInternal(deviceID, false)
+	err := e.openPlaybackInternal(stopCh, deviceID, false)
 	e.reportHardwareIfChanged(false)
 	return err
 }
@@ -743,18 +756,36 @@ func (e *Engine) Status() EngineStatus {
 
 // --- Internal stream lifecycle & loops ---
 
-func (e *Engine) openCaptureInternal(deviceID string, chans int, allowDefaultFallback bool) error {
+func stopped(stopCh <-chan struct{}) bool {
+	select {
+	case <-stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engine) openCaptureInternal(stopCh <-chan struct{}, deviceID string, chans int, allowDefaultFallback bool) error {
+	// Opening can block on microphone permission. A stop or newer open wins
+	// without holding a lock across the native device call.
+	id := e.closeCaptureInternal(stopCh, deviceID)
+	if id == 0 {
+		return context.Canceled
+	}
 	mgr, err := e.ensureDeviceManager()
 	if err != nil {
-		e.closeCaptureInternal()
 		return err
 	}
 
-	e.closeCaptureInternal()
-
-	openWith := func(id string) (audio.CaptureStream, error) {
+	openWith := func(requested string) (audio.CaptureStream, error) {
+		e.capMu.Lock()
+		canceled := id != e.captureID || stopped(stopCh)
+		e.capMu.Unlock()
+		if canceled {
+			return nil, context.Canceled
+		}
 		return mgr.OpenCapture(audio.StreamConfig{
-			DeviceID:       id,
+			DeviceID:       requested,
 			SampleRate:     codec.SampleRate,
 			Channels:       chans,
 			FrameSize:      codec.FrameSamplesPerChannel,
@@ -764,19 +795,25 @@ func (e *Engine) openCaptureInternal(deviceID string, chans int, allowDefaultFal
 
 	stream, err := openWith(deviceID)
 	// Microphone permission covers the whole app, including the default device.
-	if err != nil && !errors.Is(err, audio.ErrMicrophonePermission) && allowDefaultFallback && deviceID != "" && deviceID != "default" {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, audio.ErrMicrophonePermission) && allowDefaultFallback && deviceID != "" && deviceID != "default" {
 		e.logger.Printf("[voice] requested capture device %q unavailable (%v); falling back to default", deviceID, err)
 		stream, err = openWith("")
 	}
+	e.capMu.Lock()
+	if id != e.captureID || stopped(stopCh) {
+		e.capMu.Unlock()
+		if stream != nil {
+			_ = stream.Close()
+		}
+		return context.Canceled
+	}
 	if err != nil {
+		e.capMu.Unlock()
 		e.emitDeviceEvent(audio.DeviceKindCapture, audio.DeviceInfo{}, err)
 		return err
 	}
-
 	capCtx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan struct{})
-
-	e.capMu.Lock()
 	e.capture = stream
 	e.captureCancel = cancel
 	e.captureDone = doneCh
@@ -789,13 +826,26 @@ func (e *Engine) openCaptureInternal(deviceID string, chans int, allowDefaultFal
 	}
 	e.tx.ResetNoiseEstimate()
 
-	e.emitDeviceEvent(audio.DeviceKindCapture, stream.Device(), nil)
 	go e.captureLoop(capCtx, stream, doneCh)
+	e.emitDeviceEvent(audio.DeviceKindCapture, stream.Device(), nil)
 	return nil
 }
 
-func (e *Engine) closeCaptureInternal() {
+func (e *Engine) closeCaptureInternal(stopCh <-chan struct{}, deviceID string) uint64 {
+	// A device switch may have completed while Start was opening playback.
+	e.mu.Lock()
+	if stopCh != nil && e.inputDeviceReq != deviceID {
+		e.mu.Unlock()
+		return 0
+	}
 	e.capMu.Lock()
+	e.mu.Unlock()
+	if stopped(stopCh) {
+		e.capMu.Unlock()
+		return 0
+	}
+	e.captureID++
+	id := e.captureID
 	cancel := e.captureCancel
 	stream := e.capture
 	doneCh := e.captureDone
@@ -814,16 +864,18 @@ func (e *Engine) closeCaptureInternal() {
 	if doneCh != nil {
 		<-doneCh
 	}
+	return id
 }
 
-func (e *Engine) openPlaybackInternal(deviceID string, allowDefaultFallback bool) error {
+func (e *Engine) openPlaybackInternal(stopCh <-chan struct{}, deviceID string, allowDefaultFallback bool) error {
+	id := e.closePlaybackInternal(stopCh)
+	if id == 0 {
+		return context.Canceled
+	}
 	mgr, err := e.ensureDeviceManager()
 	if err != nil {
-		e.closePlaybackInternal()
 		return err
 	}
-
-	e.closePlaybackInternal()
 
 	openWith := func(id string) (audio.PlaybackStream, error) {
 		return mgr.OpenPlayback(audio.StreamConfig{
@@ -846,6 +898,11 @@ func (e *Engine) openPlaybackInternal(deviceID string, allowDefaultFallback bool
 	}
 
 	e.playMu.Lock()
+	if id != e.playbackID || stopped(stopCh) {
+		e.playMu.Unlock()
+		_ = stream.Close()
+		return context.Canceled
+	}
 	e.playback = stream
 	e.outputHW = true
 	e.playMu.Unlock()
@@ -854,8 +911,14 @@ func (e *Engine) openPlaybackInternal(deviceID string, allowDefaultFallback bool
 	return nil
 }
 
-func (e *Engine) closePlaybackInternal() {
+func (e *Engine) closePlaybackInternal(stopCh <-chan struct{}) uint64 {
 	e.playMu.Lock()
+	if stopped(stopCh) {
+		e.playMu.Unlock()
+		return 0
+	}
+	e.playbackID++
+	id := e.playbackID
 	stream := e.playback
 	e.playback = nil
 	e.outputHW = false
@@ -863,6 +926,7 @@ func (e *Engine) closePlaybackInternal() {
 	if stream != nil {
 		_ = stream.Close()
 	}
+	return id
 }
 
 func (e *Engine) captureLoop(ctx context.Context, stream audio.CaptureStream, doneCh chan struct{}) {
@@ -935,7 +999,7 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 					continue
 				}
 				e.emitDeviceEvent(audio.DeviceKindPlayback, pb.Device(), err)
-				e.closePlaybackInternal()
+				e.closePlaybackInternal(stopCh)
 				e.reportHardwareIfChanged(false)
 				e.scheduleRecovery(audio.DeviceKindPlayback)
 			}
@@ -1014,23 +1078,14 @@ func (e *Engine) recoverDevice(kind audio.DeviceKind, stopCh <-chan struct{}) {
 
 		var err error
 		if kind == audio.DeviceKindCapture {
-			err = e.openCaptureInternal(inReq, captureChannelsForCodec(chCodec), true)
+			err = e.openCaptureInternal(stopCh, inReq, captureChannelsForCodec(chCodec), true)
 		} else {
-			err = e.openPlaybackInternal(outReq, true)
+			err = e.openPlaybackInternal(stopCh, outReq, true)
+		}
+		if errors.Is(err, context.Canceled) {
+			return
 		}
 		if err == nil {
-			// Guard against Stop() racing with stream open.
-			e.mu.Lock()
-			okRunning := e.running
-			e.mu.Unlock()
-			if !okRunning {
-				if kind == audio.DeviceKindCapture {
-					e.closeCaptureInternal()
-				} else {
-					e.closePlaybackInternal()
-				}
-				return
-			}
 			e.reportHardwareIfChanged(false)
 			return
 		}
