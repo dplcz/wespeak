@@ -19,7 +19,7 @@ func TestBluetoothAudioSettingsPersistenceAndValidation(t *testing.T) {
 
 	// 2. Round-trip persistence and mode normalization.
 	def.BluetoothAudio.LastDeviceID = `\\?\BTHENUM#{0000110a-0000-1000-8000-00805f9b34fb}`
-	def.BluetoothAudio.LastDeviceName = "Mate 90 Pro Max"
+	def.BluetoothAudio.LastDeviceName = "Test Phone"
 	def.BluetoothAudio.AutoConnect = true
 	def.BluetoothAudio.AutoWakeRoute = false
 	def.BluetoothAudio.WakeRouteMode = " GLOBAL "
@@ -37,7 +37,7 @@ func TestBluetoothAudioSettingsPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("reopen Load: %v", err)
 	}
 	if got.BluetoothAudio.LastDeviceID != def.BluetoothAudio.LastDeviceID ||
-		got.BluetoothAudio.LastDeviceName != "Mate 90 Pro Max" ||
+		got.BluetoothAudio.LastDeviceName != "Test Phone" ||
 		!got.BluetoothAudio.AutoConnect ||
 		got.BluetoothAudio.AutoWakeRoute ||
 		got.BluetoothAudio.WakeRouteMode != "global" ||
