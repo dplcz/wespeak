@@ -4,7 +4,7 @@
 
 **100% 纯 Go · 零 CGO · 零 WebView 的现代 TeamSpeak 3 客户端**
 
-完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、本地持久化、交互式 CLI 与原生 GPU 桌面端
+完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、手机蓝牙音频接收、本地持久化、交互式 CLI 与原生 GPU 桌面端
 
 <p>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/dplcz/wespeak?label=Go&logo=go&color=00ADD8" alt="Go Version"></a>
@@ -22,7 +22,7 @@
 
 ## ✨ 项目简介
 
-**WeSpeak** 是一个从零构建的纯 Go TeamSpeak 3 客户端。与传统的 C/C++ 绑定或 Electron/WebView 套壳客户端不同，WeSpeak 在全链路坚持 **`CGO_ENABLED=0`**：从底层加密握手、QuickLZ 压缩、声明式协议代码生成，到 Opus 全频带编解码、RNNoise 神经网络降噪、WASAPI 音频引擎以及基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面，全部由纯 Go 实现。
+**WeSpeak** 是一个从零构建的纯 Go TeamSpeak 3 客户端。与传统的 C/C++ 绑定或 Electron/WebView 套壳客户端不同，WeSpeak 在全链路坚持 **`CGO_ENABLED=0`**：从底层加密握手、QuickLZ 压缩、声明式协议代码生成，到 Opus 全频带编解码、RNNoise 神经网络降噪、WASAPI 音频引擎、Windows 蓝牙 A2DP Sink 接收端以及基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面，全部由纯 Go 实现。
 
 ### 为什么选择 WeSpeak？
 
@@ -39,27 +39,29 @@
 * **完整加密握手**：支持 AES-128-EAX、P-256 身份与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 3.1+ ECQV License 证书链校验与 RSA Puzzle 求解。
 * **声明驱动代码生成**：通过 `cmd/tsgen` 生成 16 组枚举、196 个错误码（支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息以及完整的 `book/` 内存状态树增量同步逻辑。
 * **生产级传输层**：支持 QuickLZ 1.5.0 压缩、`Command`/`CommandLow` 双通道 Selective Repeat ARQ、`return_code` 异步请求-响应关联、16-bit `PacketId`/`GenId` 回绕处理、兼容 TS3 `3.13.7` 明文 `Ack`，以及 60s 滑动窗口带宽/Ping 抖动/丢包统计。
-* **高可用客户端 SDK (`client/`)**：自动全频道订阅、断线指数退避重连与重连后状态树/语音/静音状态自动重建、防抖硬件状态上报与 `524` 防洪退避重试。
+* **高可用客户端 SDK (`client/`)**：自动全频道订阅、断线指数退避重连与重连后状态树/语音/静音状态自动重建、**自动恢复断线前所在频道及会话期间缓存的频道密码哈希**（若原临时频道已删除或无权进入则平滑回退默认频道）、防抖硬件状态上报与 `524` 防洪退避重试。
 
-### 2. 纯 Go 零 CGO 实时语音引擎 (`voice/`)
+### 2. 纯 Go 零 CGO 实时语音引擎与蓝牙接收 (`voice/`)
 * **Opus 全频带编解码**：基于纯 Go `gopus` 封装 `OpusVoice` / `OpusMusic`，支持品质码率映射、In-Band FEC 丢包恢复、Opus PLC 隐藏与防削波软限幅。
 * **神经网络降噪（RNNoise）**：集成纯 Go `rnnoise-go`（默认 `medium` 档位，前置 80Hz 高通，48kHz 热路径零分配，单帧耗时约 80 µs），在语音频道持续抑制风扇/环境底噪，切入音乐频道自动旁路。
 * **智能语音检测与动态控制**：
   * **Automatic VAD（默认）**：融合 RNNoise 与 `gopus` 神经语音概率 + 自适应底噪 SNR + 抗敲击确认，配合 60ms Pre-roll 前导防吃字头、淡入淡出与 500ms Hangover。
   * **Manual Volume Gate / PTT / 持续发送**：支持双阈值滞回、可调 TX 输入增益（`-24 ~ +24 dB`）、下压式温和语音限幅、可选双向慢速 AGC 与 `NP=0`/`NP=1` Whisper 密语路由。
 * **低延迟接收混音与音频驱动**：16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音与**每用户 UID 独立音量（0% ~ 400%）**；Windows 端基于 `go-wca` 实现原生 WASAPI 采集/播放、零锁 SPSC 环形缓冲与设备热插拔失效防重入自动恢复。
+* **手机蓝牙音频接收（A2DP Sink，`voice/btaudio/`）**：纯 Go 零 CGO 封装 Windows 10 (2004+) / Windows 11 WinRT `AudioPlaybackConnection`，独立常驻 MTA COM 工作线程，可将已配对手机媒体音频直接叠加播放到电脑默认耳机；针对 Windows 11 重连后“已连接但无声”问题，实现基于 `AudioPolicyConfig`（`SetPersistedDefaultAudioEndpoint`）的**单会话输出路由唤醒**（仅刷新蓝牙会话，不中断通话、游戏或全机音频），并检测蓝牙耳机带宽冲突。非 Windows 平台编译为 `stub_other.go` 占位实现。
 
 ### 3. 纯 Go 原生 GPU 桌面端 (`cmd/ts3gui/`)
-* **5 大核心视图**：工作区（三栏频道树 + 聊天舞台 + 三态上下文详情栏）、书签管理、身份与安全等级挖矿、音频与离线试麦、通用设置。
+* **5 大核心视图**：工作区（三栏频道树 + 聊天舞台 + 三态上下文详情栏）、书签管理、身份与安全等级挖矿、音频与离线试麦（含手机蓝牙音频接收卡片）、通用设置（含版本与手动更新卡片）。
 * **流畅的交互细节**：
-  * `WeSpeak` 统一品牌标题栏与自绘无边框窗口、深/浅/跟随系统语义主题切换、虚拟化频道树、聊天与频道系统动态分离、`Ctrl+K` 快捷命令面板。
+  * `WeSpeak` 统一品牌标题栏与自绘无边框窗口、深/浅/跟随系统语义主题切换、虚拟化频道树、聊天与频道系统动态分离、`Ctrl+K` 快捷命令面板、绿色语音加密盾牌紧贴服务器名称显示。
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
-  * **多服务器保留标签页**：切服时自动干净断开并保留旧服务器标签页（含状态指示灯与重连横幅），重连时原地复用标签槽位。
-  * **系统桌面集成与打包**：系统托盘后台常驻、全局快捷键、Windows 零 CGO `HoldKeyMonitor`（支持键盘、**CapsLock** 与 **Mouse4/Mouse5 鼠标侧键**游戏内按住说话及设置页一键录入）、29 类内嵌本地事件提示音、纯 Go 256×256 图标与 `go-winres` Windows 可执行文件打包，以及独立双击自动脱离控制台（`FreeConsole()`）。
+  * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；重连原地复用槽位并重置流量计数；通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
+  * **应用内手动更新（`UpdateService`）**：直连静态 GitHub Releases `latest.json` + Ed25519 `.sig` 验签（防篡改与防降级），绕开 API 限流；自动识别 Windows 系统代理（兼容 Clash / v2rayN 等及 `ProxyOverride` 规则），支持可配置 HTTPS 下载加速镜像前缀与直连自动回退、SHA-256 校验、原地原子替换及 `-wait-pid` 自动重启清理。
+  * **系统桌面集成与打包**：系统托盘后台常驻（含手机蓝牙音频一键连接/断开与「修复手机无声」快捷入口）、全局快捷键、Windows 零 CGO `HoldKeyMonitor`（支持键盘、**CapsLock** 与 **Mouse4/Mouse5 鼠标侧键**游戏内按住说话及设置页一键录入）、29 类内嵌本地事件提示音、纯 Go 256×256 图标与 `go-winres` Windows 可执行文件打包，以及独立双击自动脱离控制台（`FreeConsole()`）。
 
 ### 4. 本地存储与全功能终端 (`storage/` · `cmd/ts3cli/`)
 * **零依赖 JSON 原子落盘**：桌面端默认存放于系统用户配置目录（Windows 为 `%APPDATA%\TeamSpeak\WeSpeak`）并支持设置页一键迁移；CLI 默认采用便携目录 `<exe>/data`（详见 [配置与数据目录](#-配置与数据目录)）。
-* **兼容官方 TS3 生态**：支持多身份 CRUD、后台可取消安全等级提升、**官方 TS3 `.ini` 身份文件双向导入导出**、书签与每用户音量持久化。
+* **兼容官方 TS3 生态**：支持多身份 CRUD、后台可取消安全等级提升、**官方 TS3 `.ini` 身份文件双向导入导出**、书签、每用户音量以及手机蓝牙音频接收参数持久化。
 * **纯 `service/` 驱动的 CLI**：覆盖离线管理与完整在线 REPL，内置实时刷新麦克风电平表（`/voice meter`）与网络质量诊断（`/stats`）。
 
 ---
@@ -119,14 +121,16 @@ WeSpeak 采用**严格的单向分层架构**。所有表现层（`ts3gui` / `ts
                             ▼                           ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │                     Service Facade Layer (service/)                  │
-│   service.App · 7 Domain Services · JSON DTOs · 20Hz Event Bus       │
+│   service.App · 9 Domain Services · JSON DTOs · 20Hz Event Bus       │
+│   Connection · Channel · Chat · Voice · Identity · Bookmark          │
+│   AudioDevice · BluetoothAudio · Update                              │
 │   MicTester (离线试麦) · SoundPlayer (本地提示音) · 统一错误码映射      │
 └───────────────────────────┬──────────────────────────────────────────┘
                             ▼
 ┌───────────────────┬───────────────────┬───────────────┬──────────────┐
 │   client/ (SDK)   │    book/ (状态树)  │ voice/ (语音)  │ storage/     │
 │ 连接编排 / 重连    │ 频道与成员增量同步 │ Opus/RNNoise/ │ 原子 JSON    │
-│ 硬件防抖 / 事件总线 │ (tsgen 自动生成)   │ Jitter/WASAPI │ 身份/书签/配置│
+│ 频道恢复 / 事件总线 │ (tsgen 自动生成)   │ WASAPI/btaudio│ 身份/书签/配置│
 └─────────┬─────────┴─────────┬─────────┴───────┬───────┴──────────────┘
           └───────────────────┼─────────────────┘
                               ▼
@@ -142,31 +146,36 @@ WeSpeak 采用**严格的单向分层架构**。所有表现层（`ts3gui` / `ts
 
 ```text
 wespeak/
-├── assets/             # 应用图标资源（wespeak.ico）
+├── .github/
+│   ├── release.yml         # GitHub Release Notes 标签分类配置
+│   └── workflows/          # ci.yml（CI 检查）与 release.yml（自动签发发布）
+├── assets/                 # 应用图标资源（wespeak.ico）
 ├── cmd/
-│   ├── ts3gui/         # 基于 egoist/mygo 的纯 Go 原生桌面客户端（视图/组件/状态/托盘/热键/内嵌提示音/winres 资源）
-│   ├── ts3cli/         # 纯 service/ 驱动的离线管理与在线交互终端（REPL）
-│   ├── ts3login/       # 最小握手登录调试工具（保留用于底层协议排查）
-│   └── tsgen/          # 声明式代码生成器（自动生成 protocol/ 与 book/ 代码）
+│   ├── ts3gui/             # 基于 egoist/mygo 的纯 Go 原生桌面客户端（视图/组件/状态/托盘/热键/内嵌提示音/winres）
+│   ├── ts3cli/             # 纯 service/ 驱动的离线管理与在线交互终端（REPL）
+│   ├── ts3login/           # 最小握手登录调试工具（保留用于底层协议排查）
+│   └── tsgen/              # 声明式代码生成器（自动生成 protocol/ 与 book/ 代码）
 ├── scripts/
-│   └── build-windows.ps1 # Windows 单文件打包脚本（集成 go-winres 图标/元数据注入与产物清理）
-├── service/            # 零 UI 依赖服务门面层（App + 7 大业务服务 + DTO + 试麦/提示音 + 反射契约测试）
-├── client/             # 高层客户端 SDK（连接编排、自动重连、语音联动、强类型事件总线）
-├── book/               # 内存状态树模型与增量同步（自动生成 + 树形查询）
-├── voice/              # 纯 Go 实时语音引擎（protocol / codec / pipeline / audio）
-├── storage/            # 纯 Go JSON 原子持久化（身份/.ini 互导/书签/设置/加密扩展点）
-├── protocol/           # 强类型 TS3 协议定义（枚举/错误码/权限/消息编解码）
-├── transport/          # UDP 传输层（握手状态机、ARQ、加解密、压缩、带宽与丢包统计）
+│   ├── build-windows.ps1   # Windows 单文件打包脚本（集成 go-winres 图标/元数据/版本注入与产物清理）
+│   └── release_manifest.go # Ed25519 密钥生成与 Release latest.json / latest.json.sig 签名工具
+├── service/                # 零 UI 依赖服务门面层（App + 9 大业务服务 + DTO + 试麦/提示音/更新/蓝牙 + 契约测试）
+├── client/                 # 高层客户端 SDK（连接编排、自动重连与频道密码恢复、语音联动、强类型事件总线）
+├── book/                   # 内存状态树模型与增量同步（自动生成 + 树形查询）
+├── voice/                  # 纯 Go 实时语音引擎（protocol / codec / pipeline / audio / btaudio）
+├── storage/                # 纯 Go JSON 原子持久化（身份/.ini 互导/书签/设置/蓝牙音频配置/加密扩展点）
+├── protocol/               # 强类型 TS3 协议定义（枚举/错误码/权限/消息编解码）
+├── transport/              # UDP 传输层（握手状态机、ARQ、加解密、压缩、带宽与丢包统计）
 ├── internal/
-│   ├── command/        # TS3 命令行转义与编解码
-│   ├── crypto/         # AES-128-EAX / P-256 / Hashcash / ECQV / RSA Puzzle
-│   ├── packet/         # UDP 包头、标志位与分片切分
-│   ├── quicklz/        # QuickLZ 1.5.0 Level 1 纯 Go 实现
-│   └── ts3mock/        # 纯 Go 本地 TS3 仿真服务端与可控虚拟音频后端
-├── docs/               # 架构演进计划（DEVELOPMENT_PLAN.md）与 GUI 设计文档（M6_GUI_DESIGN.md）
-├── opus_bench/         # 纯 Go Opus 性能与互操作基准测试子模块
-├── wca_test/           # Windows WASAPI (go-wca) 实验验证子模块
-└── LICENSE             # MIT 开源协议
+│   ├── command/            # TS3 命令行转义与编解码
+│   ├── crypto/             # AES-128-EAX / P-256 / Hashcash / ECQV / RSA Puzzle
+│   ├── packet/             # UDP 包头、标志位与分片切分
+│   ├── quicklz/            # QuickLZ 1.5.0 Level 1 纯 Go 实现
+│   └── ts3mock/            # 纯 Go 本地 TS3 仿真服务端与可控虚拟音频后端
+├── docs/                   # 架构演进计划（DEVELOPMENT_PLAN.md）与 GUI 设计文档（M6_GUI_DESIGN.md）
+├── bt_test/                # Windows 蓝牙 A2DP Sink (WinRT / Core Audio) 独立实验验证子模块
+├── opus_bench/             # 纯 Go Opus 性能与互操作基准测试子模块
+├── wca_test/               # Windows WASAPI (go-wca) 实验验证子模块
+└── LICENSE                 # MIT 开源协议
 ```
 
 </details>
@@ -175,7 +184,7 @@ wespeak/
 
 ## 📍 开发进度与路线图
 
-项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 的分阶段里程碑推进。截至当前，**核心协议栈、语音子系统、服务层、CLI 与 Windows 端原生桌面客户端（M6）主体及打包流程均已完结，当前进入 M6 跨平台后端补齐与发布打磨阶段**。
+项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 的分阶段里程碑推进。截至当前 **`v0.1.2`**，**核心协议栈、语音子系统、9 大服务门面、CLI 与 Windows 端原生桌面客户端（含更新器与手机蓝牙音频接收）均已发布并真机通过，当前进入跨平台原生后端补齐阶段**。
 
 | 阶段 | 里程碑目标 | 状态 | 交付摘要 |
 | :---: | :--- | :---: | :--- |
@@ -183,8 +192,8 @@ wespeak/
 | **M2** | Book 状态树、高层 SDK 与 CLI | ✅ 已完成 | `book/` 增量状态同步、`client/` 完整生命周期与指数退避重连、`cmd/ts3cli` 在线交互终端。 |
 | **M3** | 本地持久化与身份/书签管理 | ✅ 已完成 | `storage/` 原子落盘、多身份与异步安全等级挖矿、官方 `.ini` 双向互导、书签与用户配置。 |
 | **M4** | 纯 Go 零 CGO 实时语音子系统 | ✅ 已完成 | `gopus` 全频带 Opus、自适应 Jitter、多路混音、纯 Go RNNoise 降噪、Automatic/Manual VAD、Windows WASAPI。 |
-| **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 7 大领域服务与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
-| **M6** | `mygo` 纯 Go 原生桌面客户端 | 🟡 Windows 已完结，跨平台收尾中 | 5 大视图、离线试麦、29 类内嵌 `.wav` 提示音、托盘与 Windows 键盘/CapsLock/鼠标侧键按住说话、保留标签页原地重连、AppData 配置目录迁移、`go-winres` Windows 图标打包与 `FreeConsole()` 脱离控制台；尚余 Linux/macOS 原生音频与热键后端。 |
+| **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 门面、DTO 契约测试与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
+| **M6** | `mygo` 原生桌面端与 `v0.1.x` 演进 | 🟡 Windows 已发布，跨平台收尾中 | 5 大视图、29 类内嵌提示音、托盘与 Windows 键盘/CapsLock/鼠标侧键按住说话、`go-winres` 打包与 `FreeConsole()`、内存专项优化（PR #1）、Ed25519 手动更新器与代理/镜像回退（PR #3）、`SavePrefs` 竞态修复（PR #4）、每标签页流量统计/手动断开/防幽灵复活（PR #5）、自动重连恢复频道与密码（PR #7）、Windows 蓝牙 A2DP Sink 手机音频接收（PR #8）；尚余 Linux/macOS 原生音频与热键后端。 |
 | **M7** | 高级扩展能力 | ⬜ 规划中 | TCP 文件/头像传输（端口 `30033`）、频道与权限管理、真正的多会话并发连接与语音焦点切换、AEC 回声消除、自定义外部音效包、旧版协议兼容。 |
 
 ### 🖥 平台支持矩阵
@@ -193,14 +202,18 @@ wespeak/
 | :--- | :---: | :---: | :---: | :--- |
 | **协议栈 / 状态树 / 存储 / `ts3cli`（无语音模式）** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | 三平台 `CGO_ENABLED=0` 交叉编译通过 |
 | **实时音频采集与播放 (`voice/audio`)** | ✅ 原生 WASAPI | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `stub_other.go`，待接入原生后端 |
-| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 完整可用 | 🚧 待音频补齐 | 🚧 待音频补齐 | 基于 `mygo` Native GPU，内置 29 类提示音与 Windows 图标打包脚本 |
+| **手机蓝牙音频接收 (`voice/btaudio`)** | ✅ WinRT A2DP Sink | 🚧 占位中 | 🚧 占位中 | 需 Windows 10 (2004+) / Windows 11；含单会话路由唤醒 |
+| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 完整可用 | 🚧 待音频补齐 | 🚧 待音频补齐 | 基于 `mygo` Native GPU，内置 29 类提示音、应用内更新与图标打包 |
 | **游戏内按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘 + CapsLock + 鼠标侧键 | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `holdkey_other.go` |
 
 ---
 
 ## ⚡ 快速开始
 
-### 环境要求
+### 直接下载预编译版本
+* 前往本仓库 **Releases** 页面获取最新的 Windows 桌面端单文件（`WeSpeak-<version>-windows-amd64.exe`）及三平台 `ts3cli` 归档包；每个正式版均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`。
+
+### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）
 
 ### 克隆与编译
@@ -221,10 +234,14 @@ CGO_ENABLED=0 go build -o ts3login ./cmd/ts3login
 
 ### Windows 带图标单文件打包（推荐）
 
-在 Windows PowerShell 中直接运行打包脚本，将自动生成 256×256 图标、通过 `go-winres` 注入应用程序图标/清单/版本信息、去除调试符号并在编译后自动清理 `.syso` 临时文件，最终输出 `dist\WeSpeak.exe`：
+在 Windows PowerShell 中运行打包脚本，将自动生成 256×256 图标、通过 `go-winres` 注入应用程序图标/清单/版本信息、向 `service.BuildVersion`/`BuildCommit` 注入版本元数据、去除调试符号并在编译后清理 `.syso` 临时文件，最终输出 `dist\WeSpeak.exe`：
 
 ```powershell
+# 本地开发构建
 .\scripts\build-windows.ps1
+
+# 指定版本标签（如正式发布构建，同时写入 exe 资源版本与应用内更新版本号）
+.\scripts\build-windows.ps1 -Arch amd64 -Version v0.1.2 -Output "dist\WeSpeak.exe"
 ```
 
 > 打包产物在独立双击启动时会自动调用 `FreeConsole()` 脱离控制台窗口，同时保留命令行启动时的终端日志输出，避免未签名 `-H=windowsgui` 可执行文件触发杀毒软件误报。
@@ -253,7 +270,7 @@ WeSpeak 的桌面端与终端客户端均采用零依赖本地 JSON 原子落盘
   2. 环境变量：`TS3CLIENT_CONFIG_DIR`
   3. 默认目录中的引导文件 `launcher.json`（在「设置」页更改配置目录时自动写入，后续双击启动自动生效）
   4. 默认系统用户配置目录（如 `%APPDATA%\TeamSpeak\WeSpeak`）
-* **目录内容与迁移**：数据目录包含 `identities.json`（身份与密钥）、`bookmarks.json`（服务器书签）、`settings.json`（音频/语音/热键设置）与 `gui_prefs.json`（界面偏好）。在设置页切换自定义目录或恢复默认目录时，应用会自动将缺失的配置文件复制到新目录（不覆盖目标目录已有文件），并提示一键重启生效。
+* **目录内容与迁移**：数据目录包含 `identities.json`（身份与密钥）、`bookmarks.json`（服务器书签）、`settings.json`（音频/语音/热键/手机蓝牙音频接收设置）与 `gui_prefs.json`（界面偏好与可选更新加速地址）。在设置页切换自定义目录或恢复默认目录时，应用会自动将缺失的配置文件复制到新目录（不覆盖目标目录已有文件），并提示一键重启生效。
 
 ### 2. 终端客户端 (`cmd/ts3cli`) 与底层 `storage/`
 * **默认目录**：便携路径 `<可执行文件所在目录>/data`（若所在目录只读则自动回退到系统用户配置目录）。
@@ -312,12 +329,16 @@ WeSpeak 的桌面端与终端客户端均采用零依赖本地 JSON 原子落盘
 
 ### 离线单测与静态检查
 
-项目通过 `internal/ts3mock` 在离线环境下覆盖握手、状态同步、语音回环、并发重连、反射契约与 UI 无 GPU 渲染回归测试（所有真机测试均由 `//go:build live` 标签隔离）：
+项目通过 `internal/ts3mock`、`btaudio.FakeBackend` 与 `mygo/ui` 无 GPU 测试器在离线环境下覆盖握手、状态同步、语音回环、并发重连、更新验签、反射契约与 UI 渲染回归测试（所有真机测试均由 `//go:build live` 标签隔离）：
 
 ```bash
-# 运行全量静态检查与离线单测（含 cmd/ts3gui，纯 Go 零 CGO）
+# 运行全量静态检查与离线单测（Windows 环境，含 cmd/ts3gui，纯 Go 零 CGO）
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
+
+# 跨平台非 Windows 核心包检查（Linux / macOS）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/ts3cli
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/ts3cli
 ```
 
 ### 内存与性能剖析（可选）
@@ -358,6 +379,7 @@ CGO_ENABLED=0 go test -tags=live -count=1 -v ./transport ./client ./service ./cm
 ### 相关设计文档
 * [整体架构与里程碑开发计划 (`docs/DEVELOPMENT_PLAN.md`)](docs/DEVELOPMENT_PLAN.md)
 * [M6 原生桌面客户端设计文档 (`docs/M6_GUI_DESIGN.md`)](docs/M6_GUI_DESIGN.md)
+* [Windows 蓝牙 A2DP Sink 验证工具 (`bt_test/README.md`)](bt_test/README.md)
 
 ---
 

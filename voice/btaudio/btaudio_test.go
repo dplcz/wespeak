@@ -76,12 +76,12 @@ func TestMatchA2DPSession(t *testing.T) {
 	sessions := []AudioSessionInfo{
 		{PID: 0, DisplayName: "System Sounds", IsSystem: true},
 		{PID: 1001, DisplayName: "WeSpeak"},
-		{PID: 2002, DisplayName: "麦克风 (nunuking的Mate 90 Pro Max A2DP SNK)", Identifier: `{0.0.0.00000000}|BTHENUM\A2DP`},
+		{PID: 2002, DisplayName: "麦克风 (Test Phone A2DP SNK)", Identifier: `{0.0.0.00000000}|BTHENUM\A2DP`},
 		{PID: 3003, DisplayName: "Other A2DP Device"},
 	}
 
 	// Priority 1: matches friendly phone name.
-	got, ok := matchA2DPSession(sessions, "Mate 90 Pro Max", 1001)
+	got, ok := matchA2DPSession(sessions, "Test Phone", 1001)
 	if !ok || got.PID != 2002 {
 		t.Fatalf("expected PID 2002 for friendly name match, got ok=%v info=%+v", ok, got)
 	}
@@ -103,7 +103,7 @@ func TestMatchA2DPSession(t *testing.T) {
 	}
 
 	// Never matches PID == 0.
-	_, ok = matchA2DPSession([]AudioSessionInfo{{PID: 0, DisplayName: "Mate 90 Pro Max A2DP SNK"}}, "Mate 90 Pro Max", 0)
+	_, ok = matchA2DPSession([]AudioSessionInfo{{PID: 0, DisplayName: "Test Phone A2DP SNK"}}, "Test Phone", 0)
 	if ok {
 		t.Fatal("expected PID=0 session to be ignored")
 	}
@@ -112,8 +112,8 @@ func TestMatchA2DPSession(t *testing.T) {
 func TestFakeBackendLifecycle(t *testing.T) {
 	ctx := context.Background()
 	fb := NewFakeBackend(
-		Device{ID: "bt-1", Name: "Mate 90 Pro Max", IsEnabled: true},
-		Device{ID: "bt-2", Name: "iPhone 16", IsEnabled: true},
+		Device{ID: "bt-1", Name: "Test Phone", IsEnabled: true},
+		Device{ID: "bt-2", Name: "Secondary Phone", IsEnabled: true},
 	)
 	if !fb.Supported() {
 		t.Fatal("FakeBackend.Supported() = false, want true")
@@ -124,11 +124,11 @@ func TestFakeBackendLifecycle(t *testing.T) {
 		t.Fatalf("ListDevices() = (%v, %v), want 2 devices", devs, err)
 	}
 
-	sess, err := fb.Connect(ctx, "bt-1", ConnectOptions{DeviceName: "Mate 90 Pro Max"})
+	sess, err := fb.Connect(ctx, "bt-1", ConnectOptions{DeviceName: "Test Phone"})
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
-	if sess.DeviceID() != "bt-1" || sess.DeviceName() != "Mate 90 Pro Max" {
+	if sess.DeviceID() != "bt-1" || sess.DeviceName() != "Test Phone" {
 		t.Fatalf("unexpected session metadata: id=%q name=%q", sess.DeviceID(), sess.DeviceName())
 	}
 

@@ -11,8 +11,8 @@ import (
 )
 
 // defaultUpdatePublicKeyBase64 embeds the release Ed25519 public key (base64, 32 bytes).
-// Run `go run ./scripts/release_manifest.go -keygen` once and replace this placeholder
-// with the generated PUBLIC_KEY before publishing signed releases.
+// To rotate signing keys, run `go run ./scripts/release_manifest.go -keygen` and update
+// this value alongside the RELEASE_SIGNING_KEY repository secret.
 const defaultUpdatePublicKeyBase64 = "5OwUEwjTd/7btArWC0x2zwip/XzdBY7x53Iy/UMzUus="
 
 var errUpdateVerify = errors.New("update verification failed")
