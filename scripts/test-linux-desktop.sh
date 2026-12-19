@@ -23,7 +23,7 @@ pactl info | grep 'PipeWire'
 pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
 WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
 
-"$RUNNER_TEMP/WeSpeak" -config-dir "$XDG_RUNTIME_DIR/profile" &
+"$RUNNER_TEMP/bin/WeSpeak" -config-dir "$XDG_RUNTIME_DIR/profile" &
 app=$!
 children+=("$app")
 timeout 20s xdotool search --sync --onlyvisible --name '^WeSpeak'

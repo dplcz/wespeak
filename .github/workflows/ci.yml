@@ -109,16 +109,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libxcb-xinput0 \
             libgtk-3-0t64 libayatana-appindicator3-1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
-            dbus-x11 python3-dbus python3-gi pipewire pipewire-pulse wireplumber pulseaudio-utils
+            dbus-x11 dbus-daemon pipewire pipewire-pulse wireplumber pulseaudio-utils desktop-file-utils
       - name: Build GUI and run headless tests
         run: |
           go vet ./cmd/ts3gui/...
-          go build -trimpath -o "$RUNNER_TEMP/WeSpeak" ./cmd/ts3gui
+          sh scripts/build-linux.sh
+          tar -xzf dist/WeSpeak-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          desktop-file-validate "$RUNNER_TEMP/share/applications/WeSpeak.desktop"
           xvfb-run -a go test -count=1 ./cmd/ts3gui/...
       - name: Verify key and mouse press and release on a virtual display
         run: xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 WESPEAK_X11_TEST=1 go test -count=1 -v -timeout=30s ./cmd/ts3gui/internal/desktop -run '^TestX11HoldKeys$'
       - name: Check Bluetooth profiles on an isolated D-Bus
         run: WESPEAK_TEST_BLUEZ=1 go test -v -count=1 -run '^TestBlueZPrivateBus$' ./voice/btaudio
+      - name: Verify Wayland shortcut permissions and transitions with a test portal
+        run: dbus-run-session -- env WESPEAK_PORTAL_TEST=1 go test -count=1 -v -timeout=45s ./cmd/ts3gui/internal/desktop -run '^TestWaylandPortal$'
       - name: Verify PipeWire loopback and launch the GUI
         run: xvfb-run -a dbus-run-session -- bash scripts/test-linux-desktop.sh
 
