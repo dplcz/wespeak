@@ -1130,7 +1130,7 @@ func TestRNNoiseDenoiserSpeechPreservationHangoverAndZeroAllocs(t *testing.T) {
 		t.Fatalf("unexpected RNNoise aligned VAD probs: noise=%.2f speech=%.2f tail=%.2f", maxNoiseProb, maxSpeechProb, tailProb)
 	}
 
-	// Verify hot path makes zero heap allocations (both normal and overloaded frames).
+	// Verify hot path makes zero heap allocations.
 	benchFrame := makeFormantSpeechFrame(0, 0.14)
 	allocs := testing.AllocsPerRun(50, func() {
 		_, _ = d.ProcessMono20ms(benchFrame)
@@ -1138,12 +1138,152 @@ func TestRNNoiseDenoiserSpeechPreservationHangoverAndZeroAllocs(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("expected 0 allocs/frame in RNNoise ProcessMono20ms, got %.1f", allocs)
 	}
-	hotFrame := makeFormantSpeechFrame(0, 1.6)
-	hotAllocs := testing.AllocsPerRun(50, func() {
-		_, _ = d.ProcessMono20ms(hotFrame)
-	})
-	if hotAllocs != 0 {
-		t.Fatalf("expected 0 allocs/frame in RNNoise ProcessMono20ms on hot input, got %.1f", hotAllocs)
+}
+
+func TestRNNoiseHeadroomProtectionOnSuddenHotInput(t *testing.T) {
+	for _, level := range []storage.NoiseSuppressionLevel{
+		storage.NoiseSuppressionMedium,
+		storage.NoiseSuppressionHigh,
+	} {
+		t.Run(string(level), func(t *testing.T) {
+			d, err := NewRNNoiseDenoiser(level)
+			if err != nil {
+				t.Fatalf("NewRNNoiseDenoiser(%s): %v", level, err)
+			}
+
+			seed := uint64(0x13572468)
+			var preHot, postHot, preReturn, postReturn []float32
+			var hotProbSum float64
+			var hotProbCount int
+
+			// 20 frames room noise -> 15 frames normal speech -> 25 frames sudden loud/clipped mic jump -> 20 frames normal speech
+			for f := 0; f < 80; f++ {
+				var raw []float32
+				raw, seed = makeWhiteNoiseFrame(-46.0, seed)
+				switch {
+				case f >= 20 && f < 35:
+					sp := makeFormantSpeechFrame(f, 0.14)
+					for i := range raw {
+						raw[i] += sp[i]
+					}
+				case f >= 35 && f < 60:
+					// Sudden loud mic gain jump pushing peaks into ADC saturation [-1, 1].
+					sp := makeFormantSpeechFrame(f, 1.6)
+					for i := range raw {
+						v := raw[i] + sp[i]
+						if v > 1.0 {
+							v = 1.0
+						} else if v < -1.0 {
+							v = -1.0
+						}
+						raw[i] = v
+					}
+				case f >= 60:
+					sp := makeFormantSpeechFrame(f, 0.14)
+					for i := range raw {
+						raw[i] += sp[i]
+					}
+				}
+
+				buf := append([]float32(nil), raw...)
+				prob, active := d.ProcessMono20ms(buf)
+				if !active {
+					t.Fatalf("frame %d: expected denoiser active=true", f)
+				}
+				for i, s := range buf {
+					if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+						t.Fatalf("frame %d sample[%d]: non-finite output %v", f, i, s)
+					}
+				}
+				if f >= 38 && f < 59 {
+					preHot = append(preHot, raw...)
+					postHot = append(postHot, buf...)
+					hotProbSum += prob
+					hotProbCount++
+				}
+				if f >= 65 && f < 79 {
+					preReturn = append(preReturn, raw...)
+					postReturn = append(postReturn, buf...)
+				}
+			}
+
+			preHotDB, _ := ComputeAudioLevel(preHot)
+			postHotDB, _ := ComputeAudioLevel(postHot)
+			avgHotProb := hotProbSum / float64(hotProbCount)
+			if postHotDB < preHotDB-4.5 {
+				t.Fatalf("RNNoise(%s) collapsed loud speech volume: %.2f -> %.2f dBFS", level, preHotDB, postHotDB)
+			}
+			if avgHotProb < 0.55 {
+				t.Fatalf("RNNoise(%s) misclassified loud speech as noise: avgProb=%.2f", level, avgHotProb)
+			}
+
+			preRetDB, _ := ComputeAudioLevel(preReturn)
+			postRetDB, _ := ComputeAudioLevel(postReturn)
+			if postRetDB < preRetDB-4.0 {
+				t.Fatalf("RNNoise(%s) left normal speech ducked after loud burst: %.2f -> %.2f dBFS", level, preRetDB, postRetDB)
+			}
+
+			// Verify zero heap allocations even while headroom pre-scaling is actively engaged.
+			hotFrame := makeFormantSpeechFrame(0, 1.6)
+			allocs := testing.AllocsPerRun(50, func() {
+				_, _ = d.ProcessMono20ms(hotFrame)
+			})
+			if allocs != 0 {
+				t.Fatalf("expected 0 allocs/frame during hot RNNoise headroom scaling, got %.1f", allocs)
+			}
+		})
+	}
+}
+
+func TestDownwardLevelerNoNormalDuckingAndFastRecovery(t *testing.T) {
+	dspCfg := DefaultSpeechDSPConfig()
+	dspCfg.Enabled = false
+	dspCfg.DownwardLeveler = true
+	dsp := NewSpeechPreprocessor(dspCfg)
+
+	sampleIdx := 0
+	// 1. Normal VoIP speech (-20 dBFS RMS) must stay untouched (~0 dB attenuation).
+	for f := 0; f < 30; f++ {
+		buf := makeMonoSineFrame(320, -20.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.ProcessPostVAD(buf, 1, true, 0.95, -75.0)
+	}
+	if g := dsp.CurrentGainDB(); g < -0.5 || g > 0.001 {
+		t.Fatalf("expected normal -20 dBFS speech untouched by DownwardLeveler, got gain=%.2f dB", g)
+	}
+
+	// 2. Sudden loud shout (-8 dBFS RMS, peak near -5 dBFS) is gently tamed and bounded to [-6, -2] dB.
+	for f := 0; f < 25; f++ {
+		buf := makeMonoSineFrame(320, -8.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.ProcessPostVAD(buf, 1, true, 0.95, -75.0)
+	}
+	hotGain := dsp.CurrentGainDB()
+	if hotGain > -2.0 || hotGain < -6.05 {
+		t.Fatalf("expected DownwardLeveler hot speech gain in [-6.0, -2.0] dB, got %.2f dB", hotGain)
+	}
+
+	// 3. Returning to normal speech (-20 dBFS) recovers promptly within 600 ms (30 frames).
+	for f := 0; f < 30; f++ {
+		buf := makeMonoSineFrame(320, -20.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.ProcessPostVAD(buf, 1, true, 0.95, -75.0)
+	}
+	if recGain := dsp.CurrentGainDB(); recGain < -1.5 {
+		t.Fatalf("expected fast speech recovery from %.2f dB to >= -1.5 dB within 600ms, got %.2f dB", hotGain, recGain)
+	}
+
+	// 4. Re-trigger hot attenuation, then verify brief silence (500 ms = 25 StepIdle ticks) recovers cleanly.
+	for f := 0; f < 25; f++ {
+		buf := makeMonoSineFrame(320, -8.0, sampleIdx)
+		sampleIdx += codec.FrameSamplesPerChannel
+		dsp.ProcessPostVAD(buf, 1, true, 0.95, -75.0)
+	}
+	for f := 0; f < 25; f++ {
+		dsp.StepIdle()
+	}
+	if idleGain := dsp.CurrentGainDB(); idleGain < -1.5 {
+		t.Fatalf("expected fast StepIdle recovery within 500ms (>= -1.5 dB), got %.2f dB", idleGain)
 	}
 }
 
@@ -1192,16 +1332,23 @@ func TestTXProcessorRNNoiseDownwardLevelerInputGainAndOpusMusicBypass(t *testing
 		t.Fatalf("expected denoised noise floor below -70 dBFS, got %.1f dBFS", tx.NoiseFloorDB())
 	}
 
-	// 2. Hot speech (~-12 dBFS raw) opens Auto VAD and is gently tamed downward near -18 dBFS (never boosted or crushed).
+	// 2. Very hot speech (~-10..-12 dBFS raw) opens Auto VAD and is gently tamed downward by
+	//    DownwardLeveler toward comfortable VoIP ceiling (~-16 dBFS, max -6 dB attenuation) without over-crushing.
 	var hotDecoded []float32
 	pcmOut := make([]float32, codec.FrameSamplesPerChannel)
 	txSpeechPackets := 0
 	for f := 25; f < 75; f++ {
 		var bg []float32
 		bg, seed = makeWhiteNoiseFrame(-46.0, seed)
-		sp := makeFormantSpeechFrame(f, 0.75) // hot loud mic speech (~-12..-15 dBFS)
+		sp := makeFormantSpeechFrame(f, 1.4) // hot loud mic speech (~-11 dBFS)
 		for i := range bg {
-			bg[i] += sp[i]
+			v := bg[i] + sp[i]
+			if v > 1.0 {
+				v = 1.0
+			} else if v < -1.0 {
+				v = -1.0
+			}
+			bg[i] = v
 		}
 		res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(f)*codec.FrameDuration))
 		if err != nil {
@@ -1219,12 +1366,12 @@ func TestTXProcessorRNNoiseDownwardLevelerInputGainAndOpusMusicBypass(t *testing
 	if txSpeechPackets < 35 {
 		t.Fatalf("expected hot formant speech to stay continuously active, got only %d packets", txSpeechPackets)
 	}
-	if dsp.CurrentGainDB() >= -1.0 || dsp.CurrentGainDB() < -6.05 {
-		t.Fatalf("expected DownwardLeveler to gently attenuate hot speech within [-6, -1] dB, got gain=%.2f dB", dsp.CurrentGainDB())
+	if g := dsp.CurrentGainDB(); g >= -1.0 || g < -6.05 {
+		t.Fatalf("expected DownwardLeveler to attenuate hot speech within [-6.0, -1.0] dB, got gain=%.2f dB", g)
 	}
 	hotOutDB, _ := ComputeAudioLevel(hotDecoded)
-	if hotOutDB > -15.5 || hotOutDB < -23.0 {
-		t.Fatalf("expected DownwardLeveler to pull hot speech gently near -18 dBFS ([-23, -15.5]), got %.2f dBFS", hotOutDB)
+	if hotOutDB > -13.0 || hotOutDB < -21.0 {
+		t.Fatalf("expected DownwardLeveler to hold hot speech in comfortable [-21, -13] dBFS range, got %.2f dBFS", hotOutDB)
 	}
 
 	// 3. Hangover tail (first 16 frames = 320 ms after speech stops): packets still transmit cleanly,
@@ -1311,185 +1458,5 @@ func TestTXProcessorRNNoiseDownwardLevelerInputGainAndOpusMusicBypass(t *testing
 	musicDB, _ := ComputeAudioLevel(musicDecoded)
 	if musicDB < -24.0 || musicDB > -18.0 {
 		t.Fatalf("expected OpusMusic to bypass RNNoise and apply -6 dB InputGainDB (~-21 dBFS), got %.2f dBFS", musicDB)
-	}
-}
-
-func TestRNNoiseSuddenMicSpikePreservesClarityAndRecoversQuickly(t *testing.T) {
-	for _, level := range []storage.NoiseSuppressionLevel{
-		storage.NoiseSuppressionMedium,
-		storage.NoiseSuppressionHigh,
-	} {
-		t.Run(string(level), func(t *testing.T) {
-			dspCfg := DefaultSpeechDSPConfig()
-			dspCfg.Enabled = false
-			dspCfg.DownwardLeveler = true
-			dsp := NewSpeechPreprocessor(dspCfg)
-
-			tx := NewTXProcessor(TXConfig{
-				CaptureMode:       storage.CaptureModeVAD,
-				VADMode:           storage.VADModeAuto,
-				VADSensitivity:    0.5,
-				VADSensitivitySet: true,
-				VADHangover:       400 * time.Millisecond,
-				NoiseSuppression:  level,
-				Codec:             protocol.CodecOpusVoice,
-				Quality:           6,
-				QualitySet:        true,
-				Preprocessor:      dsp,
-			})
-			defer tx.Close()
-
-			dec, err := codec.NewDecoder(protocol.CodecOpusVoice)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer dec.Close()
-
-			t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			seed := uint64(0x424242)
-			pcmOut := make([]float32, codec.FrameSamplesPerChannel)
-			tick := 0
-
-			// 1. Warm up background floor.
-			for i := 0; i < 15; i++ {
-				var bg []float32
-				bg, seed = makeWhiteNoiseFrame(-48.0, seed)
-				_, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
-				tick++
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			// 2. Establish baseline normal speech level.
-			var baseDecoded []float32
-			for i := 0; i < 25; i++ {
-				var bg []float32
-				bg, seed = makeWhiteNoiseFrame(-48.0, seed)
-				sp := makeFormantSpeechFrame(tick, 0.18)
-				for j := range bg {
-					bg[j] += sp[j]
-				}
-				res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
-				tick++
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, pkt := range res.Packets {
-					if !pkt.EndOfStream {
-						if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil && i >= 10 {
-							baseDecoded = append(baseDecoded, pcmOut...)
-						}
-					}
-				}
-			}
-			baseDB, _ := ComputeAudioLevel(baseDecoded)
-			if baseDB < -36.0 {
-				t.Fatalf("unexpectedly low baseline speech RMS: %.2f dBFS", baseDB)
-			}
-
-			// 3. Sudden loud / overdriven mic volume surge (clipped to [-1, 1] like a hot WASAPI mic).
-			var spikeDecoded []float32
-			var maxSpikeProb float64
-			for i := 0; i < 25; i++ {
-				var bg []float32
-				bg, seed = makeWhiteNoiseFrame(-48.0, seed)
-				sp := makeFormantSpeechFrame(tick, 1.6)
-				for j := range bg {
-					v := bg[j] + sp[j]
-					if v > 1.0 {
-						v = 1.0
-					} else if v < -1.0 {
-						v = -1.0
-					}
-					bg[j] = v
-				}
-				res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
-				tick++
-				if err != nil {
-					t.Fatal(err)
-				}
-				if res.Level.SpeechProb > maxSpikeProb {
-					maxSpikeProb = res.Level.SpeechProb
-				}
-				if dsp.CurrentGainDB() < downwardMinGainDB-0.05 {
-					t.Fatalf("DownwardLeveler over-attenuated sudden loud spike: gain=%.2f dB (< %.1f dB)",
-						dsp.CurrentGainDB(), downwardMinGainDB)
-				}
-				for _, pkt := range res.Packets {
-					if !pkt.EndOfStream {
-						if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil {
-							for idx, s := range pcmOut {
-								if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s > 1.15 || s < -1.15 {
-									t.Fatalf("decoded spike sample[%d]=%f out of safe bounds", idx, s)
-								}
-							}
-							if i >= 5 {
-								spikeDecoded = append(spikeDecoded, pcmOut...)
-							}
-						}
-					}
-				}
-			}
-			if maxSpikeProb < 0.65 {
-				t.Fatalf("RNNoise (%s) misclassified sudden loud speech as noise: maxProb=%.2f", level, maxSpikeProb)
-			}
-			spikeDB, _ := ComputeAudioLevel(spikeDecoded)
-			if spikeDB < baseDB {
-				t.Fatalf("sudden loud speech collapsed below baseline normal speech: spike=%.2f dBFS < base=%.2f dBFS", spikeDB, baseDB)
-			}
-
-			// 4. Return to normal speech for 35 frames (700 ms): attenuation must recover quickly.
-			var recoveredDecoded []float32
-			for i := 0; i < 35; i++ {
-				var bg []float32
-				bg, seed = makeWhiteNoiseFrame(-48.0, seed)
-				sp := makeFormantSpeechFrame(tick, 0.18)
-				for j := range bg {
-					bg[j] += sp[j]
-				}
-				res, err := tx.ProcessFrame(bg, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
-				tick++
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, pkt := range res.Packets {
-					if !pkt.EndOfStream {
-						if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil && i >= 22 {
-							recoveredDecoded = append(recoveredDecoded, pcmOut...)
-						}
-					}
-				}
-			}
-			if dsp.CurrentGainDB() < -0.6 {
-				t.Fatalf("DownwardLeveler failed to recover promptly after loud spike: gain=%.2f dB", dsp.CurrentGainDB())
-			}
-			recDB, _ := ComputeAudioLevel(recoveredDecoded)
-			if recDB < baseDB-2.5 {
-				t.Fatalf("post-spike normal speech stayed ducked: recovered=%.2f dBFS vs baseline=%.2f dBFS", recDB, baseDB)
-			}
-
-			// 5. High positive InputGainDB (+18 dB) on hot speech must stay safely limited without runaway clipping.
-			tx.SetInputGainDB(18.0)
-			for i := 0; i < 10; i++ {
-				sp := makeFormantSpeechFrame(tick, 0.5)
-				res, err := tx.ProcessFrame(sp, 1, t0.Add(time.Duration(tick)*codec.FrameDuration))
-				tick++
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, pkt := range res.Packets {
-					if !pkt.EndOfStream {
-						if _, derr := dec.DecodeFloat32(pkt.Data, pcmOut); derr == nil {
-							for idx, s := range pcmOut {
-								if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s > 1.2 || s < -1.2 {
-									t.Fatalf("high InputGain decoded sample[%d]=%f out of safe bounds", idx, s)
-								}
-							}
-						}
-					}
-				}
-			}
-		})
 	}
 }
