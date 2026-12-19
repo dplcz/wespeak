@@ -13,16 +13,20 @@ import (
 )
 
 const (
-	rnnoiseScaleIn  = float32(32768.0)
-	rnnoiseScaleOut = float32(1.0 / 32768.0)
-	rnnoiseHop48k   = 480 // 10 ms @ 48 kHz; two hops per 20 ms TS3 Opus frame
-	rnnoiseHPFHz    = 80.0
+	rnnoiseScaleIn        = float32(32768.0)
+	rnnoiseScaleOut       = float32(1.0 / 32768.0)
+	rnnoiseHop48k         = 480 // 10 ms @ 48 kHz; two hops per 20 ms TS3 Opus frame
+	rnnoiseHPFHz          = 80.0
+	rnnoiseSafePeak       = 0.65  // Keep pre-RNNoise peak below ~-3.7 dBFS so hot/clipped mics stay in RNNoise's clean range
+	rnnoiseMinPreScale    = 0.125 // Up to -18 dB pre-headroom pad before RNNoise
+	rnnoiseMakeupRampSamp = 240   // 5 ms @ 48 kHz smooth makeup gain ramp to avoid frame-edge clicks
 )
 
 // RNNoiseDenoiser wraps Xiph's RNNoise recurrent neural network (via pure-Go zero-CGO rnnoise-go)
-// preceded by an 80 Hz 2nd-order Butterworth high-pass filter. It processes 48 kHz mono 20 ms
-// frames (two 10 ms hops) with zero heap allocations on the audio hot path and time-aligns
-// RNNoise's 20 ms lookahead speech probability with its denoised PCM output.
+// preceded by an 80 Hz 2nd-order Butterworth high-pass filter and automatic pre-RNNoise headroom
+// protection. It processes 48 kHz mono 20 ms frames (two 10 ms hops) with zero heap allocations
+// on the audio hot path and time-aligns RNNoise's 20 ms lookahead speech probability with its
+// denoised PCM output.
 type RNNoiseDenoiser struct {
 	mu      sync.Mutex
 	level   storage.NoiseSuppressionLevel
@@ -33,6 +37,13 @@ type RNNoiseDenoiser struct {
 	b0, b1, b2 float64
 	a1, a2     float64
 	hpfState   biquadState
+
+	// Smooth pre-RNNoise headroom scaler and delay-safe post-RNNoise makeup state.
+	// Prevents hot or clipped microphones from overflowing RNNoise's int16 domain or causing
+	// the neural network to misclassify loud voice harmonics as broadband noise.
+	preScale     float64
+	prevPreScale float64
+	postGain     float64
 
 	// Pre-allocated scratch for zero-allocation 20 ms processing (2 * 480 samples).
 	scaleBuf [codec.FrameSamplesPerChannel]float32
@@ -47,7 +58,10 @@ type RNNoiseDenoiser struct {
 // until enabled via SetLevel.
 func NewRNNoiseDenoiser(level storage.NoiseSuppressionLevel) (*RNNoiseDenoiser, error) {
 	d := &RNNoiseDenoiser{
-		level: storage.NoiseSuppressionOff,
+		level:        storage.NoiseSuppressionOff,
+		preScale:     1.0,
+		prevPreScale: 1.0,
+		postGain:     1.0,
 	}
 	d.initButterworthHPF(rnnoiseHPFHz, float64(codec.SampleRate))
 	if level == "" {
@@ -89,9 +103,10 @@ func rnnoisePresetOptions(level storage.NoiseSuppressionLevel, m *rnnoise.Model)
 		opts.GainFloorDB = -32.0
 		opts.Aggressiveness = 1.00
 	case storage.NoiseSuppressionHigh:
-		// Maximum suppression (no gain floor) for noisy rooms, loud fans, and mechanical keyboards.
-		opts.GainFloorDB = 0
-		opts.Aggressiveness = 1.15
+		// Strong suppression (-42 dB floor) for noisy rooms, loud fans, and mechanical keyboards,
+		// while keeping a finite floor so sudden high-level voice transients never drop out completely.
+		opts.GainFloorDB = -42.0
+		opts.Aggressiveness = 1.10
 	default:
 		return rnnoise.Options{}, fmt.Errorf("voice/pipeline: unsupported noise suppression level %q", level)
 	}
@@ -153,7 +168,7 @@ func (d *RNNoiseDenoiser) Enabled() bool {
 	return d.level != storage.NoiseSuppressionOff && d.denoise != nil
 }
 
-// Reset clears the RNNoise recurrent state, overlap-add buffers, HPF memory, and VAD alignment.
+// Reset clears the RNNoise recurrent state, overlap-add buffers, HPF memory, headroom state, and VAD alignment.
 func (d *RNNoiseDenoiser) Reset() {
 	if d == nil {
 		return
@@ -168,6 +183,9 @@ func (d *RNNoiseDenoiser) Reset() {
 
 func (d *RNNoiseDenoiser) resetStateLocked() {
 	d.hpfState = biquadState{}
+	d.preScale = 1.0
+	d.prevPreScale = 1.0
+	d.postGain = 1.0
 	d.prevVAD = 0
 	d.hasPrev = false
 }
@@ -186,35 +204,83 @@ func (d *RNNoiseDenoiser) ProcessMono20ms(pcm []float32) (alignedSpeechProb floa
 		return 0, false
 	}
 
-	// 1. Pre-RNNoise 80 Hz Butterworth HPF + scale from unit float32 to RNNoise's int16 float32 domain.
+	// 1. Pre-RNNoise 80 Hz Butterworth HPF + peak tracking in unit float32 domain.
 	b0, b1, b2, a1, a2 := d.b0, d.b1, d.b2, d.a1, d.a2
 	z1, z2 := d.hpfState.z1, d.hpfState.z2
+	var peak float64
 	for i := 0; i < codec.FrameSamplesPerChannel; i++ {
 		x := float64(pcm[i])
 		y := b0*x + z1
 		z1 = b1*x - a1*y + z2
 		z2 = b2*x - a2*y
-		d.scaleBuf[i] = float32(y) * rnnoiseScaleIn
+		if ay := math.Abs(y); ay > peak {
+			peak = ay
+		}
+		d.scaleBuf[i] = float32(y)
 	}
 	d.hpfState.z1, d.hpfState.z2 = z1, z2
 
-	// 2. Run two 10 ms (480-sample) RNNoise hops in-place (zero heap allocations).
+	// 2. Pre-RNNoise headroom protection: keep hot/clipped peaks within rnnoiseSafePeak so
+	// RNNoise stays in its clean training distribution without misclassifying loud speech as noise.
+	targetPreScale := 1.0
+	if peak > rnnoiseSafePeak {
+		targetPreScale = rnnoiseSafePeak / peak
+		if targetPreScale < rnnoiseMinPreScale {
+			targetPreScale = rnnoiseMinPreScale
+		}
+	}
+	if d.preScale <= 0 {
+		d.preScale = 1.0
+	}
+	if targetPreScale < d.preScale {
+		d.preScale = targetPreScale
+	} else {
+		d.preScale += 0.15 * (targetPreScale - d.preScale)
+		if targetPreScale == 1.0 && d.preScale > 0.995 {
+			d.preScale = 1.0
+		}
+	}
+
+	scaleIn := float32(d.preScale) * rnnoiseScaleIn
+	for i := 0; i < codec.FrameSamplesPerChannel; i++ {
+		d.scaleBuf[i] *= scaleIn
+	}
+
+	// 3. Run two 10 ms (480-sample) RNNoise hops in-place (zero heap allocations).
 	v1, err1 := d.denoise.Process(d.scaleBuf[:rnnoiseHop48k], d.scaleBuf[:rnnoiseHop48k])
 	v2, err2 := d.denoise.Process(d.scaleBuf[rnnoiseHop48k:], d.scaleBuf[rnnoiseHop48k:])
 	if err1 != nil || err2 != nil {
 		return 0, false
 	}
 
-	// 3. Scale back to unit float32 [-1, 1] and sanitize non-finite values.
+	// 4. Scale back to unit float32 [-1, 1] with delay-safe makeup gain and sanitize non-finite values.
+	// Using max(preScale, prevPreScale) as the denominator ensures makeup never overshoots delayed
+	// overlap-add samples from the prior frame while restoring full volume smoothly on sustained speech.
+	safeDenom := math.Max(d.preScale, d.prevPreScale)
+	if safeDenom < rnnoiseMinPreScale {
+		safeDenom = rnnoiseMinPreScale
+	}
+	targetMakeup := 1.0 / safeDenom
+	startMakeup := d.postGain
+	if startMakeup <= 0 {
+		startMakeup = targetMakeup
+	}
+	deltaMakeup := targetMakeup - startMakeup
 	for i := 0; i < codec.FrameSamplesPerChannel; i++ {
-		s := d.scaleBuf[i] * rnnoiseScaleOut
+		g := targetMakeup
+		if i < rnnoiseMakeupRampSamp && deltaMakeup != 0 {
+			g = startMakeup + deltaMakeup*(float64(i+1)/float64(rnnoiseMakeupRampSamp))
+		}
+		s := d.scaleBuf[i] * float32(g) * rnnoiseScaleOut
 		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
 			s = 0
 		}
 		pcm[i] = s
 	}
+	d.postGain = targetMakeup
+	d.prevPreScale = d.preScale
 
-	// 4. Time-align RNNoise's lookahead VAD probability (Delay() == 20 ms == 1 frame) with out[t].
+	// 5. Time-align RNNoise's lookahead VAD probability (Delay() == 20 ms == 1 frame) with out[t].
 	curVAD := math.Max(float64(v1), float64(v2))
 	if curVAD < 0 || math.IsNaN(curVAD) {
 		curVAD = 0

@@ -145,9 +145,10 @@ type TXResult struct {
 }
 
 type preRollSlot struct {
-	pcm   []float32
-	chans int
-	rmsDB float64
+	pcm        []float32
+	chans      int
+	rmsDB      float64
+	speechProb float64
 }
 
 // TXProcessor drives microphone level metering, Automatic/Manual VAD, PTT/Continuous gating,
@@ -178,6 +179,7 @@ type TXProcessor struct {
 	denoiser     *RNNoiseDenoiser
 	inputGainDB  float64
 	inputGainLin float64
+	outGainLin   float64
 	outClipState [2]float32
 
 	enc       codec.Encoder
@@ -195,10 +197,10 @@ type TXProcessor struct {
 	nonSpeechStreak int
 	autoOnsetStreak int
 	vadActive       bool
-	hangoverElapsed   time.Duration
-	lastFrameTime     time.Time
-	lastBurstEnd      time.Time
-	fadedOutPrev      bool
+	hangoverElapsed time.Duration
+	lastFrameTime   time.Time
+	lastBurstEnd    time.Time
+	fadedOutPrev    bool
 
 	preRoll      []preRollSlot
 	preRollHead  int
@@ -286,6 +288,7 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 	}
 	denoiser, _ := NewRNNoiseDenoiser(nsLevel)
 	inGainDB := clampFloat64(cfg.InputGainDB, minInputGainDB, maxInputGainDB)
+	inGainLin := dbToLinear(inGainDB)
 
 	return &TXProcessor{
 		mode:            mode,
@@ -302,7 +305,8 @@ func NewTXProcessor(cfg TXConfig) *TXProcessor {
 		preproc:         cfg.Preprocessor,
 		denoiser:        denoiser,
 		inputGainDB:     inGainDB,
-		inputGainLin:    dbToLinear(inGainDB),
+		inputGainLin:    inGainLin,
+		outGainLin:      inGainLin,
 		speechDet:       det,
 		seq:             vproto.NewVoiceSequence(1),
 		pktBuf:          make([]byte, vproto.MaxC2SVoiceDataSize),
@@ -332,6 +336,7 @@ func (p *TXProcessor) SetChannelAudio(c protocol.Codec, quality uint8, encrypted
 		p.vadActive = false
 		p.autoOnsetStreak = 0
 		p.hangoverElapsed = 0
+		p.outGainLin = p.inputGainLin
 		p.outClipState = [2]float32{}
 		if p.denoiser != nil {
 			p.denoiser.Reset()
@@ -410,6 +415,7 @@ func (p *TXProcessor) ResetNoiseEstimate() {
 	p.nonSpeechStreak = 0
 	p.autoOnsetStreak = 0
 	p.detFrames = 0
+	p.outGainLin = p.inputGainLin
 	p.outClipState = [2]float32{}
 	if p.denoiser != nil {
 		p.denoiser.Reset()
@@ -457,9 +463,13 @@ func (p *TXProcessor) SetInputGainDB(db float64) {
 		return
 	}
 	clamped := clampFloat64(db, minInputGainDB, maxInputGainDB)
+	lin := dbToLinear(clamped)
 	p.mu.Lock()
 	p.inputGainDB = clamped
-	p.inputGainLin = dbToLinear(clamped)
+	p.inputGainLin = lin
+	if p.outGainLin <= 0 || p.outGainLin > lin {
+		p.outGainLin = lin
+	}
 	p.mu.Unlock()
 }
 
@@ -586,8 +596,8 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	defer p.mu.Unlock()
 
 	// Stage 1: Pre-VAD cleanup & neural noise suppression.
-	// On OpusVoice mono channels, RNNoise (preceded by its 80 Hz HPF) runs continuously on every
-	// 20 ms frame so its RNN state stays warm and hangover tails stay whisper-quiet.
+	// On OpusVoice mono channels, RNNoise (preceded by its 80 Hz HPF and headroom guard) runs
+	// continuously on every 20 ms frame so its RNN state stays warm and hangover tails stay whisper-quiet.
 	// On OpusMusic stereo channels, RNNoise is automatically bypassed so music is never stripped.
 	twoStage, isTwoStage := p.preproc.(TwoStagePreprocessor)
 	isVoiceChannel := p.channelCodec == protocol.CodecOpusVoice
@@ -692,11 +702,12 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 			p.endBurstLocked(now, false)
 		}
 		if !blocked && p.mode == storage.CaptureModeVAD {
-			p.pushPreRollLocked(pcm, inputChannels, rmsDB)
+			p.pushPreRollLocked(pcm, inputChannels, rmsDB, speechProb)
 		}
 		if isTwoStage {
 			twoStage.StepIdle()
 		}
+		p.outGainLin = p.inputGainLin
 		return res, nil
 	}
 
@@ -725,6 +736,15 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	fadeInPending := startingBurst || p.fadedOutPrev
 	p.fadedOutPrev = false
 
+	postClipped := false
+	if isTwoStage && isVoiceChannel {
+		if sp, ok := twoStage.(*SpeechPreprocessor); ok {
+			postClipped = sp.Enabled() || sp.DownwardLevelerEnabled()
+		} else {
+			postClipped = true
+		}
+	}
+
 	// Stage 4: Flush buffered pre-roll onset frames (post-VAD dynamics + user gain + fade-in on first frame).
 	if startingBurst && useVADPreRoll && p.preRollCount > 0 {
 		preFrames := p.collectPreRollLocked()
@@ -733,9 +753,9 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 			framePCM := p.dspBuf[:nSamp]
 			copy(framePCM, pf.pcm[:nSamp])
 			if isTwoStage && isVoiceChannel {
-				twoStage.ProcessPostVAD(framePCM, pf.chans, true, speechProb, p.noiseFloorDB)
+				twoStage.ProcessPostVAD(framePCM, pf.chans, true, pf.speechProb, p.noiseFloorDB)
 			}
-			p.applyInputGainAndSoftClipLocked(framePCM, pf.chans, denoised)
+			p.applyInputGainAndSoftClipLocked(framePCM, pf.chans, denoised, postClipped)
 			if fadeInPending {
 				framePCM = p.copyWithFadeInLocked(framePCM, pf.chans)
 				fadeInPending = false
@@ -758,7 +778,7 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 		if isTwoStage && isVoiceChannel {
 			twoStage.ProcessPostVAD(curPCM, inputChannels, true, speechProb, p.noiseFloorDB)
 		}
-		p.applyInputGainAndSoftClipLocked(curPCM, inputChannels, denoised)
+		p.applyInputGainAndSoftClipLocked(curPCM, inputChannels, denoised, postClipped)
 	}
 	switch {
 	case fadeInPending && fadeOutTail:
@@ -937,15 +957,63 @@ func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64, denoised
 	p.noiseFloorDB = clampFloat64(p.noiseFloorDB, minClamp, -35.0)
 }
 
-func (p *TXProcessor) applyInputGainAndSoftClipLocked(pcm []float32, chans int, denoised bool) {
+func (p *TXProcessor) applyInputGainAndSoftClipLocked(pcm []float32, chans int, denoised, postClipped bool) {
 	if p.inputGainDB != 0 {
-		g := float32(p.inputGainLin)
-		for i := range pcm {
-			pcm[i] *= g
+		targetLin := p.inputGainLin
+		if p.inputGainDB > 0 {
+			_, peakLin := measureLinearLevels(pcm)
+			const maxOutPeak = 0.95
+			if peakLin > 0 && peakLin*targetLin > maxOutPeak {
+				targetLin = maxOutPeak / peakLin
+			}
 		}
+		if p.outGainLin <= 0 {
+			p.outGainLin = targetLin
+		}
+		startLin := p.outGainLin
+		if targetLin < p.outGainLin {
+			p.outGainLin = targetLin
+		} else {
+			p.outGainLin += 0.25 * (targetLin - p.outGainLin)
+			if math.Abs(p.outGainLin-targetLin) < 1e-4 {
+				p.outGainLin = targetLin
+			}
+		}
+		endLin := p.outGainLin
+		frames := len(pcm) / chans
+		rampFrames := 240 // 5 ms @ 48 kHz
+		if rampFrames > frames {
+			rampFrames = frames
+		}
+		delta := endLin - startLin
+		if chans == 1 {
+			for i := 0; i < rampFrames; i++ {
+				g := float32(startLin + delta*(float64(i+1)/float64(rampFrames)))
+				pcm[i] *= g
+			}
+			gEnd := float32(endLin)
+			for i := rampFrames; i < frames; i++ {
+				pcm[i] *= gEnd
+			}
+		} else {
+			for i := 0; i < rampFrames; i++ {
+				g := float32(startLin + delta*(float64(i+1)/float64(rampFrames)))
+				idx := i * 2
+				pcm[idx] *= g
+				pcm[idx+1] *= g
+			}
+			gEnd := float32(endLin)
+			for i := rampFrames; i < frames; i++ {
+				idx := i * 2
+				pcm[idx] *= gEnd
+				pcm[idx+1] *= gEnd
+			}
+		}
+	} else {
+		p.outGainLin = 1.0
 	}
-	// Guard against near-full-scale clipping from user input gain or RNNoise STFT synthesis overshoot.
-	if p.inputGainDB > 0 || denoised {
+	// Guard against near-full-scale clipping without double-clipping frames already protected by ProcessPostVAD.
+	if p.inputGainDB > 0 || (denoised && !postClipped) {
 		codec.SoftClipFloat32(pcm, chans, p.outClipState[:chans])
 	}
 }
@@ -972,7 +1040,7 @@ func (p *TXProcessor) computeFrameStepLocked(now time.Time) time.Duration {
 	return codec.FrameDuration
 }
 
-func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB float64) {
+func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB, speechProb float64) {
 	if p.preRollCap == 0 {
 		return
 	}
@@ -988,6 +1056,7 @@ func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB float64)
 	copy(p.preRoll[slotIdx].pcm[:n], pcm[:n])
 	p.preRoll[slotIdx].chans = chans
 	p.preRoll[slotIdx].rmsDB = rmsDB
+	p.preRoll[slotIdx].speechProb = speechProb
 }
 
 func (p *TXProcessor) collectPreRollLocked() []preRollSlot {

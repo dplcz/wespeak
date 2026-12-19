@@ -197,6 +197,7 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 	pcmBuf := make([]float32, frameSize*chans)
 	decMono := make([]float32, audio.DefaultFrameSize)
 	var playBuf []float32
+	var clipState [2]float32
 	if mt.playStream != nil {
 		pChans := mt.playStream.Channels()
 		if pChans <= 0 {
@@ -279,7 +280,7 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 				}
 				limit := min(n, len(playBuf)/pChans)
 				for i := 0; i < limit; i++ {
-					s := float32(math.Tanh(float64(decMono[i] * vol)))
+					s := decMono[i] * vol
 					if pChans == 2 {
 						playBuf[i*2] = s
 						playBuf[i*2+1] = s
@@ -289,6 +290,19 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 				}
 				for i := limit * pChans; i < len(playBuf); i++ {
 					playBuf[i] = 0
+				}
+				// Match RX Mixer playback protection: transparent below full scale, smooth soft-clip only above 1.0.
+				clipCh := min(pChans, len(clipState))
+				codec.SoftClipFloat32(playBuf[:limit*pChans], clipCh, clipState[:clipCh])
+				for i := 0; i < limit*pChans; i++ {
+					v := playBuf[i]
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+						playBuf[i] = 0
+					} else if v > 1.0 {
+						playBuf[i] = 1.0
+					} else if v < -1.0 {
+						playBuf[i] = -1.0
+					}
 				}
 				_ = mt.playStream.WriteFrame(playBuf)
 			}
