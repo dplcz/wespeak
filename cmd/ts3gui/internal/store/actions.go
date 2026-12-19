@@ -1313,8 +1313,24 @@ func (s *AppStore) ResetUserVolume(cl service.ClientDTO) {
 	}()
 }
 
+// Queue transitions in UI order without waiting for the network on the UI thread.
+// A delayed press must never overtake a quick release and leave the mic open.
+func (s *AppStore) queueHoldChange(apply func()) {
+	previous := s.holdDone
+	done := make(chan struct{})
+	s.holdDone = done
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		apply()
+	}()
+}
+
 // SetPTT forwards push-to-talk key state immediately.
 func (s *AppStore) SetPTT(active bool) {
+	s.FocusedPTT = false
 	changed := s.PTTPressed != active
 	s.PTTPressed = active
 	if !s.IsConnected() {
@@ -1328,16 +1344,17 @@ func (s *AppStore) SetPTT(active bool) {
 		}
 	}
 	sessID := s.ActiveSessionID
-	go func() {
+	s.queueHoldChange(func() {
 		_, _ = s.App.Voice.SetPTT(context.Background(), service.SetPTTReq{
 			SessionID: sessID,
 			Active:    active,
 		})
-	}()
+	})
 }
 
 // SetWhisperActive forwards whisper hold key state immediately.
 func (s *AppStore) SetWhisperActive(active bool) {
+	s.FocusedWhisper = false
 	changed := s.WhisperPressed != active
 	s.WhisperPressed = active
 	if !s.IsConnected() {
@@ -1351,12 +1368,12 @@ func (s *AppStore) SetWhisperActive(active bool) {
 		}
 	}
 	sessID := s.ActiveSessionID
-	go func() {
+	s.queueHoldChange(func() {
 		_, _ = s.App.Voice.SetWhisperActive(context.Background(), service.SetWhisperActiveReq{
 			SessionID: sessID,
 			Active:    active,
 		})
-	}()
+	})
 }
 
 // QuickSetWhisperClient sets a single client as direct whisper target.
@@ -2117,6 +2134,9 @@ func (s *AppStore) Shutdown() {
 	s.CancelIdentityUpgrade()
 	s.CancelDebouncers()
 	s.WaitPrefs()
+	if s.holdDone != nil {
+		<-s.holdDone
+	}
 	_, _ = s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
 	_ = SaveGUIPrefs(s.App.ConfigDir(), s.Prefs)
 }

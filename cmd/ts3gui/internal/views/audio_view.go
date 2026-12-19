@@ -3,6 +3,7 @@ package views
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -176,7 +177,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 							}
 						}
 					})
-					ui.Text(c, "点击录制后可直接按下大小写切换键（CapsLock）、鼠标侧键（Mouse4/Mouse5）或常用键盘按键").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, holdKeyHint(st, st.Settings.Hotkeys.PushToTalk)).FontSize(12).TextColor(p.TextMuted)
 
 				case 3:
 					ui.Text(c, "麦克风将保持持续开启，可随时在左下角点击闭麦").FontSize(12.5).TextColor(p.TextMuted)
@@ -303,7 +304,16 @@ func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palett
 
 	settingsCard(c, p, "手机蓝牙音频接收", func() {
 		if !bt.Supported {
-			ui.Text(c, "当前系统暂不支持将电脑作为手机蓝牙音频接收设备（需 Windows 10 2004 及以上或 Windows 11）。").
+			hint := "当前系统不支持接收手机蓝牙音频。"
+			switch runtime.GOOS {
+			case "windows":
+				hint = "接收手机音频需要 Windows 10 2004 及以上或 Windows 11，请确认蓝牙已开启。"
+			case "darwin":
+				hint = "Mac 版暂不支持接收手机蓝牙音频。支持隔空播放的设备可使用系统的“隔空播放接收器”。"
+			case "linux":
+				hint = "当前无法接收手机音频。请确认系统蓝牙已开启，音频服务支持接收手机媒体声音。"
+			}
+			ui.Text(c, hint).
 				FontSize(12.5).TextColor(p.TextMuted)
 			return
 		}
@@ -332,7 +342,7 @@ func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palett
 		}
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "将电脑模拟为蓝牙音箱，戴着电脑耳机即可同时收听手机音乐、视频等声音").
+			ui.Text(c, "连接已配对手机的媒体音频，声音由系统播放到电脑的输出设备。").
 				FontSize(12.5).TextColor(p.TextMuted).Grow(1)
 			ui.Text(c, statusText).FontSize(11.5).FontWeight(500).TextColor(statusCol).
 				Padding(3, 10).Radius(999).Background(statusBG)
@@ -369,7 +379,7 @@ func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palett
 				}
 			}
 
-			if isConnected {
+			if isConnected && bt.SupportsRouteWake {
 				wakeLbl := "无声修复"
 				if bt.WakeRouteRunning {
 					wakeLbl = "修复中…"
@@ -381,17 +391,19 @@ func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palett
 		})
 
 		// Auto-wake toggle
-		autoWake := bt.Config.AutoWakeRoute
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Grow(1).Children(func() {
-				ui.Text(c, "连接后自动修复无声（推荐）").FontSize(13).FontWeight(500).TextColor(p.Text)
-				ui.Text(c, "自动刷新手机音频会话输出路由，解决部分系统重连后已连接但无声的问题，不中断其他应用声音").
-					FontSize(12).TextColor(p.TextMuted)
+		if bt.SupportsRouteWake {
+			autoWake := bt.Config.AutoWakeRoute
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Gap(2).Grow(1).Children(func() {
+					ui.Text(c, "连接后自动修复无声（推荐）").FontSize(13).FontWeight(500).TextColor(p.Text)
+					ui.Text(c, "自动刷新手机音频会话输出路由，解决部分系统重连后已连接但无声的问题，不中断其他应用声音").
+						FontSize(12).TextColor(p.TextMuted)
+				})
+				if ui.Switch(c, &autoWake).Label("连接后自动修复无声").Changed() {
+					st.SetBluetoothAudioAutoWake(autoWake)
+				}
 			})
-			if ui.Switch(c, &autoWake).Label("连接后自动修复无声").Changed() {
-				st.SetBluetoothAudioAutoWake(autoWake)
-			}
-		})
+		}
 
 		// Bluetooth headset conflict warning
 		if bt.BluetoothHeadsetConflict {
@@ -407,7 +419,7 @@ func renderBluetoothAudioCard(c *ui.Context, st *store.AppStore, p *theme.Palett
 			ui.Text(c, note).FontSize(12).TextColor(p.TextSecondary)
 		}
 
-		ui.Text(c, "使用说明：请先在系统「设置 → 蓝牙和其他设备」中完成手机配对；连接后建议将手机媒体音量调至 80%–100%，并在电脑端统一调节音量。").
+		ui.Text(c, "请先在系统蓝牙设置中配对手机。连接后若没有声音，请检查手机的媒体输出和电脑的声音设置。").
 			FontSize(11.5).TextColor(p.TextMuted)
 	})
 }

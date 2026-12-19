@@ -36,6 +36,21 @@ func NewHoldKeyMonitor() HoldKeyMonitor {
 	return &windowsHoldKeyMonitor{}
 }
 
+func (m *windowsHoldKeyMonitor) Available(raw string) bool {
+	vk, ok := windowsVKForKey(raw)
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.bindings {
+		if b.vk == vk {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *windowsHoldKeyMonitor) Configure(bindings []HoldKeyBinding) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

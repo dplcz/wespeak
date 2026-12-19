@@ -42,15 +42,12 @@ func AppView(c *ui.Context, st *store.AppStore) {
 		}
 	}
 
-	// 3. Handle interactive shortcut recording mode or window shortcuts
+	// Sample holds before shortcut recording can consume a key and clear its mode.
+	st.Typing = c.FocusTakesText()
+	pollFocusedHoldKeys(c, st)
 	handleWindowKeys(c, st)
 
-	// 4. Non-Windows focused-window fallback for hold-to-talk / whisper keys
-	if runtime.GOOS != "windows" && st.IsConnected() && !c.FocusTakesText() {
-		pollFocusedHoldKeys(c, st)
-	}
-
-	// 5. Compose L0 TitleBar + (L1 NavRail | L2 Active Page) + L3 Overlays
+	// 4. Compose L0 TitleBar + (L1 NavRail | L2 Active Page) + L3 Overlays
 	ui.Column(c).Fill().Background(p.Base).Children(func() {
 		components.TitleBar(c, st)
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
@@ -72,7 +69,7 @@ func AppView(c *ui.Context, st *store.AppStore) {
 		})
 	})
 
-	// 6. L3 Modals, Alerts, and Ctrl+K Command Palette
+	// 5. L3 Modals, Alerts, and Ctrl+K Command Palette
 	components.Modals(c, st)
 	components.CommandPalette(c, st)
 }
@@ -156,16 +153,42 @@ func capturePressedHotkey(c *ui.Context, singleHoldKey bool) (string, bool) {
 }
 
 func pollFocusedHoldKeys(c *ui.Context, st *store.AppStore) {
-	if pttKey, ok := desktop.UIKeyFromName(st.Settings.Hotkeys.PushToTalk); ok {
-		down := c.KeyDown(pttKey)
-		if down != st.PTTPressed {
-			st.SetPTT(down)
+	if st.WaitForKeyRelease && st.RecordingHotkey == "" && len(c.KeysDown()) == 0 {
+		st.WaitForKeyRelease = false
+	}
+	blocked := st.HoldKeysBlocked() || !st.IsConnected()
+	poll := func(raw string, pressed bool, focused *bool, set func(bool)) {
+		if !blocked && st.HasGlobalHoldKey(raw) {
+			// A newly available monitor ignores keys already down. Clear
+			// only the old window press so it cannot outlive its owner.
+			if *focused {
+				set(false)
+			}
+			return
+		}
+		key, ok := desktop.UIKeyFromName(raw)
+		down := !blocked && !st.WaitForKeyRelease && st.WindowActive && st.WindowVisible && ok && c.KeyDown(key)
+		if down != pressed {
+			set(down)
+			*focused = down
 		}
 	}
-	if wKey, ok := desktop.UIKeyFromName(st.Settings.Hotkeys.Whisper); ok {
-		down := c.KeyDown(wKey)
-		if down != st.WhisperPressed {
-			st.SetWhisperActive(down)
+	poll(st.Settings.Hotkeys.PushToTalk, st.PTTPressed, &st.FocusedPTT, st.SetPTT)
+	poll(st.Settings.Hotkeys.Whisper, st.WhisperPressed, &st.FocusedWhisper, st.SetWhisperActive)
+}
+
+func holdKeyHint(st *store.AppStore, keys ...string) string {
+	for _, key := range keys {
+		if key == "" || st.HasGlobalHoldKey(key) {
+			continue
 		}
+		if _, ok := desktop.UIKeyFromName(key); !ok {
+			return key + " 在当前环境不可用，请换用字母键或功能键。"
+		}
+		if runtime.GOOS == "darwin" {
+			return "按住快捷键仅在当前窗口生效。要在后台使用，请在系统设置的“隐私与安全性”中允许输入监控。"
+		}
+		return "该快捷键仅在当前窗口生效。如需在游戏中使用，请切换到支持全局按键的桌面会话。"
 	}
+	return "点击按钮后按下要设置的键，按 Esc 取消。按住型快捷键也可使用鼠标侧键。"
 }

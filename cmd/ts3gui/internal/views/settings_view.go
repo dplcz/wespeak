@@ -84,7 +84,7 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 			// Shortcuts card
 			settingsCard(c, p, "快捷键", func() {
-				ui.Text(c, "点击按钮后按下键盘按键即可录制，按 Esc 取消录制。按住型快捷键另支持鼠标侧键。").
+				ui.Text(c, holdKeyHint(st, st.Settings.Hotkeys.PushToTalk, st.Settings.Hotkeys.Whisper)).
 					FontSize(12).TextColor(p.TextMuted)
 
 				hotkeyRow(c, st, p, "ptt", "按键说话（按住）", st.Settings.Hotkeys.PushToTalk, true)
@@ -341,7 +341,7 @@ func prefSwitchRow(c *ui.Context, p *theme.Palette, title, subtitle string, val 
 
 func hotkeyRow(c *ui.Context, st *store.AppStore, p *theme.Palette, kind, label, current string, allowMouseSide bool) {
 	recording := st.RecordingHotkey == kind
-	ui.Row(c.Key("hk-"+kind)).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("hk-" + kind)).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(13).TextColor(p.TextSecondary).Grow(1)
 		if allowMouseSide {
 			if ui.Button(c, "CapsLock").Height(28).Tooltip("设为大小写切换键").Clicked() {

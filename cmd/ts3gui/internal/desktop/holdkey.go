@@ -26,6 +26,9 @@ type HoldKeyBinding struct {
 // using pure-Go OS APIs (zero CGO).
 type HoldKeyMonitor interface {
 	Configure(bindings []HoldKeyBinding)
+	// Available reports whether the configured key is currently monitored globally.
+	// Otherwise the view may handle it while the window has focus.
+	Available(raw string) bool
 	Close()
 }
 
