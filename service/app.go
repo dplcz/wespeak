@@ -80,6 +80,7 @@ type App struct {
 
 	micTestMu sync.Mutex
 	micTest   *micTester
+	micTestID uint64 // Invalidates pending opens when a test is stopped or replaced.
 
 	soundPlayer *soundPlayer
 
@@ -823,6 +824,7 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 				Kind:      deviceKindString(e.Kind),
 				Device:    toAudioDeviceDTO(e.Device),
 				Error:     errString(e.Err),
+				ErrorCode: CodeOf(mapError(e.Err)),
 			},
 		})
 	}

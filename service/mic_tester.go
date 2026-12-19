@@ -29,6 +29,10 @@ type micTester struct {
 }
 
 func (a *App) startMicTest(sessionID string, loopback bool) (MicTestStatusDTO, error) {
+	return a.replaceMicTest(sessionID, loopback, nil)
+}
+
+func (a *App) replaceMicTest(sessionID string, loopback bool, expected *micTester) (MicTestStatusDTO, error) {
 	sess, err := a.currentSession(sessionID)
 	if err != nil {
 		return MicTestStatusDTO{}, err
@@ -46,8 +50,19 @@ func (a *App) startMicTest(sessionID string, loopback bool) (MicTestStatusDTO, e
 		}
 	}
 
-	// Stop any previous test before opening fresh audio hardware streams.
-	a.stopMicTest()
+	// A permission prompt may outlive a stop, a reconnect or another test.
+	// Reserve this start without holding the lock across device calls.
+	a.micTestMu.Lock()
+	prev := a.micTest
+	if expected != nil && prev != expected {
+		a.micTestMu.Unlock()
+		return MicTestStatusDTO{}, mapError(context.Canceled)
+	}
+	a.micTest = nil
+	a.micTestID++
+	id := a.micTestID
+	a.micTestMu.Unlock()
+	prev.close()
 
 	a.sessMu.RLock()
 	closed := a.closed
@@ -72,6 +87,15 @@ func (a *App) startMicTest(sessionID string, loopback bool) (MicTestStatusDTO, e
 		FrameSize:      audio.DefaultFrameSize,
 		BufferDuration: audio.DefaultBufferDuration,
 	})
+	a.micTestMu.Lock()
+	canceled := id != a.micTestID
+	a.micTestMu.Unlock()
+	if canceled {
+		if capStream != nil {
+			_ = capStream.Close()
+		}
+		return MicTestStatusDTO{}, mapError(context.Canceled)
+	}
 	if err != nil {
 		return MicTestStatusDTO{}, mapError(err)
 	}
@@ -155,7 +179,6 @@ func (a *App) startMicTest(sessionID string, loopback bool) (MicTestStatusDTO, e
 	ctx, cancel := context.WithCancel(context.Background())
 	mt := &micTester{
 		cancel:       cancel,
-		done:         make(chan struct{}),
 		capStream:    capStream,
 		playStream:   playStream,
 		tx:           tx,
@@ -168,10 +191,16 @@ func (a *App) startMicTest(sessionID string, loopback bool) (MicTestStatusDTO, e
 	}
 
 	a.micTestMu.Lock()
+	if id != a.micTestID {
+		a.micTestMu.Unlock()
+		mt.close()
+		return MicTestStatusDTO{}, mapError(context.Canceled)
+	}
+	mt.done = make(chan struct{})
 	a.micTest = mt
+	a.wg.Add(1)
 	a.micTestMu.Unlock()
 
-	a.wg.Add(1)
 	go a.runMicTestLoop(ctx, mt)
 
 	return MicTestStatusDTO{
@@ -313,19 +342,26 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 
 func (a *App) stopMicTest() MicTestStatusDTO {
 	a.micTestMu.Lock()
+	a.micTestID++
 	mt := a.micTest
 	a.micTest = nil
 	a.micTestMu.Unlock()
+	mt.close()
+	return MicTestStatusDTO{Running: false}
+}
 
+func (mt *micTester) close() {
 	if mt == nil {
-		return MicTestStatusDTO{Running: false}
+		return
 	}
 
 	mt.cancel()
 	if mt.capStream != nil {
 		_ = mt.capStream.Close()
 	}
-	<-mt.done
+	if mt.done != nil {
+		<-mt.done
+	}
 	if mt.playStream != nil {
 		_ = mt.playStream.Close()
 	}
@@ -335,7 +371,6 @@ func (a *App) stopMicTest() MicTestStatusDTO {
 	if mt.dec != nil {
 		mt.dec.Close()
 	}
-	return MicTestStatusDTO{Running: false}
 }
 
 func (a *App) syncMicTestSettings(cfg storage.AudioSettings) {
@@ -387,6 +422,5 @@ func (a *App) restartMicTestIfRunning() {
 	if mt == nil {
 		return
 	}
-	loopback := mt.loopback
-	_, _ = a.startMicTest("", loopback)
+	_, _ = a.replaceMicTest("", mt.loopback, mt)
 }

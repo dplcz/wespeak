@@ -245,6 +245,13 @@ func (s *AppStore) BeginHotkeyRecording(kind string) {
 		return
 	}
 	s.RecordingHotkey = kind
+	s.WaitForKeyRelease = true
+	if s.PTTPressed {
+		s.SetPTT(false)
+	}
+	if s.WhisperPressed {
+		s.SetWhisperActive(false)
+	}
 	if s.OnRecordingHotkeyChanged != nil {
 		s.OnRecordingHotkeyChanged(kind)
 	}

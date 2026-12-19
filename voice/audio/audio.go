@@ -23,6 +23,8 @@ var (
 	ErrDeviceNotFound = errors.New("voice/audio: audio device not found")
 	// ErrNoDefaultDevice is returned when the OS has no active default capture or playback device.
 	ErrNoDefaultDevice = errors.New("voice/audio: no default audio device available")
+	// ErrMicrophonePermission indicates that the OS has not granted microphone access.
+	ErrMicrophonePermission = errors.New("voice/audio: microphone permission required")
 	// ErrDeviceInvalidated is returned when an open audio device is unplugged, disabled, or changed format.
 	ErrDeviceInvalidated = errors.New("voice/audio: audio device invalidated")
 	// ErrStreamClosed is returned when reading from or writing to a closed audio stream.

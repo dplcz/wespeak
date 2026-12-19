@@ -30,6 +30,7 @@ const (
 	ErrCodeTS3InvalidPassword   ErrorCode = "TS3_INVALID_PASSWORD"
 	ErrCodeTS3Error             ErrorCode = "TS3_ERROR"
 	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
+	ErrCodeMicrophonePermission ErrorCode = "MICROPHONE_PERMISSION"
 	ErrCodeBluetoothUnavailable ErrorCode = "BLUETOOTH_UNAVAILABLE"
 	ErrCodeCanceled             ErrorCode = "CANCELED"
 	ErrCodeTimeout              ErrorCode = "TIMEOUT"
@@ -157,6 +158,8 @@ func mapError(err error) error {
 		return newError(ErrCodeAlreadyExists, err.Error(), err)
 	case errors.Is(err, storage.ErrInvalidArgument), errors.Is(err, vproto.ErrInvalidWhisperTarget):
 		return newError(ErrCodeInvalidArgument, err.Error(), err)
+	case errors.Is(err, audio.ErrMicrophonePermission):
+		return newError(ErrCodeMicrophonePermission, err.Error(), err)
 	case errors.Is(err, audio.ErrUnsupportedPlatform), errors.Is(err, audio.ErrNoDefaultDevice), errors.Is(err, audio.ErrDeviceInvalidated):
 		return newError(ErrCodeAudioUnavailable, err.Error(), err)
 	case errors.Is(err, btaudio.ErrUnsupported), errors.Is(err, btaudio.ErrOpenDenied), errors.Is(err, btaudio.ErrOpenFailed), errors.Is(err, btaudio.ErrClosed):

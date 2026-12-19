@@ -39,6 +39,7 @@ type BluetoothAudioConfigDTO struct {
 
 type BluetoothAudioStatusDTO struct {
 	Supported                bool                    `json:"supported"`
+	SupportsRouteWake        bool                    `json:"supportsRouteWake"`
 	State                    string                  `json:"state"`
 	Connected                bool                    `json:"connected"`
 	Passive                  bool                    `json:"passive"`
@@ -107,7 +108,9 @@ type BluetoothAudioService struct {
 	ownsBackend  bool
 	pollInterval time.Duration
 
-	opMu sync.Mutex
+	// Serialize changes to the session, but never hold a service mutex across
+	// platform I/O. Pending callers can cancel without waiting for a timeout.
+	operation chan struct{}
 
 	mu           sync.RWMutex
 	closed       bool
@@ -134,9 +137,32 @@ func newBluetoothAudioService(app *App, backend btaudio.Backend) *BluetoothAudio
 		app:          app,
 		backend:      backend,
 		ownsBackend:  owns,
+		operation:    make(chan struct{}, 1),
 		pollInterval: 1 * time.Second,
 		state:        BluetoothAudioStateDisconnected,
 	}
+}
+
+func (s *BluetoothAudioService) beginOperation(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.operation <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *BluetoothAudioService) endOperation() { <-s.operation }
+
+func (s *BluetoothAudioService) supportsRouteWake() bool {
+	b, ok := s.backend.(interface{ SupportsRouteWake() bool })
+	return ok && b.SupportsRouteWake()
 }
 
 // ListDevices enumerates paired Bluetooth devices capable of streaming A2DP audio to this PC.
@@ -144,17 +170,11 @@ func (s *BluetoothAudioService) ListDevices(ctx context.Context, _ ListBluetooth
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !s.backend.Supported() {
-		return ListBluetoothAudioDevicesResp{
-			Supported: false,
-			Devices:   []BluetoothAudioDeviceDTO{},
-		}, mapError(btaudio.ErrUnsupported)
-	}
-
+	// Discovery refreshes the availability of runtime backends such as BlueZ.
 	devs, err := s.backend.ListDevices(ctx)
 	if err != nil {
 		return ListBluetoothAudioDevicesResp{
-			Supported: true,
+			Supported: s.backend.Supported(),
 			Devices:   []BluetoothAudioDeviceDTO{},
 		}, mapError(err)
 	}
@@ -184,8 +204,10 @@ func (s *BluetoothAudioService) Connect(ctx context.Context, req ConnectBluetoot
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	if err := s.beginOperation(ctx); err != nil {
+		return s.snapshotStatus(), mapError(err)
+	}
+	defer s.endOperation()
 
 	s.mu.RLock()
 	closed := s.closed
@@ -194,7 +216,9 @@ func (s *BluetoothAudioService) Connect(ctx context.Context, req ConnectBluetoot
 		return s.snapshotStatus(), mapError(btaudio.ErrClosed)
 	}
 	if !s.backend.Supported() {
-		return s.snapshotStatus(), mapError(btaudio.ErrUnsupported)
+		if _, err := s.backend.ListDevices(ctx); err != nil {
+			return s.snapshotStatus(), mapError(err)
+		}
 	}
 
 	cfg := s.loadConfig()
@@ -214,7 +238,9 @@ func (s *BluetoothAudioService) Connect(ctx context.Context, req ConnectBluetoot
 	}
 
 	// Tear down any existing session cleanly before starting a new one.
-	s.disconnectLocked(false)
+	if err := s.disconnect(false); err != nil {
+		return s.snapshotStatus(), mapError(err)
+	}
 
 	s.mu.Lock()
 	s.state = BluetoothAudioStateConnecting
@@ -272,7 +298,7 @@ func (s *BluetoothAudioService) Connect(ctx context.Context, req ConnectBluetoot
 	}
 
 	// Non-fatal Win11 audio route wake-up after active OpenAsync succeeds.
-	if cfg.AutoWakeRoute && !req.Passive {
+	if cfg.AutoWakeRoute && !req.Passive && s.supportsRouteWake() {
 		mode, parseErr := btaudio.ParseRouteBounceMode(cfg.WakeRouteMode)
 		if parseErr == nil && mode != btaudio.RouteBounceNone {
 			s.mu.Lock()
@@ -294,18 +320,19 @@ func (s *BluetoothAudioService) Connect(ctx context.Context, req ConnectBluetoot
 		}
 	}
 
-	s.startMonitorLocked(sess)
+	s.startMonitor(sess)
 	s.emitStateChanged()
 	return s.snapshotStatus(), nil
 }
 
 // Disconnect closes the active Bluetooth A2DP Sink session (idempotent).
-func (s *BluetoothAudioService) Disconnect(_ context.Context, _ DisconnectBluetoothAudioReq) (BluetoothAudioStatusDTO, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-
-	s.disconnectLocked(true)
-	return s.snapshotStatus(), nil
+func (s *BluetoothAudioService) Disconnect(ctx context.Context, _ DisconnectBluetoothAudioReq) (BluetoothAudioStatusDTO, error) {
+	if err := s.beginOperation(ctx); err != nil {
+		return s.snapshotStatus(), mapError(err)
+	}
+	defer s.endOperation()
+	err := s.disconnect(true)
+	return s.snapshotStatus(), mapError(err)
 }
 
 // WakeAudioRoute manually triggers the Core Audio route wake-up for the active session
@@ -314,14 +341,19 @@ func (s *BluetoothAudioService) WakeAudioRoute(ctx context.Context, req WakeBlue
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	if err := s.beginOperation(ctx); err != nil {
+		return WakeBluetoothAudioRouteResp{}, mapError(err)
+	}
+	defer s.endOperation()
 
 	s.mu.RLock()
 	sess := s.session
 	s.mu.RUnlock()
 	if sess == nil {
 		return WakeBluetoothAudioRouteResp{}, newError(ErrCodeNotConnected, "no active Bluetooth audio session", nil)
+	}
+	if !s.supportsRouteWake() {
+		return WakeBluetoothAudioRouteResp{Skipped: true, Mode: string(btaudio.RouteBounceNone)}, nil
 	}
 
 	cfg := s.loadConfig()
@@ -420,8 +452,8 @@ func (s *BluetoothAudioService) UpdateConfig(_ context.Context, req UpdateBlueto
 // close tears down any active session, stops the state monitor goroutine, and closes the
 // owned btaudio.Backend. Called exclusively from App.Close().
 func (s *BluetoothAudioService) close() error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	_ = s.beginOperation(context.Background())
+	defer s.endOperation()
 
 	s.mu.Lock()
 	if s.closed {
@@ -431,15 +463,15 @@ func (s *BluetoothAudioService) close() error {
 	s.closed = true
 	s.mu.Unlock()
 
-	s.disconnectLocked(false)
+	err := s.disconnect(false)
 
 	if s.ownsBackend && s.backend != nil {
-		return s.backend.Close()
+		return errors.Join(err, s.backend.Close())
 	}
-	return nil
+	return err
 }
 
-func (s *BluetoothAudioService) disconnectLocked(emit bool) {
+func (s *BluetoothAudioService) disconnect(emit bool) error {
 	s.mu.Lock()
 	cancel := s.monitorCancel
 	done := s.monitorDone
@@ -463,15 +495,17 @@ func (s *BluetoothAudioService) disconnectLocked(emit bool) {
 	if done != nil {
 		<-done
 	}
+	var err error
 	if sess != nil {
-		_ = sess.Close()
+		err = sess.Close()
 	}
-	if emit && hadSession {
+	if (emit || err != nil) && hadSession {
 		s.emitStateChanged()
 	}
+	return err
 }
 
-func (s *BluetoothAudioService) startMonitorLocked(sess btaudio.Session) {
+func (s *BluetoothAudioService) startMonitor(sess btaudio.Session) {
 	interval := s.pollInterval
 	if interval <= 0 {
 		interval = 1 * time.Second
@@ -543,21 +577,24 @@ func (s *BluetoothAudioService) loadConfig() BluetoothAudioConfigDTO {
 
 func (s *BluetoothAudioService) snapshotStatus() BluetoothAudioStatusDTO {
 	cfg := s.loadConfig()
+	supported := s.backend != nil && s.backend.Supported()
+	routeWake := s.supportsRouteWake()
 	s.mu.RLock()
 	dto := BluetoothAudioStatusDTO{
-		Supported:                s.backend != nil && s.backend.Supported(),
-		State:                    s.state,
-		Connected:                s.state == BluetoothAudioStateConnected,
-		Passive:                  s.passive,
-		DeviceID:                 s.deviceID,
-		DeviceName:               s.deviceName,
-		WakingRoute:              s.wakingRoute,
-		RouteWarning:             s.routeWarning,
-		Error:                    s.lastErr,
-		BluetoothHeadsetConflict: s.detectBluetoothHeadsetConflict(),
-		Config:                   cfg,
+		Supported:         supported,
+		SupportsRouteWake: supported && routeWake,
+		State:             s.state,
+		Connected:         s.state == BluetoothAudioStateConnected,
+		Passive:           s.passive,
+		DeviceID:          s.deviceID,
+		DeviceName:        s.deviceName,
+		WakingRoute:       s.wakingRoute,
+		RouteWarning:      s.routeWarning,
+		Error:             s.lastErr,
+		Config:            cfg,
 	}
 	s.mu.RUnlock()
+	dto.BluetoothHeadsetConflict = s.detectBluetoothHeadsetConflict(routeWake)
 	return dto
 }
 
@@ -574,7 +611,7 @@ func (s *BluetoothAudioService) emitStateChanged() {
 	})
 }
 
-func (s *BluetoothAudioService) detectBluetoothHeadsetConflict() bool {
+func (s *BluetoothAudioService) detectBluetoothHeadsetConflict(probeDefault bool) bool {
 	if s.app == nil {
 		return false
 	}
@@ -583,6 +620,11 @@ func (s *BluetoothAudioService) detectBluetoothHeadsetConflict() bool {
 		if isLikelyBluetoothOutputName(vs.OutputDevice.Name) {
 			return true
 		}
+	}
+	// Query the actual route only for Windows session routing. BlueZ and
+	// unsupported systems must not start or probe a sound server on GUI init.
+	if !probeDefault {
+		return false
 	}
 	if mgr := s.app.activeOrSharedDeviceManager(); mgr != nil {
 		if dev, err := mgr.DefaultPlaybackDevice(); err == nil && isLikelyBluetoothOutputName(dev.Name) {

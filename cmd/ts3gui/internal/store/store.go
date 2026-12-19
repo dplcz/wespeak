@@ -347,14 +347,19 @@ type AppStore struct {
 	DefaultSession             *SessionState
 
 	// Voice, audio settings, and device state
-	Voice           service.VoiceStatusDTO
-	Settings        service.SettingsDTO
-	CaptureDevices  []service.AudioDeviceDTO
-	PlaybackDevices []service.AudioDeviceDTO
-	MicTest         service.MicTestStatusDTO
-	MicTestLoopback bool
-	PTTPressed      bool
-	WhisperPressed  bool
+	Voice             service.VoiceStatusDTO
+	Settings          service.SettingsDTO
+	CaptureDevices    []service.AudioDeviceDTO
+	PlaybackDevices   []service.AudioDeviceDTO
+	MicTest           service.MicTestStatusDTO
+	MicTestLoopback   bool
+	PTTPressed        bool
+	WhisperPressed    bool
+	Typing            bool
+	WaitForKeyRelease bool
+	FocusedPTT        bool
+	FocusedWhisper    bool
+	holdDone          <-chan struct{}
 
 	// Phone Bluetooth audio receiver (A2DP Sink) UI state
 	BluetoothAudio BluetoothAudioUIState
@@ -402,6 +407,7 @@ type AppStore struct {
 	NotifyDesktop            func(title, body string)
 	OnTrayDirty              func()
 	OnHotkeysDirty           func()
+	GlobalHoldKey            func(action, key string) (description string, available bool)
 	OnRecordingHotkeyChanged func(kind string)
 	OnThemeDirty             func(mode theme.Mode)
 	OpenFileDialog           func(title string, exts []string) (string, error)
@@ -478,8 +484,28 @@ func NewAppStore(app *service.App) *AppStore {
 
 // SetWindowVisible updates both the UI-thread visibility flag and the atomic mirror read by background loops.
 func (s *AppStore) SetWindowVisible(visible bool) {
+	if !visible && s.WindowVisible {
+		// The hidden window may never receive a key-up or another UI frame.
+		if s.FocusedPTT {
+			s.SetPTT(false)
+		}
+		if s.FocusedWhisper {
+			s.SetWhisperActive(false)
+		}
+	}
 	s.WindowVisible = visible
 	s.windowVisible.Store(visible)
+}
+
+func (s *AppStore) HoldKeyStatus(action, raw string) (string, bool) {
+	if raw == "" || s.GlobalHoldKey == nil {
+		return "", false
+	}
+	return s.GlobalHoldKey(action, raw)
+}
+
+func (s *AppStore) HoldKeysBlocked() bool {
+	return s.RecordingHotkey != "" || (s.WindowVisible && s.WindowActive && s.Typing)
 }
 
 // IsWindowVisible reports whether the main window is currently visible (safe to call from any goroutine).

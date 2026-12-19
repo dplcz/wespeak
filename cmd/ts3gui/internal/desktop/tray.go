@@ -183,7 +183,7 @@ func (tc *TrayController) buildMenu() *mygo.Menu {
 					st.DispatchUI(func() { st.DisconnectBluetoothAudio() })
 				},
 			})
-			if bt.State == store.BTAudioStateConnected {
+			if bt.State == store.BTAudioStateConnected && bt.SupportsRouteWake {
 				items = append(items, &mygo.MenuItem{
 					Label:    "修复手机无声",
 					Disabled: bt.WakeRouteRunning || bt.Busy,

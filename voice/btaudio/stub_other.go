@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!linux || android)
 
 package btaudio
 
@@ -6,7 +6,7 @@ import "context"
 
 type stubBackend struct{}
 
-// NewSystemBackend returns a non-Windows placeholder backend that reports
+// NewSystemBackend returns a placeholder backend on unsupported platforms that reports
 // Supported() == false and returns ErrUnsupported for device operations.
 func NewSystemBackend() Backend {
 	return &stubBackend{}

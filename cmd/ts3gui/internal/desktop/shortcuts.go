@@ -29,6 +29,14 @@ func NewShortcutController(st *store.AppStore, toggleWindow func()) *ShortcutCon
 	}
 }
 
+func (sc *ShortcutController) GlobalHoldKey(action, raw string) (string, bool) {
+	a := HoldKeyAction(action)
+	if !sc.holdMonitor.Available(raw, a) {
+		return "", false
+	}
+	return sc.holdMonitor.TriggerDescription(a), true
+}
+
 // SetRecordingKind starts or stops native hold-key capture (supporting CapsLock and mouse side buttons)
 // whenever the user enters or exits recording mode for a hold-type hotkey ("ptt" or "whisper").
 func (sc *ShortcutController) SetRecordingKind(kind string) {
@@ -104,7 +112,7 @@ func (sc *ShortcutController) Sync() {
 			Action:  HoldActionPTT,
 			KeyName: k,
 			OnChange: func(active bool) {
-				sc.store.DispatchUI(func() { sc.store.SetPTT(active) })
+				sc.dispatchHold(active, sc.store.SetPTT)
 			},
 		})
 	}
@@ -113,11 +121,22 @@ func (sc *ShortcutController) Sync() {
 			Action:  HoldActionWhisper,
 			KeyName: k,
 			OnChange: func(active bool) {
-				sc.store.DispatchUI(func() { sc.store.SetWhisperActive(active) })
+				sc.dispatchHold(active, sc.store.SetWhisperActive)
 			},
 		})
 	}
 	sc.holdMonitor.Configure(holds)
+}
+
+// Always forward releases, even if the user started recording a binding
+// or focused the chat input between the press and the release.
+func (sc *ShortcutController) dispatchHold(active bool, set func(bool)) {
+	sc.store.DispatchUI(func() {
+		if active && (!sc.store.IsConnected() || sc.store.HoldKeysBlocked()) {
+			return
+		}
+		set(active)
+	})
 }
 
 // Close unregisters all global shortcuts and stops the hold-key monitor cleanly.

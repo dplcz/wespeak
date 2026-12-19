@@ -41,11 +41,11 @@
 | 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、零分配 60s 滑动窗口上下行码率（1s/1m 分流）、滚动 Ping 抖动（`PingDeviation`）与超时 Ping 清理防泄露、`SetConnectionInfo` 完整指标上报、静默心跳超时检测与 `initserver` 先投递保障 |
 | 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
 | 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
-| 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、纯 Go RNNoise 降噪、Automatic/Manual VAD、TX 增益与下压限幅/AGC、PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + 非 Windows 占位 + Windows `github.com/moutend/go-wca` WASAPI）；`voice.Engine` 协调器（受 `wg` 追踪的防重入设备失效自动恢复） |
+| 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、纯 Go RNNoise 降噪、Automatic/Manual VAD、TX 增益与下压限幅/AGC、PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + Windows WASAPI + macOS Core Audio + Linux libpulse）；`voice.Engine` 协调器（受 `wg` 追踪的防重入设备失效自动恢复） |
 | 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、按需异步通知等待查询（`FetchClientConnectionInfo`/`FetchServerConnectionInfo`/`FetchChannelDescription`/`FetchClientVariables`/`FetchServerVariables`）、语音生命周期与频道加密/编解码热切换、防抖合并及带 `524` 退避重试的硬件上报、非阻塞多订阅者强类型事件总线、指数退避自动重连与重连后 `Book`/`Voice`/静音状态重建 |
 | 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ 7 大纯 JSON `camelCase` DTO 服务（`ConnectionService`/`ChannelService`/`ChatService`/`VoiceService`/`IdentityService`/`BookmarkService`/`AudioDeviceService`，M6 增补 `StartMicTest`/`StopMicTest` 离线试麦、`PlaySound` 本地提示音与 `ConfigDir`）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
 | 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 已全面迁移为纯 `service/` 消费端（AST 静态导入单测守护零核心层耦合），覆盖全部离线管理子命令（`devices`/`identity`/`bookmark`/`settings`）、书签/持久化/一次性身份连接与完整在线 REPL（频道树、聊天/戳一戳、改状态、全套语音/RNNoise/VAD/PTT/Whisper 控制，以及新增 `/stats` `/net` 连接统计查询）；保留 `cmd/ts3login` 用于底层排查 |
-| 原生桌面客户端 | `cmd/ts3gui/` | 基于 `github.com/egoist/mygo`（`v0.11.1`）的 100% 纯 Go 零 CGO Native UI 桌面端：含 5 大视图（工作区/书签/身份/音频/设置）、自绘标题栏/频道树/多标签聊天/三态详情栏/语音底座/GPU 试麦电平条/延迟曲线/`Ctrl+K` 面板、16ms 批合并 `EventBridge` 与独立 20Hz `AudioLevelSignal`、系统托盘、全局快捷键、Windows 零 CGO `HoldKeyMonitor` 按住热键、29 类本地事件提示音，以及 AST 边界/去技术黑话文案/无 GPU 渲染契约测试 |
+| 原生桌面客户端 | `cmd/ts3gui/` | 基于 `github.com/egoist/mygo`（`v0.11.1`）的 100% 纯 Go 零 CGO Native UI 桌面端：含 5 大视图（工作区/书签/身份/音频/设置）、自绘标题栏/频道树/多标签聊天/三态详情栏/语音底座/GPU 试麦电平条/延迟曲线/`Ctrl+K` 面板、16ms 批合并 `EventBridge` 与独立 20Hz `AudioLevelSignal`、系统托盘、全局快捷键、跨平台零 CGO `HoldKeyMonitor` 按住热键、29 类本地事件提示音，以及 AST 边界/去技术黑话文案/无 GPU 渲染契约测试 |
 
 ### 2.1 M0~M6 实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
@@ -218,7 +218,7 @@ ts3client/
 - 抽象 `Encoder` / `Decoder` 接口并基于 `gopus` 封装：全管线统一 48kHz 交错 `float32` PCM（20ms = 960 样本/声道），支持 `OpusVoice`（Mono、`ApplicationVoIP`、`SignalVoice`，默认开启 In-Band FEC 3% 丢包预期、`Complexity=8`、关闭 DTX，确保 `Quality=6` 完整保留 20kHz Fullband 不降带宽）与 `OpusMusic`（Stereo、`ApplicationAudio`、`SignalMusic`），按频道 `CodecQuality (0..10)` 动态调整目标码率与最大带宽（`OpusVoice`: `8~80 kbps`，`Quality=6` 为 `40 kbps`；`OpusMusic`: `16~128 kbps`），支持 PLC、In-Band FEC 恢复及状态化 `PCMSoftClip` 软限幅。
 
 #### 4.3 跨平台零 CGO 音频设备采集与播放（`voice/audio/`）
-- 抽象平台无关接口：`DeviceManager`、`CaptureStream`、`PlaybackStream`，提供零锁 SPSC `Float32Ring` 环形缓冲、`FramePool` 帧池与纯 Go 多格式/声道/线性流式重采样器（`convert.go`），非 Windows 平台提供 `//go:build !windows` 占位实现以保证跨平台编译通过（后续可扩展 macOS / Linux 后端）。
+- 平台无关接口 `DeviceManager`、`CaptureStream`、`PlaybackStream` 配合 SPSC `Float32Ring`、`FramePool` 及 PCM 转换器使用。Windows 使用 WASAPI，macOS 通过 `purego` 调用 Core Audio 枚举设备、Audio Queue 采集与播放、AVFoundation 请求麦克风授权。Linux 通过 `libpulse.so.0` 接入 PulseAudio 或 PipeWire 的兼容服务。系统输出监听源仅接受完整 ID 显式选择，默认输入与设备恢复均排除它。
 - **Windows 最终选型与深度实现**：采用纯 Go 零 CGO 的 **`github.com/moutend/go-wca`（`v0.3.0`）** 驱动 WASAPI / Core Audio：
   - 独立 `runtime.LockOSThread()` + MTA COM 初始化/释放与可选 MMCSS `"Pro Audio"` 线程优先级提升；
   - 默认角色 `EConsole`、共享模式事件驱动（`EVENTCALLBACK`）+ `WaitForMultipleObjects` 双事件瞬时停止；
@@ -289,7 +289,7 @@ ts3client/
      - 覆盖未连接欢迎页/已连接三栏工作区（`workspace_view`）、书签页（`bookmarks_view`）、身份与安全等级提升页（`identities_view`）、音频与试麦设置页（`audio_view`）、通用设置页（`settings_view`）；
      - 配套自绘无边框标题栏、左侧导航栏、虚拟化频道树、多标签聊天与频道动态分离舞台、三态上下文详情栏（成员独立音量 0%~400% / 频道 / 服务器）、底部语音底座、GPU 实时试麦电平条、网络延迟气泡、`Ctrl+K` 快捷命令面板及各类业务弹窗。
   3. **原生桌面集成与本地提示音（`cmd/ts3gui/internal/{desktop,sounds}/` + `service/`）**：
-     - 系统托盘（后台常驻、动态状态与快捷菜单）、`mygo.GlobalShortcut` 触发型全局热键、纯 Go 零 CGO `HoldKeyMonitor`（Windows 下支持键盘与鼠标侧键按下/松开 PTT/密语监听，非 Windows 提供 `holdkey_other.go` 占位）；
+     - 系统托盘、`mygo.GlobalShortcut` 切换型热键与 `HoldKeyMonitor` 按住说话和密语。Windows 使用虚拟键，macOS 通过 Quartz 读取已授权键位，Linux 使用 X11 键鼠或 Wayland 系统授权快捷键。无授权时仅处理当前窗口支持的按键。
      - 在 `service/` 增量扩展 `AudioDeviceService.StartMicTest`/`StopMicTest`（`service/mic_tester.go` 离线试麦与可选耳返）、`AudioDeviceService.PlaySound`（`service/sound_player.go` 本地 WAV 提示音播放，提前落地 M7 Sound Pack 基础能力）与 `ConfigDir` 字段；
      - 同步修复 `transport/` Ping 丢包统计与握手细节（`ping_loss_test.go`）及 `voice/pipeline/` Jitter Buffer 丢包恢复（`jitter_loss_test.go`）。
   4. **契约门禁与自动化测试**：
@@ -297,7 +297,8 @@ ts3client/
      - 配套 `components/stability_test.go`、`store/store_test.go`、`desktop/holdkey_test.go`、`sounds/sounds_test.go`、`service/mic_tester_test.go`、`service/sound_player_test.go`。
 - **M6 待收尾项**
   - 修复 `.gitignore` 全局忽略 `*.wav` 导致 `cmd/ts3gui/internal/sounds/assets/*.wav` 未提交至仓库的问题（补充开源/自制提示音并添加例外规则，或改为运行时可选加载），确保全新克隆仓库后 `go build ./cmd/ts3gui` 与全量 `go test ./...` 通过。
-  - 补充 macOS / Linux 平台的音频采集播放后端（替换 `voice/audio/stub_other.go`）与按住型全局热键实现（替换 `holdkey_other.go`）。
+  - 在 Mac 真机运行 `TestLiveCoreAudioDuplex`，检查麦克风和输入监控授权、耳返、热插拔及切换应用后的按住说话。Linux 需补充实际桌面的 Wayland 授权、耳机热插拔与 BlueZ 手机播放验证。
+  - CI 覆盖 macOS 离线双声道渲染和应用签名、Linux 两种音频服务的虚拟回环、窗口启动、X11 键鼠事件、隔离的 Wayland 与 BlueZ 总线测试。macOS 目前不提供手机 A2DP 接收功能。
 
 ---
 
@@ -317,7 +318,7 @@ ts3client/
 | 风险项 | 影响 | 应对措施 |
 |---|---|---|
 | 零 CGO 下 Opus 编解码对 SILK/Hybrid 模式支持不全或延迟过高 | 无法正常听见或发送官方 TS3 `OpusVoice` 语音 | **已收敛（M4）**：锁定纯 Go `github.com/thesyncim/gopus v0.2.11`，实测 SILK/Hybrid/CELT、In-Band FEC、PLC 及真实 TS3 `3.13.7` 加密语音互通正常 |
-| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | **Windows 已收敛（M4）**：基于 `github.com/moutend/go-wca v0.3.0` + 零锁 SPSC 环缓冲/帧池 + `AUTOCONVERTPCM`/原生回退 + 失效自动重连；macOS / Linux 后续沿用 `voice/audio` 抽象接口无改动扩展 |
+| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | Windows 使用 WASAPI 自动转换与原生格式回退。macOS Audio Queue 与 Linux libpulse 共享 SPSC 缓冲和设备恢复处理。中止、替换或结束后返回的旧请求会释放迟到的设备流。蓝牙切换及实际延迟待真机验证。 |
 | UDP 乱序、丢包与 16-bit `PacketId`/`VId` 回绕 | 长时间通话或高负载命令断流、解密失败 | 为 `Command`/`CommandLow`/`Voice`/`VoiceWhisper` 编写 `0xFFFE -> 0x0002` 回绕边界单测与丢包乱序模糊测试 |
 | 服务端版本演进导致 `Messages.toml` 未收录的新字段/新消息 | 解析崩溃或断连 | `protocol/` 解析器默认宽容忽略未知字段与未知消息并输出 Debug 日志，绝不中断主循环 |
 | `mygo` 自身处于快速迭代期 | GUI 适配与升级成本 | M6 已锁定 `github.com/egoist/mygo v0.11.1` Native UI，且 `cmd/ts3gui/contract_test.go` 通过 AST 门禁保证核心 `service/` 与 `mygo` 零耦合 |

@@ -1,11 +1,45 @@
 package store
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
+	"ts3client/internal/ts3mock"
 	"ts3client/service"
 )
+
+func TestMicrophonePermissionNotice(t *testing.T) {
+	app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	updates := make(chan func(), 2)
+	st := &AppStore{App: app, Dispatch: func(fn func()) { updates <- fn }}
+	st.ApplyEvent(service.Event{
+		Name: service.EventVoiceDevice,
+		Payload: service.VoiceDeviceEvent{
+			Kind: service.AudioDeviceKindCapture, Error: "denied", ErrorCode: service.ErrCodeMicrophonePermission,
+		},
+	})
+	// Device and voice-status refreshes still complete after the error.
+	for range 2 {
+		select {
+		case apply := <-updates:
+			apply()
+		case <-time.After(3 * time.Second):
+			t.Fatal("audio state did not refresh")
+		}
+	}
+	want := "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试"
+	if runtime.GOOS == "linux" {
+		want = "请在系统声音设置中检查麦克风，并允许应用录音后重试"
+	}
+	if len(st.PendingToasts) != 1 || st.PendingToasts[0].Title != want {
+		t.Fatalf("unexpected microphone notice: %+v", st.PendingToasts)
+	}
+}
 
 func TestAudioLevelRepaintGating(t *testing.T) {
 	st := &AppStore{

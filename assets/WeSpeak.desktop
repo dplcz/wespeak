@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WeSpeak
+Comment=TeamSpeak 3 voice client
+Comment[zh_CN]=TeamSpeak 3 语音客户端
+Exec=WeSpeak
+Icon=wespeak
+Terminal=false
+Categories=Network;Chat;
