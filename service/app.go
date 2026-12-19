@@ -813,6 +813,7 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 				Kind:      deviceKindString(e.Kind),
 				Device:    toAudioDeviceDTO(e.Device),
 				Error:     errString(e.Err),
+				ErrorCode: CodeOf(mapError(e.Err)),
 			},
 		})
 	}

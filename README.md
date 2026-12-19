@@ -22,7 +22,7 @@
 
 ## ✨ 项目简介
 
-**WeSpeak** 是一个从零构建的纯 Go TeamSpeak 3 客户端。与传统的 C/C++ 绑定或 Electron/WebView 套壳客户端不同，WeSpeak 在全链路坚持 **`CGO_ENABLED=0`**：从底层加密握手、QuickLZ 压缩、声明式协议代码生成，到 Opus 全频带编解码、RNNoise 神经网络降噪、WASAPI 音频引擎以及基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面，全部由纯 Go 实现。
+**WeSpeak** 是一个从零构建的纯 Go TeamSpeak 3 客户端。协议栈、Opus 编解码、RNNoise 降噪和基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面均支持 **`CGO_ENABLED=0`** 构建。音频后端在 Windows 上调用 WASAPI，在 macOS 上调用 Core Audio 和 Audio Queue。
 
 ### 为什么选择 WeSpeak？
 
@@ -47,7 +47,7 @@
 * **智能语音检测与动态控制**：
   * **Automatic VAD（默认）**：融合 RNNoise 与 `gopus` 神经语音概率 + 自适应底噪 SNR + 抗敲击确认，配合 60ms Pre-roll 前导防吃字头、淡入淡出与 500ms Hangover。
   * **Manual Volume Gate / PTT / 持续发送**：支持双阈值滞回、可调 TX 输入增益（`-24 ~ +24 dB`）、下压式温和语音限幅、可选双向慢速 AGC 与 `NP=0`/`NP=1` Whisper 密语路由。
-* **低延迟接收混音与音频驱动**：16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音与**每用户 UID 独立音量（0% ~ 400%）**；Windows 端基于 `go-wca` 实现原生 WASAPI 采集/播放、零锁 SPSC 环形缓冲与设备热插拔失效防重入自动恢复。
+* **低延迟接收混音与音频驱动**支持 16-bit `VId` 回绕、自适应抖动缓冲、多路立体声混音与**每用户 UID 独立音量（0% ~ 400%）**。Windows 和 macOS 后端共用 SPSC 环形缓冲与语音引擎的设备恢复逻辑。
 
 ### 3. 纯 Go 原生 GPU 桌面端 (`cmd/ts3gui/`)
 * **5 大核心视图**：工作区（三栏频道树 + 聊天舞台 + 三态上下文详情栏）、书签管理、身份与安全等级挖矿、音频与离线试麦、通用设置。
@@ -126,7 +126,7 @@ WeSpeak 采用**严格的单向分层架构**。所有表现层（`ts3gui` / `ts
 ┌───────────────────┬───────────────────┬───────────────┬──────────────┐
 │   client/ (SDK)   │    book/ (状态树)  │ voice/ (语音)  │ storage/     │
 │ 连接编排 / 重连    │ 频道与成员增量同步 │ Opus/RNNoise/ │ 原子 JSON    │
-│ 硬件防抖 / 事件总线 │ (tsgen 自动生成)   │ Jitter/WASAPI │ 身份/书签/配置│
+│ 硬件防抖 / 事件总线 │ (tsgen 自动生成)   │ Jitter/Audio  │ 身份/书签/配置│
 └─────────┬─────────┴─────────┬─────────┴───────┬───────┴──────────────┘
           └───────────────────┼─────────────────┘
                               ▼
@@ -184,7 +184,7 @@ wespeak/
 | **M3** | 本地持久化与身份/书签管理 | ✅ 已完成 | `storage/` 原子落盘、多身份与异步安全等级挖矿、官方 `.ini` 双向互导、书签与用户配置。 |
 | **M4** | 纯 Go 零 CGO 实时语音子系统 | ✅ 已完成 | `gopus` 全频带 Opus、自适应 Jitter、多路混音、纯 Go RNNoise 降噪、Automatic/Manual VAD、Windows WASAPI。 |
 | **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 7 大领域服务与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
-| **M6** | `mygo` 纯 Go 原生桌面客户端 | 🟡 Windows 已完结，跨平台收尾中 | 5 大视图、离线试麦、29 类内嵌 `.wav` 提示音、托盘与 Windows 键盘/CapsLock/鼠标侧键按住说话、保留标签页原地重连、AppData 配置目录迁移、`go-winres` Windows 图标打包与 `FreeConsole()` 脱离控制台；尚余 Linux/macOS 原生音频与热键后端。 |
+| **M6** | `mygo` 纯 Go 原生桌面客户端 | 🟡 Windows 已完结，跨平台收尾中 | 5 大视图、离线试麦、29 类内嵌 `.wav` 提示音、托盘与 Windows 键盘/CapsLock/鼠标侧键按住说话、保留标签页原地重连、AppData 配置目录迁移、`go-winres` Windows 图标打包与 `FreeConsole()` 脱离控制台。macOS 音频待真机验证，Linux 音频及两平台的全局按住说话待实现。 |
 | **M7** | 高级扩展能力 | ⬜ 规划中 | TCP 文件/头像传输（端口 `30033`）、频道与权限管理、真正的多会话并发连接与语音焦点切换、AEC 回声消除、自定义外部音效包、旧版协议兼容。 |
 
 ### 🖥 平台支持矩阵
@@ -192,8 +192,8 @@ wespeak/
 | 能力模块 | Windows (`amd64`) | Linux (`amd64`) | macOS (`arm64`) | 说明 |
 | :--- | :---: | :---: | :---: | :--- |
 | **协议栈 / 状态树 / 存储 / `ts3cli`（无语音模式）** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | 三平台 `CGO_ENABLED=0` 交叉编译通过 |
-| **实时音频采集与播放 (`voice/audio`)** | ✅ 原生 WASAPI | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `stub_other.go`，待接入原生后端 |
-| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 完整可用 | 🚧 待音频补齐 | 🚧 待音频补齐 | 基于 `mygo` Native GPU，内置 29 类提示音与 Windows 图标打包脚本 |
+| **实时音频采集与播放 (`voice/audio`)** | ✅ 原生 WASAPI | 🚧 占位中 | 🟡 原生 Core Audio | macOS 已接入 Audio Queue，arm64 和 amd64 交叉编译通过，待真机验证 |
+| **原生桌面客户端 (`cmd/ts3gui`)** | ✅ 完整可用 | 🚧 待音频补齐 | 🟡 可构建，待真机验证 | macOS 本地打包脚本包含麦克风用途说明和音频输入权限 |
 | **游戏内按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘 + CapsLock + 鼠标侧键 | 🚧 占位中 | 🚧 占位中 | 非 Windows 当前为 `holdkey_other.go` |
 
 ---
@@ -218,6 +218,19 @@ CGO_ENABLED=0 go build -o ts3cli ./cmd/ts3cli
 # 编译底层握手调试工具
 CGO_ENABLED=0 go build -o ts3login ./cmd/ts3login
 ```
+
+### macOS 本地打包与试麦
+
+在 Mac 上从项目根目录运行以下命令。脚本默认使用本机架构，也可指定 `arm64` 或 `amd64`。生成的应用使用本地临时签名，未做公证。
+
+```bash
+sh scripts/build-macos.sh
+open dist/WeSpeak.app
+```
+
+在「音频设置」中选择麦克风和扬声器，点「开始试麦」。首次打开输入设备时会请求麦克风权限。观察音量条，戴上耳机后打开「监听自己声音」检查播放。试麦无需连接服务器。
+
+如拒绝授权，通话仍可收听。请在「系统设置 → 隐私与安全性 → 麦克风」中允许 WeSpeak 访问，再重新试麦或连接。从终端启动 CLI 时，请检查相应终端应用的权限。自行打包时，请保留 [Apple 要求的麦克风用途说明和音频输入权限](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media)。
 
 ### Windows 带图标单文件打包（推荐）
 
@@ -320,6 +333,16 @@ CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
 ```
 
+### macOS 声卡测试
+
+没有 Mac 时，可在 GitHub Actions 的 `CI` 工作流中选择包含此改动的分支，查看 `Core Audio & app bundle (macOS)` 任务。日志中的 `TestVerifyAudioQueueOffline` 会通过 Audio Queue 把左右声道的 500 Hz 和 1000 Hz 测试音渲染到内存，再将样本送入软件采集缓冲并检查波形。该测试无需麦克风权限，也不验证实体声卡。
+
+在配有麦克风和输出设备的 Mac 上运行。测试会申请麦克风权限，读取单声道和双声道 PCM，并向默认输出设备写入静音，检查播放队列能否排空。测试不保存录音，也不连接服务器。实际听感和设备热插拔仍需在客户端验证。
+
+```bash
+CGO_ENABLED=0 go test -tags=live -count=1 -v -run TestLiveCoreAudioDuplex ./voice/audio
+```
+
 ### 内存与性能剖析（可选）
 
 调试用 `pprof` 与定期 `MemStats` 日志已隔离在 `//go:build prof` 标签下，需要复现内存采样时可通过 `-tags prof` 构建启用：
@@ -369,6 +392,7 @@ WeSpeak 的纯 Go 零 CGO 架构离不开以下优秀开源项目的支持：
 * [`github.com/thesyncim/gopus`](https://github.com/thesyncim/gopus) — 纯 Go Opus 音频编解码器
 * [`github.com/VoiceBlender/rnnoise-go`](https://github.com/VoiceBlender/rnnoise-go) — 纯 Go RNNoise 神经网络降噪实现
 * [`github.com/moutend/go-wca`](https://github.com/moutend/go-wca) — Windows Core Audio (WASAPI) 纯 Go COM 封装
+* [`github.com/ebitengine/purego`](https://github.com/ebitengine/purego) — macOS Core Audio、Audio Queue 与麦克风授权接口绑定
 * [`edwards25519`](https://github.com/FiloSottile/edwards25519) — 纯 Go 椭圆曲线运算库
 
 ---

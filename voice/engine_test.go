@@ -118,10 +118,11 @@ func (s *fakePlaybackStream) Close() error {
 }
 
 type fakeDeviceManager struct {
-	mu       sync.Mutex
-	capOpens int
-	lastCap  *fakeCaptureStream
-	lastPlay *fakePlaybackStream
+	mu         sync.Mutex
+	capOpens   int
+	captureErr error
+	lastCap    *fakeCaptureStream
+	lastPlay   *fakePlaybackStream
 }
 
 func (m *fakeDeviceManager) ListCaptureDevices() ([]audio.DeviceInfo, error) {
@@ -140,6 +141,9 @@ func (m *fakeDeviceManager) OpenCapture(cfg audio.StreamConfig) (audio.CaptureSt
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.capOpens++
+	if m.captureErr != nil {
+		return nil, m.captureErr
+	}
 	st := &fakeCaptureStream{
 		dev:    audio.DeviceInfo{ID: "mic-1", Name: "Virtual Mic", Kind: audio.DeviceKindCapture, IsDefault: true},
 		chans:  cfg.Channels,
@@ -173,6 +177,23 @@ func synthVoiceFrame(chans int) []float32 {
 		}
 	}
 	return out
+}
+
+func TestMicrophonePermissionKeepsPlayback(t *testing.T) {
+	mgr := &fakeDeviceManager{captureErr: audio.ErrMicrophonePermission}
+	settings := storage.DefaultSettings().Audio
+	settings.InputDevice = "mic-1"
+	eng := NewEngine(EngineConfig{Settings: settings, DeviceManager: mgr})
+	defer eng.Close()
+	if err := eng.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if in, out := eng.HardwareStatus(); in || !out {
+		t.Fatalf("expected listen-only hardware, got input=%v output=%v", in, out)
+	}
+	if mgr.capOpens != 1 {
+		t.Fatalf("permission applies to all microphones, got %d attempts", mgr.capOpens)
+	}
 }
 
 func TestEngineTXRXWhisperTalkingAndDeviceSwitching(t *testing.T) {

@@ -719,7 +719,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok {
 			return
 		}
-		if p.Error != "" {
+		if p.ErrorCode == service.ErrCodeMicrophonePermission {
+			s.PushErrorToast(&service.Error{Code: p.ErrorCode, Message: p.Error})
+		} else if p.Error != "" {
 			s.PushToast(ToastNotice{
 				Title:       "音频设备已切换",
 				Description: "正在自动恢复默认音频设备",

@@ -250,6 +250,7 @@ func TestUnifiedErrorCodeMappingAndFloodRetryHint(t *testing.T) {
 		{"storage_exists", storage.ErrAlreadyExists, ErrCodeAlreadyExists},
 		{"storage_arg", storage.ErrInvalidArgument, ErrCodeInvalidArgument},
 		{"audio_invalidated", audio.ErrDeviceInvalidated, ErrCodeAudioUnavailable},
+		{"microphone_permission", audio.ErrMicrophonePermission, ErrCodeMicrophonePermission},
 		{"canceled", context.Canceled, ErrCodeCanceled},
 		{"timeout", context.DeadlineExceeded, ErrCodeTimeout},
 	}

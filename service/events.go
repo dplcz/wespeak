@@ -244,6 +244,7 @@ type VoiceDeviceEvent struct {
 	Kind      string         `json:"kind"`
 	Device    AudioDeviceDTO `json:"device"`
 	Error     string         `json:"error,omitempty"`
+	ErrorCode ErrorCode      `json:"errorCode,omitempty"`
 }
 
 type IdentityMiningProgressEvent struct {

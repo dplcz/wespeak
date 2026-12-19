@@ -34,6 +34,8 @@ func FriendlyError(err error) string {
 			return "没有执行此操作的权限"
 		case service.ErrCodeAudioUnavailable:
 			return "未检测到可用音频设备"
+		case service.ErrCodeMicrophonePermission:
+			return "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试"
 		case service.ErrCodeNotConnected:
 			return "当前未连接到服务器"
 		case service.ErrCodeAlreadyConnected:

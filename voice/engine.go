@@ -763,7 +763,8 @@ func (e *Engine) openCaptureInternal(deviceID string, chans int, allowDefaultFal
 	}
 
 	stream, err := openWith(deviceID)
-	if err != nil && allowDefaultFallback && deviceID != "" && deviceID != "default" {
+	// Microphone permission covers the whole app, including the default device.
+	if err != nil && !errors.Is(err, audio.ErrMicrophonePermission) && allowDefaultFallback && deviceID != "" && deviceID != "default" {
 		e.logger.Printf("[voice] requested capture device %q unavailable (%v); falling back to default", deviceID, err)
 		stream, err = openWith("")
 	}

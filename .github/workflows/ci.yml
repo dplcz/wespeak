@@ -15,6 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-audio:
+    name: Core Audio & app bundle (macOS)
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check native bindings without requesting microphone access
+        run: |
+          go vet ./voice/...
+          go test -count=1 -v ./voice/...
+          go test -c -tags=live -o "$RUNNER_TEMP/audio.test" ./voice/audio
+      - name: Build CLI and verify local app signing
+        run: |
+          go build -o "$RUNNER_TEMP/ts3cli" ./cmd/ts3cli
+          sh scripts/build-macos.sh
+
   test-and-build:
     name: Test & Build (Windows)
     runs-on: windows-latest
