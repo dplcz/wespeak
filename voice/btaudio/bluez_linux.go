@@ -4,14 +4,14 @@ package btaudio
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // BlueZ Device1.ConnectProfile takes the remote service UUID. Adapter1 and
@@ -22,23 +22,72 @@ const (
 	bluezQueryTimeout = 2 * time.Second
 )
 
-type bluezCall func(context.Context, ...string) ([]byte, error)
+type bluezBus interface {
+	call(context.Context, dbus.ObjectPath, string, ...any) *dbus.Call
+	close() error
+}
 
-func busctl(path, bus string) bluezCall {
-	return func(ctx context.Context, args ...string) ([]byte, error) {
-		flags := []string{bus, "--json=short", "--auto-start=no", "--allow-interactive-authorization=no", "call", "org.bluez"}
-		cmd := exec.CommandContext(ctx, path, append(flags, args...)...)
-		cmd.WaitDelay = time.Second
-		out, err := cmd.Output()
-		if err != nil && ctx.Err() != nil {
+// Keep a private connection across status polls. It is never shared with the
+// desktop session bus, and reconnects if the system bus was restarted.
+type bluezDBus struct {
+	mu     sync.Mutex
+	dial   func(...dbus.ConnOption) (*dbus.Conn, error)
+	conn   *dbus.Conn
+	closed bool
+}
+
+func (bus *bluezDBus) connection(ctx context.Context) (*dbus.Conn, error) {
+	bus.mu.Lock()
+	defer bus.mu.Unlock()
+	if bus.closed {
+		return nil, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if bus.conn != nil && bus.conn.Connected() {
+		return bus.conn, nil
+	}
+	conn, err := bus.dial()
+	if err != nil {
+		return nil, err
+	}
+	// Only the initial handshake should inherit this query's timeout.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	if err = conn.Auth(nil); err == nil {
+		err = conn.Hello()
+	}
+	if !stop() || err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return out, err
+		return nil, err
 	}
+	bus.conn = conn
+	return conn, nil
+}
+
+func (bus *bluezDBus) call(ctx context.Context, path dbus.ObjectPath, method string, args ...any) *dbus.Call {
+	conn, err := bus.connection(ctx)
+	if err != nil {
+		return &dbus.Call{Err: err}
+	}
+	return conn.Object("org.bluez", path).CallWithContext(ctx, method, dbus.FlagNoAutoStart, args...)
+}
+
+func (bus *bluezDBus) close() error {
+	bus.mu.Lock()
+	defer bus.mu.Unlock()
+	bus.closed = true
+	if bus.conn != nil {
+		return bus.conn.Close()
+	}
+	return nil
 }
 
 type bluezBackend struct {
-	call      bluezCall
+	bus       bluezBus
 	supported atomic.Bool
 	closed    atomic.Bool
 	mu        sync.Mutex // serializes profile creation and teardown, never status queries
@@ -48,24 +97,19 @@ type bluezBackend struct {
 // NewSystemBackend defers all system bus queries until discovery. The desktop
 // audio server must already provide an A2DP sink. Never start or configure it.
 func NewSystemBackend() Backend {
-	b := &bluezBackend{}
-	if path, err := exec.LookPath("busctl"); err == nil {
-		b.call = busctl(path, "--system")
-	}
-	return b
+	return &bluezBackend{bus: &bluezDBus{dial: dbus.SystemBusPrivate}}
 }
 
 func (b *bluezBackend) Supported() bool { return !b.closed.Load() && b.supported.Load() }
 
-// busctl encodes each variant as {"type": ..., "data": ...}. Ignore unrelated
-// interfaces and only use the device IDs returned by ObjectManager.
-type bluezProps map[string]struct{ Data any }
-type bluezObjects map[string]map[string]bluezProps
+// org.freedesktop.DBus.ObjectManager.GetManagedObjects returns a{oa{sa{sv}}}.
+type bluezProps = map[string]dbus.Variant
+type bluezObjects map[dbus.ObjectPath]map[string]bluezProps
 
-func (p bluezProps) hasUUID(want string) bool {
-	values, _ := p["UUIDs"].Data.([]any)
-	for _, value := range values {
-		if id, ok := value.(string); ok && strings.EqualFold(id, want) {
+func hasUUID(p bluezProps, want string) bool {
+	values, _ := p["UUIDs"].Value().([]string)
+	for _, id := range values {
+		if strings.EqualFold(id, want) {
 			return true
 		}
 	}
@@ -73,62 +117,55 @@ func (p bluezProps) hasUUID(want string) bool {
 }
 
 func (b *bluezBackend) objects(ctx context.Context) (bluezObjects, error) {
-	if b.call == nil {
-		return nil, ErrUnsupported
-	}
 	ctx, cancel := context.WithTimeout(ctx, bluezQueryTimeout)
 	defer cancel()
-	raw, err := b.call(ctx, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+	var objects bluezObjects
+	err := b.bus.call(ctx, "/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects").Store(&objects)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if b.closed.Load() {
+			return nil, ErrClosed
+		}
 		b.supported.Store(false)
 		return nil, fmt.Errorf("%w: BlueZ unavailable: %v", ErrUnsupported, err)
 	}
-	var reply struct {
-		Type string
-		Data []bluezObjects
-	}
-	if json.Unmarshal(raw, &reply) != nil || reply.Type != "a{oa{sa{sv}}}" || len(reply.Data) != 1 {
-		b.supported.Store(false)
-		return nil, fmt.Errorf("%w: invalid BlueZ object list", ErrUnsupported)
-	}
-	for _, interfaces := range reply.Data[0] {
-		if a := interfaces["org.bluez.Adapter1"]; a["Powered"].Data == true && a.hasUUID(audioSinkUUID) {
+	for _, interfaces := range objects {
+		if a := interfaces["org.bluez.Adapter1"]; a["Powered"].Value() == true && hasUUID(a, audioSinkUUID) {
 			b.supported.Store(true)
-			return reply.Data[0], nil
+			return objects, nil
 		}
 	}
 	b.supported.Store(false)
 	return nil, ErrUnsupported
 }
 
-func (objects bluezObjects) device(path string) (Device, bool) {
+func (objects bluezObjects) device(path dbus.ObjectPath) (Device, bool) {
 	p := objects[path]["org.bluez.Device1"]
-	adapter, _ := p["Adapter"].Data.(string)
+	adapter, _ := p["Adapter"].Value().(dbus.ObjectPath)
 	a := objects[adapter]["org.bluez.Adapter1"]
-	if !strings.HasPrefix(path, "/org/bluez/") || !strings.HasPrefix(path, adapter+"/dev_") ||
-		a["Powered"].Data != true || !a.hasUUID(audioSinkUUID) ||
-		p["Paired"].Data != true || p["Blocked"].Data == true || !p.hasUUID(audioSourceUUID) {
+	if !strings.HasPrefix(string(path), "/org/bluez/") || !strings.HasPrefix(string(path), string(adapter)+"/dev_") ||
+		a["Powered"].Value() != true || !hasUUID(a, audioSinkUUID) ||
+		p["Paired"].Value() != true || p["Blocked"].Value() == true || !hasUUID(p, audioSourceUUID) {
 		return Device{}, false
 	}
-	name, _ := p["Alias"].Data.(string)
+	name, _ := p["Alias"].Value().(string)
 	if name == "" {
-		name, _ = p["Name"].Data.(string)
+		name, _ = p["Name"].Value().(string)
 	}
 	if name == "" {
-		name = path
+		name = string(path)
 	}
-	return Device{ID: path, Name: name, IsEnabled: true}, true
+	return Device{ID: string(path), Name: name, IsEnabled: true}, true
 }
 
-func (objects bluezObjects) transport(id string) string {
+func (objects bluezObjects) transport(id string) dbus.ObjectPath {
 	for path, interfaces := range objects {
 		p := interfaces["org.bluez.MediaTransport1"]
-		uuid, _ := p["UUID"].Data.(string)
+		uuid, _ := p["UUID"].Value().(string)
 		// An idle transport belongs to a connected phone with paused media.
-		if p["Device"].Data == id && strings.EqualFold(uuid, audioSinkUUID) {
+		if p["Device"].Value() == dbus.ObjectPath(id) && strings.EqualFold(uuid, audioSinkUUID) {
 			return path
 		}
 	}
@@ -163,7 +200,7 @@ type bluezSession struct {
 	device  Device
 	// Only an explicitly opened transport belongs to us. Passive or existing
 	// system connections may be observed but never disconnected by WeSpeak.
-	owned  string
+	owned  dbus.ObjectPath
 	closed atomic.Bool
 }
 
@@ -186,13 +223,13 @@ func (b *bluezBackend) Connect(ctx context.Context, id string, opts ConnectOptio
 	if err != nil {
 		return nil, err
 	}
-	d, ok := objects.device(id)
+	d, ok := objects.device(dbus.ObjectPath(id))
 	if !ok {
 		return nil, ErrDeviceNotFound
 	}
 	s := &bluezSession{backend: b, device: d}
 	if !opts.Passive && objects.transport(id) == "" {
-		_, err = b.call(ctx, id, "org.bluez.Device1", "ConnectProfile", "s", audioSourceUUID)
+		err = b.bus.call(ctx, dbus.ObjectPath(id), "org.bluez.Device1.ConnectProfile", audioSourceUUID).Err
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -269,7 +306,7 @@ func (s *bluezSession) closeLocked() error {
 	if objects.transport(s.device.ID) != s.owned {
 		return nil
 	}
-	_, err = b.call(ctx, s.device.ID, "org.bluez.Device1", "DisconnectProfile", "s", audioSourceUUID)
+	err = b.bus.call(ctx, dbus.ObjectPath(s.device.ID), "org.bluez.Device1.DisconnectProfile", audioSourceUUID).Err
 	if err != nil {
 		return fmt.Errorf("%w: BlueZ DisconnectProfile: %v", ErrOpenFailed, err)
 	}
@@ -279,9 +316,15 @@ func (s *bluezSession) closeLocked() error {
 func (b *bluezBackend) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.closed.Store(true)
-	if b.session != nil {
-		return b.session.closeLocked()
+	if b.closed.Swap(true) {
+		return nil
 	}
-	return nil
+	var err error
+	if b.session != nil {
+		err = b.session.closeLocked()
+	}
+	if closeErr := b.bus.close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
