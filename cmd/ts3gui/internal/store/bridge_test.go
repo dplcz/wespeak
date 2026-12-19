@@ -1,6 +1,7 @@
 package store
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -31,7 +32,11 @@ func TestMicrophonePermissionNotice(t *testing.T) {
 			t.Fatal("audio state did not refresh")
 		}
 	}
-	if len(st.PendingToasts) != 1 || st.PendingToasts[0].Title != "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试" {
+	want := "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试"
+	if runtime.GOOS == "linux" {
+		want = "请在系统声音设置中检查麦克风，并允许应用录音后重试"
+	}
+	if len(st.PendingToasts) != 1 || st.PendingToasts[0].Title != want {
 		t.Fatalf("unexpected microphone notice: %+v", st.PendingToasts)
 	}
 }

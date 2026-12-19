@@ -218,7 +218,7 @@ ts3client/
 - 抽象 `Encoder` / `Decoder` 接口并基于 `gopus` 封装：全管线统一 48kHz 交错 `float32` PCM（20ms = 960 样本/声道），支持 `OpusVoice`（Mono、`ApplicationVoIP`、`SignalVoice`，默认开启 In-Band FEC 3% 丢包预期、`Complexity=8`、关闭 DTX，确保 `Quality=6` 完整保留 20kHz Fullband 不降带宽）与 `OpusMusic`（Stereo、`ApplicationAudio`、`SignalMusic`），按频道 `CodecQuality (0..10)` 动态调整目标码率与最大带宽（`OpusVoice`: `8~80 kbps`，`Quality=6` 为 `40 kbps`；`OpusMusic`: `16~128 kbps`），支持 PLC、In-Band FEC 恢复及状态化 `PCMSoftClip` 软限幅。
 
 #### 4.3 跨平台零 CGO 音频设备采集与播放（`voice/audio/`）
-- 平台无关接口 `DeviceManager`、`CaptureStream`、`PlaybackStream` 配合 SPSC `Float32Ring`、`FramePool` 及 PCM 转换器使用。Windows 使用 WASAPI，macOS 通过 `purego` 调用 Core Audio 枚举设备、Audio Queue 采集与播放、AVFoundation 请求麦克风授权。Linux 仍使用 `stub_other.go`。
+- 平台无关接口 `DeviceManager`、`CaptureStream`、`PlaybackStream` 配合 SPSC `Float32Ring`、`FramePool` 及 PCM 转换器使用。Windows 使用 WASAPI，macOS 通过 `purego` 调用 Core Audio 枚举设备、Audio Queue 采集与播放、AVFoundation 请求麦克风授权。Linux 通过 `libpulse.so.0` 接入 PulseAudio 或 PipeWire 的兼容服务。系统输出监听源仅接受完整 ID 显式选择，默认输入与设备恢复均排除它。
 - **Windows 最终选型与深度实现**：采用纯 Go 零 CGO 的 **`github.com/moutend/go-wca`（`v0.3.0`）** 驱动 WASAPI / Core Audio：
   - 独立 `runtime.LockOSThread()` + MTA COM 初始化/释放与可选 MMCSS `"Pro Audio"` 线程优先级提升；
   - 默认角色 `EConsole`、共享模式事件驱动（`EVENTCALLBACK`）+ `WaitForMultipleObjects` 双事件瞬时停止；
@@ -289,7 +289,7 @@ ts3client/
      - 覆盖未连接欢迎页/已连接三栏工作区（`workspace_view`）、书签页（`bookmarks_view`）、身份与安全等级提升页（`identities_view`）、音频与试麦设置页（`audio_view`）、通用设置页（`settings_view`）；
      - 配套自绘无边框标题栏、左侧导航栏、虚拟化频道树、多标签聊天与频道动态分离舞台、三态上下文详情栏（成员独立音量 0%~400% / 频道 / 服务器）、底部语音底座、GPU 实时试麦电平条、网络延迟气泡、`Ctrl+K` 快捷命令面板及各类业务弹窗。
   3. **原生桌面集成与本地提示音（`cmd/ts3gui/internal/{desktop,sounds}/` + `service/`）**：
-     - 系统托盘（后台常驻、动态状态与快捷菜单）、`mygo.GlobalShortcut` 触发型全局热键、纯 Go 零 CGO `HoldKeyMonitor`（Windows 下支持键盘与鼠标侧键按下/松开 PTT/密语监听，非 Windows 提供 `holdkey_other.go` 占位）；
+     - 系统托盘、`mygo.GlobalShortcut` 切换型热键与 `HoldKeyMonitor` 按住说话和密语。Windows 使用虚拟键，macOS 通过 Quartz 读取已授权键位，Linux 使用 X11 键鼠或 Wayland 系统授权快捷键。无授权时仅处理当前窗口支持的按键。
      - 在 `service/` 增量扩展 `AudioDeviceService.StartMicTest`/`StopMicTest`（`service/mic_tester.go` 离线试麦与可选耳返）、`AudioDeviceService.PlaySound`（`service/sound_player.go` 本地 WAV 提示音播放，提前落地 M7 Sound Pack 基础能力）与 `ConfigDir` 字段；
      - 同步修复 `transport/` Ping 丢包统计与握手细节（`ping_loss_test.go`）及 `voice/pipeline/` Jitter Buffer 丢包恢复（`jitter_loss_test.go`）。
   4. **契约门禁与自动化测试**：
@@ -297,7 +297,8 @@ ts3client/
      - 配套 `components/stability_test.go`、`store/store_test.go`、`desktop/holdkey_test.go`、`sounds/sounds_test.go`、`service/mic_tester_test.go`、`service/sound_player_test.go`。
 - **M6 待收尾项**
   - 修复 `.gitignore` 全局忽略 `*.wav` 导致 `cmd/ts3gui/internal/sounds/assets/*.wav` 未提交至仓库的问题（补充开源/自制提示音并添加例外规则，或改为运行时可选加载），确保全新克隆仓库后 `go build ./cmd/ts3gui` 与全量 `go test ./...` 通过。
-  - 在 Mac 真机上运行 `TestLiveCoreAudioDuplex`，验证试麦、耳返、麦克风授权与拔插恢复。补充 Linux 音频后端以及 macOS / Linux 的按住型全局热键。
+  - 在 Mac 真机运行 `TestLiveCoreAudioDuplex`，检查麦克风和输入监控授权、耳返、热插拔及切换应用后的按住说话。Linux 需补充实际桌面的 Wayland 授权、耳机热插拔与 BlueZ 手机播放验证。
+  - CI 覆盖 macOS 离线双声道渲染和应用签名、Linux 两种音频服务的虚拟回环、窗口启动、X11 键鼠事件、隔离的 Wayland 与 BlueZ 总线测试。macOS 目前不提供手机 A2DP 接收功能。
 
 ---
 
@@ -317,7 +318,7 @@ ts3client/
 | 风险项 | 影响 | 应对措施 |
 |---|---|---|
 | 零 CGO 下 Opus 编解码对 SILK/Hybrid 模式支持不全或延迟过高 | 无法正常听见或发送官方 TS3 `OpusVoice` 语音 | **已收敛（M4）**：锁定纯 Go `github.com/thesyncim/gopus v0.2.11`，实测 SILK/Hybrid/CELT、In-Band FEC、PLC 及真实 TS3 `3.13.7` 加密语音互通正常 |
-| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | Windows 使用 WASAPI 自动转换与原生格式回退。macOS 使用 Audio Queue 和 SPSC 缓冲，检测队列超时及设备失效，交由语音引擎重开。蓝牙切换及实际延迟待真机验证。 |
+| 零 CGO 下跨平台音频采集权限、设备热插拔与 GC 爆音 | 麦克风无声、切设备崩溃或通话卡顿 | Windows 使用 WASAPI 自动转换与原生格式回退。macOS Audio Queue 与 Linux libpulse 共享 SPSC 缓冲和设备恢复处理。中止、替换或结束后返回的旧请求会释放迟到的设备流。蓝牙切换及实际延迟待真机验证。 |
 | UDP 乱序、丢包与 16-bit `PacketId`/`VId` 回绕 | 长时间通话或高负载命令断流、解密失败 | 为 `Command`/`CommandLow`/`Voice`/`VoiceWhisper` 编写 `0xFFFE -> 0x0002` 回绕边界单测与丢包乱序模糊测试 |
 | 服务端版本演进导致 `Messages.toml` 未收录的新字段/新消息 | 解析崩溃或断连 | `protocol/` 解析器默认宽容忽略未知字段与未知消息并输出 Debug 日志，绝不中断主循环 |
 | `mygo` 自身处于快速迭代期 | GUI 适配与升级成本 | M6 已锁定 `github.com/egoist/mygo v0.11.1` Native UI，且 `cmd/ts3gui/contract_test.go` 通过 AST 门禁保证核心 `service/` 与 `mygo` 零耦合 |
