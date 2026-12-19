@@ -40,8 +40,7 @@ var pa struct {
 	write                         func(uintptr, *float32, uintptr, uintptr, int64, int32) int32
 }
 
-// C ABI from pulse/sample.h, def.h and introspect.h. Only the common
-// prefix of pa_source_info and pa_sink_info is used during enumeration.
+// C ABI from pulse/sample.h, def.h and introspect.h.
 type pulseSampleSpec struct {
 	format, rate uint32
 	channels     uint8
@@ -62,6 +61,14 @@ type pulseDeviceInfo struct {
 	name        *byte
 	index       uint32
 	description *byte
+	// Read the following fields only on a pa_source_info. A pa_channel_map
+	// and pa_cvolume each start with a channel count padded to 4 bytes.
+	spec          pulseSampleSpec
+	channelMap    [1 + 32]uint32
+	ownerModule   uint32
+	volume        [1 + 32]uint32
+	mute          int32
+	monitorOfSink uint32
 }
 
 var loadPulse = sync.OnceValue(func() error {

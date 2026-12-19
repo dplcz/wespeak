@@ -49,7 +49,7 @@ func openPulseStream(cfg StreamConfig, kind DeviceKind) (*queueStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	devices, err := c.devices(kind)
+	devices, err := c.devices(kind, cfg.DeviceID)
 	if err != nil {
 		c.close()
 		return nil, err

@@ -28,8 +28,8 @@ func TestPulseDeviceMetadata(t *testing.T) {
 		q := &pulseQuery{kind: kind}
 		pulseQueries.Store(ctx, q)
 		pulseServerCallback(ctx, &server, 0)
-		pulseDeviceCallback(ctx, &pulseDeviceInfo{name: cstr("another")}, 0, 0)
-		info := pulseDeviceInfo{name: cstr(id), description: cstr("USB headset")}
+		pulseDeviceCallback(ctx, &pulseDeviceInfo{name: cstr("another"), monitorOfSink: ^uint32(0)}, 0, 0)
+		info := pulseDeviceInfo{name: cstr(id), description: cstr("USB headset"), monitorOfSink: ^uint32(0)}
 		pulseDeviceCallback(ctx, &info, 0, 0)
 		*info.name = 'X' // libpulse reclaims borrowed strings after the callback
 		pulseDeviceCallback(ctx, nil, 1, 0)
@@ -43,6 +43,29 @@ func TestPulseDeviceMetadata(t *testing.T) {
 		pulseDeviceCallback(ctx, nil, -1, 0)
 		if !q.failed {
 			t.Fatal("server list error was ignored")
+		}
+	}
+}
+
+func TestPulseNeverDefaultsToSpeakerMonitor(t *testing.T) {
+	const ctx = uintptr(2)
+	defer pulseQueries.Delete(ctx)
+	const id = "desktop-output"
+	name, _ := unix.BytePtrFromString(id)
+	desc, _ := unix.BytePtrFromString("Monitor of headset")
+	info := pulseDeviceInfo{name: name, description: desc, monitorOfSink: 0}
+	for _, requested := range []string{"", "default", "headset", "Monitor of headset", id} {
+		q := &pulseQuery{kind: DeviceKindCapture, defaultID: id, explicitID: requested}
+		pulseQueries.Store(ctx, q)
+		pulseDeviceCallback(ctx, &info, 0, 0)
+		if _, err := matchAudioDevice(q.devices, "default"); !errors.Is(err, ErrNoDefaultDevice) {
+			t.Fatal("speaker output selected as the default microphone")
+		}
+		if requested != id && len(q.devices) != 0 {
+			t.Fatalf("implicit microphone lookup %q exposed speaker audio", requested)
+		}
+		if requested == id && (len(q.devices) != 1 || q.devices[0].ID != id) {
+			t.Fatal("explicit loopback lookup failed")
 		}
 	}
 }
@@ -81,6 +104,15 @@ func TestPulseLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	sources, err := m.ListCaptureDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dev := range sources {
+		if dev.ID == monitor {
+			t.Fatal("speaker monitor exposed in the microphone list")
+		}
+	}
 	if _, err := m.OpenPlayback(StreamConfig{DeviceID: "wespeak_ci.missing"}); !errors.Is(err, ErrDeviceNotFound) {
 		t.Fatalf("missing sink: %v", err)
 	}

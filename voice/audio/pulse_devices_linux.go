@@ -4,7 +4,7 @@ package audio
 
 import (
 	"fmt"
-
+	"strings"
 	"sync"
 	"time"
 
@@ -42,7 +42,7 @@ func pulseDevices(kind DeviceKind) ([]DeviceInfo, error) {
 		return nil, err
 	}
 	defer c.close()
-	return c.devices(kind)
+	return c.devices(kind, "")
 }
 
 // A context and its event loop have a single owner. Enumeration uses a
@@ -140,10 +140,11 @@ func (c *pulseClient) query(op uintptr) error {
 var pulseQueries sync.Map
 
 type pulseQuery struct {
-	kind      DeviceKind
-	defaultID string
-	devices   []DeviceInfo
-	failed    bool
+	kind       DeviceKind
+	defaultID  string
+	explicitID string
+	devices    []DeviceInfo
+	failed     bool
 }
 
 func pulseServerCallback(ctx uintptr, info *pulseServerInfo, _ uintptr) {
@@ -179,15 +180,25 @@ func pulseDeviceCallback(ctx uintptr, info *pulseDeviceInfo, end int32, _ uintpt
 	if id == "" {
 		return
 	}
+	isDefault := id == q.defaultID
+	// A system with no microphone may make the speaker monitor its default
+	// source. Never offer desktop output as a mic or select it on recovery.
+	// Only a caller that explicitly requested its exact ID can open it.
+	if q.kind == DeviceKindCapture && (info.monitorOfSink != ^uint32(0) || strings.HasSuffix(id, ".monitor")) {
+		if id != q.explicitID || strings.EqualFold(id, "default") {
+			return
+		}
+		isDefault = false
+	}
 	name := unix.BytePtrToString(info.description)
 	if name == "" {
 		name = id
 	}
-	q.devices = append(q.devices, DeviceInfo{ID: id, Name: name, Kind: q.kind, IsDefault: id == q.defaultID})
+	q.devices = append(q.devices, DeviceInfo{ID: id, Name: name, Kind: q.kind, IsDefault: isDefault})
 }
 
-func (c *pulseClient) devices(kind DeviceKind) ([]DeviceInfo, error) {
-	q := &pulseQuery{kind: kind}
+func (c *pulseClient) devices(kind DeviceKind, requested string) ([]DeviceInfo, error) {
+	q := &pulseQuery{kind: kind, explicitID: strings.TrimSpace(requested)}
 	pulseQueries.Store(c.ctx, q)
 	defer pulseQueries.Delete(c.ctx)
 	if err := c.query(pa.serverInfo(c.ctx, pa.serverCallback, 0)); err != nil {
