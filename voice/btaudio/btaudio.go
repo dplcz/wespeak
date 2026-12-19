@@ -4,8 +4,8 @@
 // On Windows 10 (2004 / Build 19041) and Windows 11, it uses WinRT
 // Windows.Media.Audio.AudioPlaybackConnection on a dedicated MTA COM worker
 // thread, plus an optional non-fatal per-session Core Audio route wake-up
-// workaround for Windows 11 A2DP Sink routing quirks. Non-Windows platforms
-// compile cleanly with an unsupported stub.
+// workaround for Windows 11 A2DP Sink routing quirks. Linux controls BlueZ's
+// A2DP profile and leaves media playback to the desktop audio server.
 package btaudio
 
 import (
@@ -179,7 +179,8 @@ type RouteBounceResult struct {
 
 // Backend enumerates paired A2DP Sink sources and establishes playback sessions.
 type Backend interface {
-	// Supported reports whether this backend can host A2DP Sink on the current host.
+	// Supported returns the cached capability without probing devices. On Linux
+	// ListDevices refreshes it when the Bluetooth adapter or its services change.
 	Supported() bool
 	// ListDevices enumerates paired Bluetooth devices supporting A2DP Sink.
 	ListDevices(ctx context.Context) ([]Device, error)

@@ -20,6 +20,7 @@ const (
 type BluetoothAudioUIState struct {
 	Loaded                   bool
 	Supported                bool
+	SupportsRouteWake        bool
 	LoadingDevices           bool
 	Busy                     bool
 	WakeRouteRunning         bool
@@ -76,6 +77,7 @@ func (s *AppStore) initBluetoothAudioSync() {
 
 func (s *AppStore) applyBluetoothAudioStatus(st service.BluetoothAudioStatusDTO) {
 	s.BluetoothAudio.Supported = st.Supported
+	s.BluetoothAudio.SupportsRouteWake = st.SupportsRouteWake
 	if st.State != "" {
 		s.BluetoothAudio.State = st.State
 	} else {
@@ -232,9 +234,13 @@ func (s *AppStore) ConnectBluetoothAudio(deviceID string) {
 			if label == "" {
 				label = "手机蓝牙音频"
 			}
+			message := "请在手机上播放媒体，并检查系统音频输出"
+			if st.SupportsRouteWake {
+				message = "现在可直接通过电脑耳机收听手机播放的声音"
+			}
 			s.PushToast(ToastNotice{
 				Title:       "已连接 " + label,
-				Description: "现在可直接通过电脑耳机收听手机播放的声音",
+				Description: message,
 				Type:        "success",
 			})
 			s.notifyTrayDirty()
@@ -282,7 +288,7 @@ func (s *AppStore) WakeBluetoothAudioRoute() {
 	if s == nil || s.App == nil || s.App.BluetoothAudio == nil {
 		return
 	}
-	if s.BluetoothAudio.State != BTAudioStateConnected || s.BluetoothAudio.WakeRouteRunning {
+	if !s.BluetoothAudio.SupportsRouteWake || s.BluetoothAudio.State != BTAudioStateConnected || s.BluetoothAudio.WakeRouteRunning {
 		return
 	}
 	s.BluetoothAudio.WakeRouteRunning = true

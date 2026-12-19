@@ -228,9 +228,9 @@ func TestSystemBackendCreationAndClose(t *testing.T) {
 	if b == nil {
 		t.Fatal("NewSystemBackend() returned nil")
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		if b.Supported() {
-			t.Fatal("non-Windows stub should report Supported() == false")
+			t.Fatal("stub should report Supported() == false")
 		}
 		if _, err := b.ListDevices(context.Background()); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("non-Windows ListDevices() err = %v, want ErrUnsupported", err)

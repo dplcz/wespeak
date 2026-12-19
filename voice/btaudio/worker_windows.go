@@ -114,6 +114,8 @@ func (b *windowsBackend) Supported() bool {
 	return true
 }
 
+func (*windowsBackend) SupportsRouteWake() bool { return true }
+
 func (b *windowsBackend) beginOp() (*comWorker, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

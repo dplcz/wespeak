@@ -93,6 +93,8 @@ func (f *FakeBackend) WakeCalls() int {
 	return f.wakeCalls
 }
 
+func (f *FakeBackend) SupportsRouteWake() bool { return true }
+
 func (f *FakeBackend) Supported() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

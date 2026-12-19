@@ -202,6 +202,38 @@ func TestBluetoothAudioServiceUnsupportedAndHeadsetConflict(t *testing.T) {
 
 type fakeBTHeadsetDeviceManager struct{}
 
+// An implementation without Windows route controls, such as BlueZ.
+type systemRoutedBT struct{ btaudio.Backend }
+
+func TestBluetoothAudioSystemRouting(t *testing.T) {
+	fake := btaudio.NewFakeBackend(btaudio.Device{ID: "phone", Name: "Phone", IsEnabled: true})
+	defer fake.Close()
+	app, err := NewApp(AppOptions{
+		ConfigDir:             t.TempDir(),
+		BluetoothAudioBackend: systemRoutedBT{fake},
+		DeviceManager:         fakeBTHeadsetDeviceManager{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	s := app.BluetoothAudio
+	got, err := s.Connect(t.Context(), ConnectBluetoothAudioReq{DeviceID: "phone"})
+	if err != nil || !got.Connected || !got.Supported || got.SupportsRouteWake ||
+		got.RouteWarning != "" || got.BluetoothHeadsetConflict {
+		t.Fatalf("status %+v, err %v", got, err)
+	}
+	wake, err := s.WakeAudioRoute(t.Context(), WakeBluetoothAudioRouteReq{Mode: "global"})
+	if err != nil || !wake.Skipped || wake.Woken || fake.WakeCalls() != 0 {
+		t.Fatalf("system route modified: %+v, err %v", wake, err)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if status, err := s.Disconnect(cancelled, DisconnectBluetoothAudioReq{}); CodeOf(err) != ErrCodeCanceled || !status.Connected {
+		t.Fatalf("cancelled operation changed state: %+v, err %v", status, err)
+	}
+}
+
 func (fakeBTHeadsetDeviceManager) ListCaptureDevices() ([]audio.DeviceInfo, error)  { return nil, nil }
 func (fakeBTHeadsetDeviceManager) ListPlaybackDevices() ([]audio.DeviceInfo, error) { return nil, nil }
 func (fakeBTHeadsetDeviceManager) DefaultCaptureDevice() (audio.DeviceInfo, error) {
