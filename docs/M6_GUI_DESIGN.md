@@ -77,7 +77,7 @@ M6 正式锁定采用 **`github.com/egoist/mygo` + `github.com/egoist/mygo/ui` +
 
 1. **按住说话（PTT / 悄悄话）双层热键边界**
    - `mygo.GlobalShortcut` 仅支持按下边沿触发，无法感知松开事件及单键/鼠标侧键。
-   - **解法**：`cmd/ts3gui/internal/desktop/` 中触发型热键走 `mygo.GlobalShortcut`；按住型热键定义纯 Go 零 CGO `HoldKeyMonitor`（Windows 下基于 `golang.org/x/sys/windows` 实现按键与鼠标侧键按下/松开检测，非 Windows 先提供窗口聚焦态回退并预留扩展）。
+   - 切换型快捷键通过 `mygo.GlobalShortcut` 注册。`HoldKeyMonitor` 分别通过 Windows 虚拟键、macOS Quartz、Linux X11 或 Wayland 桌面授权服务处理按下与松开。每个操作单独判断全局权限。窗口内回退在失焦、录制或输入文字时释放，避免通话意外持续。
 2. **离线麦克风测试扩展（已确认纳入 M6：`AudioDeviceService.StartMicTest` / `StopMicTest`）**
    - **现状**：M5 中 `VoiceService.Start` 需要处于已连接会话；离线状态下用户虽可切换设备与调整降噪/灵敏度，但无法实时查看麦克风音量条。
    - **M6 极小增补方案**（完全向后兼容，不破坏 M5 任何冻结方法与反射测试契约）：
@@ -190,7 +190,7 @@ cmd/ts3gui/
 └── internal/
     ├── store/                 # ui.Signal 状态中心 + EventBridge (16ms批合并) + 独立 AudioLevelSignal + gui_prefs.json
     ├── theme/                 # 深浅色语义 Token、字体/行高规范、嵌入式 SVG 图标集
-    ├── desktop/               # mygo 托盘、GlobalShortcut、零 CGO HoldKeyMonitor (windows / other)
+    ├── desktop/               # mygo 托盘、GlobalShortcut、零 CGO HoldKeyMonitor (Windows / macOS / X11 / Wayland)
     ├── components/            # 标题栏、频道树、语音底座、GPU 音量条、延迟曲线、三态详情栏、Ctrl+K 面板
     └── views/                 # 通话工作区（含未连接欢迎页）、书签、身份、音频设置、通用设置
 ```
@@ -206,7 +206,7 @@ cmd/ts3gui/
    - 多服务器标签页：标题栏已预留多标签槽位，`AppStore` 按 `sessionId` 分桶管理状态。
    - 头像与自定义图标（TCP 30033）：统一经 `AvatarBadge(uid, iconID, name)` 封装，M7 命中本地缓存即全局替换。
    - 管理员右键菜单与权限：右键菜单采用声明式 Action Registry，后续按权限注册管理动作组即可。
-   - 跨平台音频与按住热键：沿用 build-tag 文件隔离，平滑扩展 macOS / Linux。
+   - 用构建标签隔离平台接口，通过原生 CI 验证 macOS 离线渲染与 Linux 虚拟设备。实体麦克风、耳机与游戏内热键另做真机验收。
 2. **质量与工程门禁**：
    - `cmd/ts3gui/contract_test.go` 静态守卫零核心层耦合；
    - `internal/store/` 配合 `internal/ts3mock` 在无 GPU CI 环境下跑满离线单测（`CGO_ENABLED=0`）；
@@ -215,4 +215,4 @@ cmd/ts3gui/
    - **Phase 6.1**：引入 `egoist/mygo`、`cmd/ts3gui` 骨架、Design Token、Store/Bridge、AST 门禁、未连接欢迎页与书签连接。
    - **Phase 6.2**：已连接三栏主工作区（频道树、语音底座、多标签聊天+频道动态、三态详情栏、右键菜单与密码弹窗）。
    - **Phase 6.3**：`AudioDeviceService` 离线 `StartMicTest`/`StopMicTest` + 音频设置页（GPU 实时试麦音量条、智能降噪/增益/平衡/悄悄话）+ 身份管理与安全等级提升 + 网络状态气泡。
-   - **Phase 6.4**：系统托盘常驻、`Ctrl+K` 快捷面板、`GlobalShortcut` + Windows 零 CGO `HoldKeyMonitor`、全量离线单测、交叉编译与真机联调验收。
+   - **Phase 6.4**：系统托盘常驻、`Ctrl+K` 快捷面板、`GlobalShortcut` + 跨平台 `HoldKeyMonitor`、全量离线单测、交叉编译与真机联调验收。
