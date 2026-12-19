@@ -29,8 +29,12 @@ func NewShortcutController(st *store.AppStore, toggleWindow func()) *ShortcutCon
 	}
 }
 
-func (sc *ShortcutController) GlobalHoldKeyAvailable(raw string) bool {
-	return sc.holdMonitor.Available(raw)
+func (sc *ShortcutController) GlobalHoldKey(action, raw string) (string, bool) {
+	a := HoldKeyAction(action)
+	if !sc.holdMonitor.Available(raw, a) {
+		return "", false
+	}
+	return sc.holdMonitor.TriggerDescription(a), true
 }
 
 // SetRecordingKind starts or stops native hold-key capture (supporting CapsLock and mouse side buttons)

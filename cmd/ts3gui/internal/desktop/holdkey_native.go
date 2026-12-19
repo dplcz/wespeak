@@ -38,11 +38,9 @@ type nativeHoldMonitor struct {
 	open   func([]string) holdSource
 }
 
-func NewHoldKeyMonitor() HoldKeyMonitor {
-	return &nativeHoldMonitor{open: openHoldSource}
-}
+func (*nativeHoldMonitor) TriggerDescription(HoldKeyAction) string { return "" }
 
-func (m *nativeHoldMonitor) Available(raw string) bool {
+func (m *nativeHoldMonitor) Available(raw string, _ ...HoldKeyAction) bool {
 	names := m.active.Load()
 	if names == nil {
 		return false

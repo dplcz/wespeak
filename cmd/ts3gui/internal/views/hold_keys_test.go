@@ -1,6 +1,7 @@
 package views
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -26,7 +27,7 @@ func TestFocusedHoldFallback(t *testing.T) {
 	st.Voice.InputMuted = true
 	st.Settings.Hotkeys.PushToTalk = "V"
 	st.Settings.Hotkeys.Whisper = "F4"
-	st.GlobalHoldKeyAvailable = func(k string) bool { return k == "F4" }
+	st.GlobalHoldKey = func(action, k string) (string, bool) { return "", action == "whisper" && k == "F4" }
 	st.WhisperPressed = true // Received from the native monitor.
 	tester := ui.NewTester(func(c *ui.Context) {
 		st.WindowActive = c.WindowActive()
@@ -72,9 +73,19 @@ func TestFocusedHoldFallback(t *testing.T) {
 	if !st.PTTPressed {
 		t.Fatal("window did not recover its focused binding")
 	}
-	st.GlobalHoldKeyAvailable = func(string) bool { return true }
+	st.GlobalHoldKey = func(string, string) (string, bool) { return "", true }
 	tester.Frame()
 	if st.PTTPressed {
 		t.Fatal("switching to the native monitor kept a stale window press")
+	}
+}
+
+func TestHoldHintUsesApprovedShortcutPerAction(t *testing.T) {
+	st := &store.AppStore{}
+	st.Settings.Hotkeys.PushToTalk, st.Settings.Hotkeys.Whisper = "V", "V"
+	st.GlobalHoldKey = func(action, key string) (string, bool) { return "Meta+V", action == "ptt" }
+	hint := holdKeyHint(st, true)
+	if !strings.Contains(hint, "Meta+V") || !strings.Contains(hint, "悄悄话仅在当前窗口生效") {
+		t.Fatalf("incorrect binding hint: %q", hint)
 	}
 }

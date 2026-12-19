@@ -10,9 +10,10 @@ func NewHoldKeyMonitor() HoldKeyMonitor {
 	return stubHoldKeyMonitor{}
 }
 
-func (stubHoldKeyMonitor) Configure([]HoldKeyBinding) {}
-func (stubHoldKeyMonitor) Available(string) bool      { return false }
-func (stubHoldKeyMonitor) Close()                     {}
+func (stubHoldKeyMonitor) Configure([]HoldKeyBinding)              {}
+func (stubHoldKeyMonitor) Available(string, ...HoldKeyAction) bool { return false }
+func (stubHoldKeyMonitor) TriggerDescription(HoldKeyAction) string { return "" }
+func (stubHoldKeyMonitor) Close()                                  {}
 
 // StartHoldKeyCapture leaves key capture to ui.Context on unsupported platforms.
 func StartHoldKeyCapture(onCaptured func(keyName string), onCancel func()) func() {

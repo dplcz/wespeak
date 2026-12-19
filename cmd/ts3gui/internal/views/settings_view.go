@@ -84,7 +84,7 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 			// Shortcuts card
 			settingsCard(c, p, "快捷键", func() {
-				ui.Text(c, holdKeyHint(st, st.Settings.Hotkeys.PushToTalk, st.Settings.Hotkeys.Whisper)).
+				ui.Text(c, holdKeyHint(st, true)).
 					FontSize(12).TextColor(p.TextMuted)
 
 				hotkeyRow(c, st, p, "ptt", "按键说话（按住）", st.Settings.Hotkeys.PushToTalk, true)

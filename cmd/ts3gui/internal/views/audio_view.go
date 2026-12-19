@@ -177,7 +177,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 							}
 						}
 					})
-					ui.Text(c, holdKeyHint(st, st.Settings.Hotkeys.PushToTalk)).FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, holdKeyHint(st, false)).FontSize(12).TextColor(p.TextMuted)
 
 				case 3:
 					ui.Text(c, "麦克风将保持持续开启，可随时在左下角点击闭麦").FontSize(12.5).TextColor(p.TextMuted)

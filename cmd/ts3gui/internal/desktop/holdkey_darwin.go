@@ -53,6 +53,10 @@ type quartzSource struct {
 	nextCheck time.Time
 }
 
+func NewHoldKeyMonitor() HoldKeyMonitor {
+	return &nativeHoldMonitor{open: openHoldSource}
+}
+
 func openHoldSource(_ []string) holdSource {
 	// Never trigger a permission prompt during app startup. The view can
 	// handle focused keys while Input Monitoring is unavailable.

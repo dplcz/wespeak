@@ -36,7 +36,9 @@ func NewHoldKeyMonitor() HoldKeyMonitor {
 	return &windowsHoldKeyMonitor{}
 }
 
-func (m *windowsHoldKeyMonitor) Available(raw string) bool {
+func (*windowsHoldKeyMonitor) TriggerDescription(HoldKeyAction) string { return "" }
+
+func (m *windowsHoldKeyMonitor) Available(raw string, _ ...HoldKeyAction) bool {
 	vk, ok := windowsVKForKey(raw)
 	if !ok {
 		return false

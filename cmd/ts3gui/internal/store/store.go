@@ -407,7 +407,7 @@ type AppStore struct {
 	NotifyDesktop            func(title, body string)
 	OnTrayDirty              func()
 	OnHotkeysDirty           func()
-	GlobalHoldKeyAvailable   func(string) bool
+	GlobalHoldKey            func(action, key string) (description string, available bool)
 	OnRecordingHotkeyChanged func(kind string)
 	OnThemeDirty             func(mode theme.Mode)
 	OpenFileDialog           func(title string, exts []string) (string, error)
@@ -497,8 +497,11 @@ func (s *AppStore) SetWindowVisible(visible bool) {
 	s.windowVisible.Store(visible)
 }
 
-func (s *AppStore) HasGlobalHoldKey(raw string) bool {
-	return raw != "" && s.GlobalHoldKeyAvailable != nil && s.GlobalHoldKeyAvailable(raw)
+func (s *AppStore) HoldKeyStatus(action, raw string) (string, bool) {
+	if raw == "" || s.GlobalHoldKey == nil {
+		return "", false
+	}
+	return s.GlobalHoldKey(action, raw)
 }
 
 func (s *AppStore) HoldKeysBlocked() bool {

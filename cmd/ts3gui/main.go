@@ -89,7 +89,7 @@ func main() {
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnHotkeysDirty = nil
-			st.GlobalHoldKeyAvailable = nil
+			st.GlobalHoldKey = nil
 			st.OnRecordingHotkeyChanged = nil
 			st.OnThemeDirty = nil
 			st.OpenExternalURL = nil
@@ -422,7 +422,7 @@ func main() {
 
 		// Initialize global toggle shortcuts + zero-CGO hold-key monitor
 		shortcuts = desktop.NewShortcutController(st, toggleWindow)
-		st.GlobalHoldKeyAvailable = shortcuts.GlobalHoldKeyAvailable
+		st.GlobalHoldKey = shortcuts.GlobalHoldKey
 		st.OnHotkeysDirty = func() {
 			mygo.RunOnMain(func() {
 				if shortcuts != nil {

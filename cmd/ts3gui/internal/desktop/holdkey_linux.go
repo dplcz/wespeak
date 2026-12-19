@@ -103,10 +103,21 @@ type x11Source struct {
 
 var xButtons = map[string]uint{"Mouse3": 2, "Mouse4": 8, "Mouse5": 9}
 
+func waylandSession() bool {
+	return os.Getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland")
+}
+
+func NewHoldKeyMonitor() HoldKeyMonitor {
+	if waylandSession() {
+		return &portalHoldMonitor{}
+	}
+	return &nativeHoldMonitor{open: openHoldSource}
+}
+
 func openHoldSource(names []string) holdSource {
 	// XWayland cannot see input going to native Wayland applications.
 	// Leave these sessions to focused-window handling.
-	if os.Getenv("DISPLAY") == "" || os.Getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") {
+	if os.Getenv("DISPLAY") == "" || waylandSession() {
 		return nil
 	}
 	x := loadXCB()

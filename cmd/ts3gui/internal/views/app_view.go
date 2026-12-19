@@ -157,8 +157,8 @@ func pollFocusedHoldKeys(c *ui.Context, st *store.AppStore) {
 		st.WaitForKeyRelease = false
 	}
 	blocked := st.HoldKeysBlocked() || !st.IsConnected()
-	poll := func(raw string, pressed bool, focused *bool, set func(bool)) {
-		if !blocked && st.HasGlobalHoldKey(raw) {
+	poll := func(action, raw string, pressed bool, focused *bool, set func(bool)) {
+		if _, global := st.HoldKeyStatus(action, raw); !blocked && global {
 			// A newly available monitor ignores keys already down. Clear
 			// only the old window press so it cannot outlive its owner.
 			if *focused {
@@ -173,22 +173,37 @@ func pollFocusedHoldKeys(c *ui.Context, st *store.AppStore) {
 			*focused = down
 		}
 	}
-	poll(st.Settings.Hotkeys.PushToTalk, st.PTTPressed, &st.FocusedPTT, st.SetPTT)
-	poll(st.Settings.Hotkeys.Whisper, st.WhisperPressed, &st.FocusedWhisper, st.SetWhisperActive)
+	poll("ptt", st.Settings.Hotkeys.PushToTalk, st.PTTPressed, &st.FocusedPTT, st.SetPTT)
+	poll("whisper", st.Settings.Hotkeys.Whisper, st.WhisperPressed, &st.FocusedWhisper, st.SetWhisperActive)
 }
 
-func holdKeyHint(st *store.AppStore, keys ...string) string {
-	for _, key := range keys {
-		if key == "" || st.HasGlobalHoldKey(key) {
-			continue
+func holdKeyHint(st *store.AppStore, includeWhisper bool) string {
+	var hints []string
+	describe := func(action, label, key string) {
+		if key == "" {
+			return
+		}
+		if trigger, global := st.HoldKeyStatus(action, key); global {
+			if trigger != "" {
+				hints = append(hints, label+"的系统快捷键为 "+trigger+"。")
+			}
+			return
 		}
 		if _, ok := desktop.UIKeyFromName(key); !ok {
-			return key + " 在当前环境不可用，请换用字母键或功能键。"
+			hints = append(hints, key+" 在当前环境不可用，请换用字母键或功能键。")
+		} else {
+			hints = append(hints, label+"仅在当前窗口生效。")
 		}
-		if runtime.GOOS == "darwin" {
-			return "按住快捷键仅在当前窗口生效。要在后台使用，请在系统设置的“隐私与安全性”中允许输入监控。"
-		}
-		return "该快捷键仅在当前窗口生效。如需在游戏中使用，请切换到支持全局按键的桌面会话。"
 	}
-	return "点击按钮后按下要设置的键，按 Esc 取消。按住型快捷键也可使用鼠标侧键。"
+	describe("ptt", "按键说话", st.Settings.Hotkeys.PushToTalk)
+	if includeWhisper {
+		describe("whisper", "悄悄话", st.Settings.Hotkeys.Whisper)
+	}
+	if len(hints) == 0 {
+		return "点击按钮后按下要设置的键，按 Esc 取消。按住型快捷键也可使用鼠标侧键。"
+	}
+	if runtime.GOOS == "darwin" {
+		hints = append(hints, "后台使用需在系统设置的“隐私与安全性”中允许输入监控。")
+	}
+	return strings.Join(hints, " ")
 }
