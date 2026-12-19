@@ -145,9 +145,10 @@ type TXResult struct {
 }
 
 type preRollSlot struct {
-	pcm   []float32
-	chans int
-	rmsDB float64
+	pcm        []float32
+	chans      int
+	rmsDB      float64
+	speechProb float64
 }
 
 // TXProcessor drives microphone level metering, Automatic/Manual VAD, PTT/Continuous gating,
@@ -195,10 +196,10 @@ type TXProcessor struct {
 	nonSpeechStreak int
 	autoOnsetStreak int
 	vadActive       bool
-	hangoverElapsed   time.Duration
-	lastFrameTime     time.Time
-	lastBurstEnd      time.Time
-	fadedOutPrev      bool
+	hangoverElapsed time.Duration
+	lastFrameTime   time.Time
+	lastBurstEnd    time.Time
+	fadedOutPrev    bool
 
 	preRoll      []preRollSlot
 	preRollHead  int
@@ -692,7 +693,7 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 			p.endBurstLocked(now, false)
 		}
 		if !blocked && p.mode == storage.CaptureModeVAD {
-			p.pushPreRollLocked(pcm, inputChannels, rmsDB)
+			p.pushPreRollLocked(pcm, inputChannels, rmsDB, speechProb)
 		}
 		if isTwoStage {
 			twoStage.StepIdle()
@@ -725,6 +726,14 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 	fadeInPending := startingBurst || p.fadedOutPrev
 	p.fadedOutPrev = false
 
+	// Avoid running a second redundant SoftClipFloat32 pass when SpeechPreprocessor.ProcessPostVAD
+	// is active and already soft-clips the frame (unless positive InputGainDB pushes levels afterwards).
+	postVADClipped := false
+	if sp, ok := p.preproc.(*SpeechPreprocessor); ok && isVoiceChannel {
+		postVADClipped = sp.Enabled() || sp.DownwardLevelerEnabled()
+	}
+	needFinalSoftClip := denoised && !postVADClipped
+
 	// Stage 4: Flush buffered pre-roll onset frames (post-VAD dynamics + user gain + fade-in on first frame).
 	if startingBurst && useVADPreRoll && p.preRollCount > 0 {
 		preFrames := p.collectPreRollLocked()
@@ -733,9 +742,9 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 			framePCM := p.dspBuf[:nSamp]
 			copy(framePCM, pf.pcm[:nSamp])
 			if isTwoStage && isVoiceChannel {
-				twoStage.ProcessPostVAD(framePCM, pf.chans, true, speechProb, p.noiseFloorDB)
+				twoStage.ProcessPostVAD(framePCM, pf.chans, true, pf.speechProb, p.noiseFloorDB)
 			}
-			p.applyInputGainAndSoftClipLocked(framePCM, pf.chans, denoised)
+			p.applyInputGainAndSoftClipLocked(framePCM, pf.chans, needFinalSoftClip)
 			if fadeInPending {
 				framePCM = p.copyWithFadeInLocked(framePCM, pf.chans)
 				fadeInPending = false
@@ -751,14 +760,14 @@ func (p *TXProcessor) ProcessFrame(pcm []float32, inputChannels int, now time.Ti
 
 	// Stage 5: Apply post-VAD dynamics + user input gain + peak soft-clip + fade envelopes, then Opus encode.
 	curPCM := pcm
-	needCopy := (isTwoStage && isVoiceChannel) || p.inputGainDB != 0 || denoised
+	needCopy := (isTwoStage && isVoiceChannel) || p.inputGainDB != 0 || needFinalSoftClip
 	if needCopy {
 		curPCM = p.dspBuf[:wantSamples]
 		copy(curPCM, pcm[:wantSamples])
 		if isTwoStage && isVoiceChannel {
 			twoStage.ProcessPostVAD(curPCM, inputChannels, true, speechProb, p.noiseFloorDB)
 		}
-		p.applyInputGainAndSoftClipLocked(curPCM, inputChannels, denoised)
+		p.applyInputGainAndSoftClipLocked(curPCM, inputChannels, needFinalSoftClip)
 	}
 	switch {
 	case fadeInPending && fadeOutTail:
@@ -937,15 +946,16 @@ func (p *TXProcessor) updateNoiseFloorLocked(rmsDB, speechProb float64, denoised
 	p.noiseFloorDB = clampFloat64(p.noiseFloorDB, minClamp, -35.0)
 }
 
-func (p *TXProcessor) applyInputGainAndSoftClipLocked(pcm []float32, chans int, denoised bool) {
+func (p *TXProcessor) applyInputGainAndSoftClipLocked(pcm []float32, chans int, needSoftClip bool) {
 	if p.inputGainDB != 0 {
 		g := float32(p.inputGainLin)
 		for i := range pcm {
 			pcm[i] *= g
 		}
 	}
-	// Guard against near-full-scale clipping from user input gain or RNNoise STFT synthesis overshoot.
-	if p.inputGainDB > 0 || denoised {
+	// Guard against near-full-scale clipping from user input gain or RNNoise STFT synthesis overshoot
+	// without running a redundant second soft-clipper when ProcessPostVAD already clipped.
+	if p.inputGainDB > 0 || needSoftClip {
 		codec.SoftClipFloat32(pcm, chans, p.outClipState[:chans])
 	}
 }
@@ -972,7 +982,7 @@ func (p *TXProcessor) computeFrameStepLocked(now time.Time) time.Duration {
 	return codec.FrameDuration
 }
 
-func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB float64) {
+func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB, speechProb float64) {
 	if p.preRollCap == 0 {
 		return
 	}
@@ -988,6 +998,7 @@ func (p *TXProcessor) pushPreRollLocked(pcm []float32, chans int, rmsDB float64)
 	copy(p.preRoll[slotIdx].pcm[:n], pcm[:n])
 	p.preRoll[slotIdx].chans = chans
 	p.preRoll[slotIdx].rmsDB = rmsDB
+	p.preRoll[slotIdx].speechProb = speechProb
 }
 
 func (p *TXProcessor) collectPreRollLocked() []preRollSlot {

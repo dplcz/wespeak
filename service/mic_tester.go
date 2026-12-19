@@ -197,6 +197,7 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 	pcmBuf := make([]float32, frameSize*chans)
 	decMono := make([]float32, audio.DefaultFrameSize)
 	var playBuf []float32
+	var loopbackClipState [2]float32
 	if mt.playStream != nil {
 		pChans := mt.playStream.Channels()
 		if pChans <= 0 {
@@ -279,7 +280,7 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 				}
 				limit := min(n, len(playBuf)/pChans)
 				for i := 0; i < limit; i++ {
-					s := float32(math.Tanh(float64(decMono[i] * vol)))
+					s := decMono[i] * vol
 					if pChans == 2 {
 						playBuf[i*2] = s
 						playBuf[i*2+1] = s
@@ -289,6 +290,20 @@ func (a *App) runMicTestLoop(ctx context.Context, mt *micTester) {
 				}
 				for i := limit * pChans; i < len(playBuf); i++ {
 					playBuf[i] = 0
+				}
+				// Use Opus's stateful soft-clipper (linear below full scale, matching Mixer.MixFrame)
+				// instead of nonlinear tanh compression that distorts normal-to-loud speech.
+				if pChans == 1 || pChans == 2 {
+					codec.SoftClipFloat32(playBuf, pChans, loopbackClipState[:pChans])
+				}
+				for i, v := range playBuf {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+						playBuf[i] = 0
+					} else if v > 1.0 {
+						playBuf[i] = 1.0
+					} else if v < -1.0 {
+						playBuf[i] = -1.0
+					}
 				}
 				_ = mt.playStream.WriteFrame(playBuf)
 			}
