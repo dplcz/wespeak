@@ -35,6 +35,44 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/ts3cli" ./cmd/ts3cli
           sh scripts/build-macos.sh
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/ts3gui
+      - name: Verify Core Audio on virtual loopback device (BlackHole)
+        continue-on-error: true
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 3
+          WESPEAK_COREAUDIO_TEST_DEVICE="BlackHole 2ch" go test -v -count=1 -timeout=60s -run '^TestCoreAudioLoopback$' ./voice/audio
+      - name: Smoke-launch app bundle and inspect linked frameworks
+        continue-on-error: true
+        run: |
+          otool -L dist/WeSpeak.app/Contents/MacOS/WeSpeak
+          dist/WeSpeak.app/Contents/MacOS/WeSpeak > "$RUNNER_TEMP/wespeak-macos.log" 2>&1 &
+          app_pid=$!
+          sleep 3
+          if kill -0 "$app_pid" 2>/dev/null; then
+            echo "WeSpeak.app stayed alive for 3s (pid $app_pid)"
+            kill "$app_pid" 2>/dev/null || true
+            wait "$app_pid" 2>/dev/null || true
+          else
+            wait "$app_pid"
+            status=$?
+            echo "WeSpeak.app exited early with status $status"
+            cat "$RUNNER_TEMP/wespeak-macos.log"
+            exit "$status"
+          fi
+          cat "$RUNNER_TEMP/wespeak-macos.log"
+      - name: Package and upload macOS app bundle artifact
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/WeSpeak.app "$RUNNER_TEMP/WeSpeak-macos-arm64.zip"
+      - name: Upload macOS app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeSpeak-macos-arm64
+          path: ${{ runner.temp }}/WeSpeak-macos-arm64.zip
+          retention-days: 14
 
   test-and-build:
     name: Test & Build (Windows)

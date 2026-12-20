@@ -11,9 +11,18 @@ esac
 root="dist/linux-$arch"
 icon="share/icons/hicolor/256x256/apps/wespeak.png"
 entry="share/applications/WeSpeak.desktop"
+version=${VERSION:-}
+ldflags="-s -w"
+if [ -n "$version" ]; then
+    ldflags="$ldflags -X ts3client/service.BuildVersion=$version"
+fi
+if commit=$(git rev-parse --short HEAD 2>/dev/null) && [ -n "$commit" ]; then
+    ldflags="$ldflags -X ts3client/service.BuildCommit=$commit"
+fi
+
 mkdir -p "$root/bin" "$root/share/applications"
 export CGO_ENABLED=0
-GOOS=linux GOARCH="$arch" go build -trimpath -o "$root/bin/WeSpeak" ./cmd/ts3gui
+GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="$ldflags" -o "$root/bin/WeSpeak" ./cmd/ts3gui
 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/ts3gui/winres/gen_icon.go "$root/$icon"
 cp assets/WeSpeak.desktop "$root/$entry"
 mkdir -p "$root/share/doc/wespeak"

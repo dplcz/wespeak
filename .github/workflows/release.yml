@@ -6,15 +6,15 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build & Publish Release
+  build-windows:
+    name: Build Windows GUI & cross-platform CLI
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
@@ -76,6 +76,102 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "tar failed for $($t.GOOS)/$($t.GOARCH)" }
             }
           }
+
+      - name: Upload Windows & CLI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS GUI (.app)
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and ad-hoc sign WeSpeak.app
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release
+          sh scripts/build-macos.sh arm64
+          ditto -c -k --sequesterRsrc --keepParent dist/WeSpeak.app "release/WeSpeak-${VERSION}-macos-arm64.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux GUI (tar.gz)
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and package Linux GUI
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release
+          sh scripts/build-linux.sh amd64
+          cp dist/WeSpeak-linux-amd64.tar.gz "release/WeSpeak-${VERSION}-linux-amd64.tar.gz"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: Sign Manifest & Publish Release
+    needs: [build-windows, build-macos, build-linux]
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
       - name: Generate & sign latest.json manifest
         shell: pwsh
         env:

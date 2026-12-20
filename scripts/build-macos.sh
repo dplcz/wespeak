@@ -28,6 +28,21 @@ if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" 
     exit 1
 fi
 
+version=${VERSION:-}
+short_ver=0.0.0
+ldflags="-s -w"
+if [ -n "$version" ]; then
+    ldflags="$ldflags -X ts3client/service.BuildVersion=$version"
+    clean_ver=${version#v}
+    candidate=${clean_ver%%-*}
+    if printf '%s\n' "$candidate" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$'; then
+        short_ver=$candidate
+    fi
+fi
+if commit=$(git rev-parse --short HEAD 2>/dev/null) && [ -n "$commit" ]; then
+    ldflags="$ldflags -X ts3client/service.BuildCommit=$commit"
+fi
+
 mkdir -p "$app/Contents/MacOS"
 cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -39,7 +54,7 @@ cat > "$plist" <<EOF
     <key>CFBundleExecutable</key><string>WeSpeak</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>CFBundleShortVersionString</key><string>$short_ver</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>WeSpeak 使用麦克风进行语音通话和本地试麦。</string>
@@ -47,7 +62,7 @@ cat > "$plist" <<EOF
 </plist>
 EOF
 plutil -lint "$plist"
-CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -o "$binary" ./cmd/ts3gui
+CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags="$ldflags" -o "$binary" ./cmd/ts3gui
 
 entitlements=$(mktemp -t wespeak-entitlements)
 trap 'rm -f "$entitlements"' EXIT
