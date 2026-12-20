@@ -84,7 +84,7 @@
 | FEAT-001 | `client` / `service` / `cmd/ts3gui` / `cmd/ts3cli` | `P2` | 支持已连接后在线兑换权限密钥（接入 `tokenuse` / `privilegekeyuse` 与 `virtualserver_ask_for_privilegekey` 自动弹窗提示） | `全平台` | `-` | `-` | `未完成` | 当前已支持连接时通过 `client_default_token` 携带密钥；协议结构与 `book.AskForPrivilegekey` 已就绪，仅缺上层接线与 UI |
 | FEAT-002 | `voice/audio` / `cmd/ts3gui` | `P1` | 原生 macOS 音频后端（Core Audio + Audio Queue）、Quartz 全局按住说话与临时签名 `.app` 构建 | `macOS` | `feat/macos-linux-audio-ptt` → `main` | `352fd40`<br>`5da37ed`<br>`c370c1d` (PR #11)<br>`71f6dca` (`v0.2.0-rc.1`) | `待测试` | 已通过 CI 离线渲染与签名校验；缺真机验证麦克风/输入监控 TCC 弹窗、Metal UI、耳返、设备热插拔与蓝牙耳机切换 |
 | FEAT-003 | `voice/audio` / `voice/btaudio` / `cmd/ts3gui` | `P1` | 原生 Linux 音频后端（PulseAudio/PipeWire）、X11/Wayland Portal 按住说话与 BlueZ 手机蓝牙音频接收 | `Linux` | `feat/macos-linux-audio-ptt` → `main` | `74ad2b8`<br>`25af3bd`<br>`71c2f79`<br>`c370c1d` (PR #11) | `已完成` | Linux 实机主流程已测试通过；实体手机蓝牙 A2DP 播放与各发行版 Wayland 弹窗表现可按需补充记录 |
-| FEAT-004 | `cmd/ts3android` / `voice/audio` | `P2` | Android 平台接入（升级 `egoist/mygo`、新增 AAudio 原生音频后端、Kotlin 前台通话保活与触控 UI） | `Android` | `main`（草案） | `0b02052` | `未完成` | 方案见 [ANDROID_INTEGRATION_PLAN.md](ANDROID_INTEGRATION_PLAN.md)；实施前需先在独立分支完成 `mygo` 升级与桌面回归 |
+| FEAT-004 | `cmd/ts3android` / `internal/gui` / `voice/audio` | `P2` | Android 平台接入（当前采用加速路径：先基于 `egoist/mygo v0.11.1` 抽离 `internal/gui/`、隔离桌面专属能力并接入最小 `androidvoice` 插件以跑通 Phase A1 最小 APK；后续推进 AAudio 原生音频、Kotlin 前台保活与触控 UI） | `Android` | `main`（草案） | `0b02052` | `未完成` | 方案见 [ANDROID_INTEGRATION_PLAN.md](ANDROID_INTEGRATION_PLAN.md)；Phase A1 与 `TASK-006`（`mygo v1.0` 大版本迁移）解耦，先在 `v0.11.1` 验证构建链与真机冒烟；注：`v0.11.1` 暂不含 `mygo.PresentSheet`、`android.gradle.mirror` 及 1.0 阶段 Android 体验修复 |
 | FEAT-005 | `protocol` / `service` / `cmd/ts3gui` | `P3` | M7 远期扩展：TCP 文件与头像传输（端口 `30033`）、频道与权限管理 UI、多会话并发与语音焦点切换、AEC 回声消除、外部音效包 | `全平台` | `-` | `-` | `已搁置` | 规划详见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)，按实际需求拆分为独立 `FEAT` 条目后再启动 |
 
 ---
@@ -98,6 +98,7 @@
 | TASK-003 | `scripts` / `release` | `P2` | 评估并接入 macOS Developer ID 代码签名与 Apple 公证流程，消除 Gatekeeper 拦截提示 | `macOS` | `-` | `-` | `未完成` | 当前 `scripts/build-macos.sh` 仅做本地临时签名（`codesign --sign -`）；需 Apple Developer 账号与 CI Secrets |
 | TASK-004 | `service` / `scripts` | `P2` | 扩展应用内更新清单 `latest.json` 与自更新适配至 macOS / Linux（当前仅收录 `windows-amd64`） | `macOS` / `Linux` | `-` | `-` | `未完成` | 需同步调整 `scripts/release_manifest.go` 与 `service/update_service.go` |
 | TASK-005 | `ci` / `release` | `P1` | 新增 macOS `TestCoreAudioLoopback`（BlackHole）、`.app` Artifact 上传、可选 `VERSION` 注入及三端 GUI 自动发布流水线 | `CI` / `全平台` | `main` | `71f6dca` | `已完成` | 所有 CI 任务已通过，已推送 `v0.2.0-rc.1` 触发预发布构建 |
+| TASK-006 | `cmd/ts3gui` / `internal/gui` / `ci` | `P2` | `egoist/mygo` 框架大版本迁移（`v0.11.1` → `v1.0.0-beta.14+` / `v1.0`）：从立即模式 `*ui.Context` + `win.Invalidate()` 重构至 Retained 树 + `ui.Signal` + `style` 属性，同步将 Linux 构建/CI 升级至 GTK 4 + Vulkan 并启用 `-tags mygo_nowebview` | `全平台` / `CI` | `-` | `-` | `未完成` | 与 `FEAT-004` Phase A1 加速路径解耦，独立分支实施：`mygo migrate-ui -write` 批量改写 + 手工处理根视图 `Revision` Signal、焦点/热键捕获、双向绑定控件与 `Tester` 测试；完成后可为 Android 解锁 `mygo.PresentSheet`、`VelocityTracker`/TalkBack 修复及 `android.gradle.mirror` |
 
 ---
 
