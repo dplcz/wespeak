@@ -134,7 +134,7 @@ func (s *AppStore) ConnectQuick() {
 		tok := strings.TrimSpace(s.QuickConnect.DefaultToken)
 		req.DefaultToken = &tok
 	}
-	s.connectAsync(req, true, "")
+	s.connectAsync(req, true, "", 0, "")
 }
 
 // ConnectBookmark starts an async connection using a saved bookmark ID or name.
@@ -145,7 +145,7 @@ func (s *AppStore) ConnectBookmark(idOrName string) {
 		AutoReconnect:    &autoRec,
 	}
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false, "")
+	s.connectAsync(req, false, "", 0, "")
 }
 
 // SelectSessionTab focuses an existing server tab (connected or retained disconnected).
@@ -194,8 +194,20 @@ func (s *AppStore) ReconnectSessionTab(sessionID string) {
 		s.QuickConnectModalOpen = true
 		return
 	}
+	var restoreChannelID uint64
+	var restoreChannelPw string
+	if sess.OwnChannelID != 0 {
+		restoreChannelID = sess.OwnChannelID
+		chPath := fmt.Sprintf("/%d", sess.OwnChannelID)
+		req.DefaultChannel = &chPath
+		if pw, ok := sess.LastChannelPasswords[sess.OwnChannelID]; ok && pw != "" {
+			restoreChannelPw = pw
+			pwCopy := pw
+			req.ChannelPassword = &pwCopy
+		}
+	}
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false, sessionID)
+	s.connectAsync(req, false, sessionID, restoreChannelID, restoreChannelPw)
 }
 
 // DisconnectSessionTab disconnects the specified server tab manually without closing or removing
@@ -335,7 +347,7 @@ func (s *AppStore) findMatchingDisconnectedTab(req service.ConnectReq) string {
 	return ""
 }
 
-func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string) {
+func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string, restoreChannelID uint64, restoreChannelPw string) {
 	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
 	}
@@ -428,6 +440,23 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		resp, err := s.App.Connection.Connect(ctx, req)
+		if err == nil && restoreChannelID != 0 {
+			treeCtx, treeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			tree, terr := s.App.Channel.GetTree(treeCtx, service.GetChannelTreeReq{SessionID: resp.SessionID})
+			treeCancel()
+			if terr == nil {
+				exists, curChID := findChannelAndOwn(tree.Tree, restoreChannelID, tree.OwnClientID)
+				if exists && curChID != restoreChannelID {
+					joinCtx, joinCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_, _ = s.App.Channel.Join(joinCtx, service.JoinChannelReq{
+						SessionID: resp.SessionID,
+						ChannelID: restoreChannelID,
+						Password:  restoreChannelPw,
+					})
+					joinCancel()
+				}
+			}
+		}
 		s.DispatchUI(func() {
 			s.DefaultSession.Connecting = false
 			s.DefaultSession.State = service.ConnectionStateDisconnected
@@ -463,7 +492,17 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			s.PendingReplaceTabID = ""
 			// If reconnecting to a server that already has a retained disconnected tab, reuse its tab slot.
 			if replaceTabID != "" && replaceTabID != resp.SessionID {
-				if _, stillOld := s.Sessions[replaceTabID]; stillOld {
+				if oldSess, stillOld := s.Sessions[replaceTabID]; stillOld {
+					if oldSess != nil && len(oldSess.LastChannelPasswords) > 0 {
+						if sess.LastChannelPasswords == nil {
+							sess.LastChannelPasswords = make(map[uint64]string, len(oldSess.LastChannelPasswords))
+						}
+						for chID, pw := range oldSess.LastChannelPasswords {
+							if _, exists := sess.LastChannelPasswords[chID]; !exists {
+								sess.LastChannelPasswords[chID] = pw
+							}
+						}
+					}
 					s.replaceSessionTabID(replaceTabID, resp.SessionID)
 				}
 			}
@@ -630,6 +669,14 @@ func (s *AppStore) JoinChannel(channelID uint64, password string) {
 				s.ChannelPasswordModal.Error = ""
 			}
 			cur.OwnChannelID = channelID
+			if cur.LastChannelPasswords == nil {
+				cur.LastChannelPasswords = make(map[uint64]string)
+			}
+			if password != "" {
+				cur.LastChannelPasswords[channelID] = password
+			} else {
+				delete(cur.LastChannelPasswords, channelID)
+			}
 			s.RefreshVoiceStatus()
 			s.RefreshChannelTree()
 		})
@@ -1687,17 +1734,18 @@ func (s *AppStore) DeleteBookmark(id string) {
 	}()
 }
 
-// IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
-func (s *AppStore) IsCurrentServerBookmarked() bool {
+func (s *AppStore) matchingBookmarksForCurrentServer() []service.BookmarkDTO {
 	if !s.IsConnected() {
-		return false
+		return nil
 	}
 	sess := s.Session()
 	sessHost, sessPort := splitHostPort(sess.Address)
 	sessHost = strings.TrimSuffix(strings.TrimPrefix(sessHost, "["), "]")
+	var matches []service.BookmarkDTO
 	for _, bm := range s.Bookmarks {
 		if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
-			return true
+			matches = append(matches, bm)
+			continue
 		}
 		if sessHost == "" {
 			continue
@@ -1708,10 +1756,77 @@ func (s *AppStore) IsCurrentServerBookmarked() bool {
 			bmPort = 9987
 		}
 		if strings.EqualFold(bmHost, sessHost) && bmPort == sessPort {
-			return true
+			matches = append(matches, bm)
 		}
 	}
-	return false
+	return matches
+}
+
+// IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
+func (s *AppStore) IsCurrentServerBookmarked() bool {
+	return len(s.matchingBookmarksForCurrentServer()) > 0
+}
+
+// ToggleCurrentServerBookmark bookmarks the active server or removes matching bookmarks if already saved.
+func (s *AppStore) ToggleCurrentServerBookmark() {
+	if !s.IsConnected() {
+		return
+	}
+	matches := s.matchingBookmarksForCurrentServer()
+	if len(matches) == 0 {
+		s.SaveCurrentServerAsBookmark()
+		return
+	}
+	sessID := s.ActiveSessionID
+	ids := make([]string, 0, len(matches))
+	for _, bm := range matches {
+		ids = append(ids, bm.ID)
+	}
+	go func() {
+		var firstErr error
+		deleted := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if _, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id}); err != nil {
+				if service.CodeOf(err) == service.ErrCodeNotFound {
+					deleted[id] = true
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			deleted[id] = true
+		}
+		s.DispatchUI(func() {
+			if len(deleted) > 0 {
+				s.Bookmarks = slices.DeleteFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool {
+					return deleted[bm.ID]
+				})
+				if cur, ok := s.Sessions[sessID]; ok && cur != nil && deleted[cur.BookmarkID] {
+					cur.BookmarkID = ""
+					cur.BookmarkName = ""
+					if cur.ConnectReq != nil && cur.ConnectReq.BookmarkIDOrName != "" {
+						reqCopy := *cur.ConnectReq
+						reqCopy.BookmarkIDOrName = ""
+						if reqCopy.Address == "" {
+							reqCopy.Address = cur.Address
+						}
+						cur.ConnectReq = &reqCopy
+					}
+				}
+			}
+			if firstErr != nil && len(deleted) == 0 {
+				s.PushErrorToast(firstErr)
+			} else if firstErr != nil {
+				s.PushErrorToast(firstErr)
+				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
+			} else {
+				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
+			}
+			s.RefreshBookmarks()
+		})
+	}()
 }
 
 // SaveCurrentServerAsBookmark saves the active connected server into bookmarks.
@@ -2172,6 +2287,29 @@ func (s *AppStore) Shutdown() {
 	}
 	_, _ = s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
 	_ = SaveGUIPrefs(s.App.ConfigDir(), s.Prefs)
+}
+
+func findChannelAndOwn(nodes []service.ChannelTreeNodeDTO, targetChID uint64, ownClientID uint16) (bool, uint64) {
+	var found bool
+	var ownChID uint64
+	var walk func(list []service.ChannelTreeNodeDTO)
+	walk = func(list []service.ChannelTreeNodeDTO) {
+		for _, node := range list {
+			if node.Channel.ID == targetChID {
+				found = true
+			}
+			for _, cl := range node.Clients {
+				if ownClientID != 0 && cl.ID == ownClientID {
+					ownChID = node.Channel.ID
+				}
+			}
+			if len(node.Children) > 0 {
+				walk(node.Children)
+			}
+		}
+	}
+	walk(nodes)
+	return found, ownChID
 }
 
 func splitHostPort(addr string) (string, uint16) {

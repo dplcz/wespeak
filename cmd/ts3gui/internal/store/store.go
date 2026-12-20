@@ -103,9 +103,10 @@ type SessionState struct {
 	BookmarkID       string
 	BookmarkName     string
 	ConnectReq       *service.ConnectReq
-	OwnClientID      uint16
-	OwnChannelID     uint64
-	JoiningChannelID uint64
+	OwnClientID          uint16
+	OwnChannelID         uint64
+	JoiningChannelID     uint64
+	LastChannelPasswords map[uint64]string // memory-only cache for manual reconnect into locked channels
 	Revision         uint64
 	ReadyAt          time.Time
 
@@ -189,7 +190,8 @@ func NewSessionState() *SessionState {
 		ClientsByCh:        make(map[uint64][]service.ClientDTO),
 		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
 		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
-		Talkers:            make(map[uint16]TalkerState),
+		Talkers:              make(map[uint16]TalkerState),
+		LastChannelPasswords: make(map[uint64]string),
 		TreeCollapsed:      make(map[uint64]bool),
 		TreeSelectedRow:    -1,
 		FilterSelectedRow:  -1,

@@ -104,7 +104,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			isBookmarked := isConnected && st.IsCurrentServerBookmarked()
 			starTip := "收藏当前服务器"
 			if isBookmarked {
-				starTip = "已收藏"
+				starTip = "取消收藏"
 			}
 			starBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
 				Disabled(!isConnected).Tooltip(starTip).Label(starTip)
@@ -126,7 +126,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 				ui.Icon(c, starIcon).Size(14, 14).TextColor(starIconColor)
 			})
 			if isConnected && starBtn.Clicked() {
-				st.SaveCurrentServerAsBookmark()
+				st.ToggleCurrentServerBookmark()
 			}
 
 			discTip := "断开当前连接"

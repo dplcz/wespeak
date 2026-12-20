@@ -281,7 +281,14 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if !ok || s.IsSessionClosed(p.SessionID) {
 			return
 		}
-		sess := s.SessionByID(p.SessionID)
+		// Avoid creating a ghost disconnected tab if a new connection fails before becoming ready.
+		sess, exists := s.Sessions[p.SessionID]
+		if !exists {
+			if p.NewState != service.ConnectionStateConnected && p.NewState != service.ConnectionStateReconnecting {
+				return
+			}
+			sess = s.SessionByID(p.SessionID)
+		}
 		if p.SessionID != "" && p.NewState != service.ConnectionStateDisconnected {
 			s.ActiveSessionID = p.SessionID
 		}
@@ -356,7 +363,18 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			s.notifyTrayDirty()
 			return
 		}
-		sess := s.SessionByID(p.SessionID)
+		sess, exists := s.Sessions[p.SessionID]
+		if !exists {
+			if !p.WillReconnect {
+				if p.Voluntary {
+					s.PlayCue(sounds.CueDisconnected)
+				}
+				s.stopStatsPolling()
+				s.notifyTrayDirty()
+				return
+			}
+			sess = s.SessionByID(p.SessionID)
+		}
 		if p.WillReconnect {
 			sess.State = service.ConnectionStateReconnecting
 			sess.StatusBanner = "连接意外中断，正在准备自动重连…"

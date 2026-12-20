@@ -218,6 +218,20 @@ func TestAppStoreAndEventBridgeEndToEndWithMockServer(t *testing.T) {
 	waitUntil("input muted and bookmark saved", func() bool {
 		return st.Voice.InputMuted && len(st.Bookmarks) >= 1 && st.IsCurrentServerBookmarked()
 	})
+	// Toggle star off removes the bookmark and restores hollow star state.
+	uiMu.Lock()
+	st.ToggleCurrentServerBookmark()
+	uiMu.Unlock()
+	waitUntil("bookmark removed by toggle", func() bool {
+		return !st.IsCurrentServerBookmarked() && len(st.Bookmarks) == 0
+	})
+	// Toggle star back on saves again.
+	uiMu.Lock()
+	st.ToggleCurrentServerBookmark()
+	uiMu.Unlock()
+	waitUntil("bookmark restored by toggle", func() bool {
+		return st.IsCurrentServerBookmarked() && len(st.Bookmarks) == 1
+	})
 
 	// 6. Disconnect cleanly.
 	uiMu.Lock()

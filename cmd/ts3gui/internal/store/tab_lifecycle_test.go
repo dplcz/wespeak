@@ -200,8 +200,31 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 			st.Session().BytesSentTotal > 0 && st.Session().BytesRecvTotal > 0
 	})
 
+	// Ensure we test moving to a different channel before manual disconnect.
+	var targetChID uint64
+	uiMu.Lock()
+	for id := range st.Session().ChannelsByID {
+		if id != st.Session().OwnChannelID && id != 0 {
+			ch := st.Session().ChannelsByID[id]
+			if !ch.HasPassword {
+				targetChID = id
+				break
+			}
+		}
+	}
+	uiMu.Unlock()
+	if targetChID != 0 {
+		uiMu.Lock()
+		st.JoinChannel(targetChID, "")
+		uiMu.Unlock()
+		waitUntil("joined target channel before disconnect", func() bool {
+			return st.Session().OwnChannelID == targetChID
+		})
+	}
+
 	uiMu.Lock()
 	sessID := st.ActiveSessionID
+	prevChID := st.Session().OwnChannelID
 	serverTitle := st.Session().DisplayTitle()
 	st.DisconnectSessionTab(sessID)
 	uiMu.Unlock()
@@ -222,14 +245,66 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 		t.Fatalf("expected backend disconnected after DisconnectSessionTab, got (%+v, %v)", resp, err)
 	}
 
-	// Reconnecting from the retained tab succeeds in-place without duplicating tabs.
+	// Reconnecting from the retained tab succeeds in-place without duplicating tabs
+	// and restores the channel the user occupied before disconnecting.
 	uiMu.Lock()
 	st.ReconnectSessionTab(sessID)
 	uiMu.Unlock()
 
 	waitUntil("reconnected retained tab in place", func() bool {
-		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 1
+		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 1 &&
+			(prevChID == 0 || st.Session().OwnChannelID == prevChID)
 	})
+}
+
+func TestFailedConnectDoesNotCreateGhostTab(t *testing.T) {
+	mockAudio := ts3mock.NewAudioDeviceManager()
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: mockAudio,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	st := NewAppStore(app)
+	defer st.WaitPrefs()
+
+	const ghostID = "sess-failed-connect"
+	st.ApplyEvent(service.Event{
+		Name:      service.EventConnectionStateChanged,
+		SessionID: ghostID,
+		Payload: service.ConnectionStateChangedEvent{
+			SessionID: ghostID,
+			OldState:  service.ConnectionStateDisconnected,
+			NewState:  service.ConnectionStateConnecting,
+		},
+	})
+	st.ApplyEvent(service.Event{
+		Name:      service.EventConnectionStateChanged,
+		SessionID: ghostID,
+		Payload: service.ConnectionStateChangedEvent{
+			SessionID: ghostID,
+			OldState:  service.ConnectionStateConnecting,
+			NewState:  service.ConnectionStateDisconnected,
+		},
+	})
+	st.ApplyEvent(service.Event{
+		Name:      service.EventDisconnected,
+		SessionID: ghostID,
+		Payload: service.DisconnectedEvent{
+			SessionID:     ghostID,
+			WillReconnect: false,
+		},
+	})
+
+	if tabs := st.SessionTabs(); len(tabs) != 0 {
+		t.Fatalf("expected 0 tabs after failed connect events, got %d", len(tabs))
+	}
+	if st.ActiveSessionID != "" {
+		t.Fatalf("expected empty ActiveSessionID after failed connect, got %q", st.ActiveSessionID)
+	}
 }
 
 func TestAutoReconnectResetsPerTabTrafficBytes(t *testing.T) {
