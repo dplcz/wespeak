@@ -1,0 +1,349 @@
+# WeSpeak Android 平台接入设计方案
+
+> **文档状态**：草案（Draft）  
+> **适用基线**：`main` 分支（基于 `v0.1.2+` 及 PR #11 跨平台音频架构）  
+> **目标平台**：Android 8.0+（`minSdk = 26`，主推 `arm64-v8a`，可选 `armeabi-v7a` / `x86_64`）  
+> **核心策略**：复用 100% 现有纯 Go 协议/语音/状态/服务层，通过 `egoist/mygo` 移动端构建链 + AAudio 原生音频后端 + 薄 Kotlin 系统插件实现完整 VoIP 客户端。
+
+---
+
+## 1. 背景与设计目标
+
+WeSpeak 目前已完成 Windows、macOS、Linux 三端桌面架构与原生音频/热键隔离。受益于严格的单向分层设计（`protocol/` → `transport/` → `book/` → `voice/` → `client/` → `service/` → `cmd/ts3gui/`）与 `cmd/ts3gui/contract_test.go` 的 AST 零耦合门禁，项目向 Android 平台扩展具备极佳基础：
+
+1. **核心协议与媒体管线 100% 纯 Go**：UDP 传输、握手加密、QuickLZ、状态镜像、`gopus`（Opus 编解码）、`rnnoise-go`（神经降噪）、自适应 Jitter Buffer 与多路混音器无需任何第三方 C 库交叉编译。
+2. **平台相关逻辑已通过 `//go:build` 隔离**：`voice/audio/`、`voice/btaudio/`、`cmd/ts3gui/internal/desktop/` 的桌面实现均已显式排除 `!android`，非支持平台自动编译回退至 stub。
+3. **UI 框架原生支持移动端**：项目采用的 `github.com/egoist/mygo` 具备完整的 Android 打包链（Gradle Host + NDK `libmygo.so`）、`ui/mobile` 触控组件库及 `mygo-plugin.json` 原生 Kotlin 插件注入机制。
+
+### 1.1 非目标（Non-Goals）
+- 不支持 Android 8.0（API 26）以下系统（放弃过时的 OpenSL ES，统一基于 AAudio）。
+- 不在 Android 端移植“手机蓝牙音频接收（A2DP Sink）”功能（该功能定位为将电脑模拟为手机蓝牙音箱）。
+- 不破坏桌面端（Windows / macOS / Linux）继续保持 `CGO_ENABLED=0` 零 CGO 构建的现有工程约束。
+
+---
+
+## 2. 总体架构与模块复用评估
+
+### 2.1 Android 运行时分层架构
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    Android Host (MyGo Gradle / Kotlin)                  │
+│  MainActivity (SurfaceView / GPU 渲染)  │  wespeak_android 插件 (Kotlin) │
+│  • 生命周期 / SafeArea / 软键盘 / 返回键 │  • ForegroundService (通话保活) │
+│  • mygo.Native("wespeak_android") 桥接  │  • AudioManager 路由/焦点/来电  │
+│  • Android 私有 filesDir 注入           │  • 运行时权限 (麦克风/通知/蓝牙)│
+└──────────────────────────┬───────────────────────────┬──────────────────┘
+                           │ JNI / libmygo.so          │ purego / NDK C API
+                           ▼                           ▼
+┌──────────────────────────────────────────┐  ┌───────────────────────────┐
+│        表现层 (cmd/ts3gui 共享层)         │  │   voice/audio (Android)   │
+│  • internal/views/mobile/ (竖屏触控 UI)   │  │  • aaudio_android.go      │
+│  • internal/store/ (100% 复用状态与桥接)  │  │  • 复用 audioqueue.go     │
+│  • 屏蔽托盘 / 全局热键 / 桌面自重启更新   │  │    (queueDriver + SPSC)   │
+└──────────────────────────┬───────────────┘  └─────────────┬─────────────┘
+                           │ 仅依赖 service/ DTO 与事件总线   │
+                           ▼                                │
+┌───────────────────────────────────────────────────────────┴─────────────┐
+│                   service/ 门面层 (100% 复用，冻结契约)                   │
+│  App │ Connection │ Channel │ Chat │ Voice │ Identity │ Bookmark │ Audio │
+└──────────────────────────┬──────────────────────────────────────────────┘
+                           ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│             核心纯 Go 层 (100% 复用，无平台改动)                          │
+│  client/ │ book/ │ voice/codec (gopus) │ voice/pipeline (RNNoise/Mixer) │
+│  transport/ │ protocol/ │ internal/ │ storage/ (仅适配默认配置目录)       │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.2 各包兼容性与改动矩阵
+
+| 模块路径 | 当前状态 | Android 改造策略 | 改动量 |
+| :--- | :--- | :--- | :---: |
+| `protocol/` `transport/` `internal/` `book/` `client/` | 100% 纯 Go | **零改动**（仅需在网络切换回调时触发 `client` 现有重连入口） | 无 |
+| `voice/codec/` `voice/pipeline/` | 100% 纯 Go（Opus / RNNoise / Jitter / Mixer） | **零改动**（运行期可按配置动态开关 RNNoise 以控制移动端功耗） | 极低 |
+| `voice/audio/` | Win WASAPI / macOS CoreAudio / Linux `libpulse`；Android 走 `stub_other.go` | 新增 `aaudio_android.go` + 设备路由桥接，复用 `audioqueue.go` 与 `convert.go`，调整 `stub_other.go` 构建标签 | **高** |
+| `voice/btaudio/` | 已含 `//go:build !windows && (!linux || android)` 占位 | **零改动**（保持 `Supported() == false`，UI 自动隐藏） | 无 |
+| `storage/` | 默认 `<exe>/data`，回退 `os.UserConfigDir()` | 新增 Android 路径解析（优先 `Context.filesDir` / `TS3CLIENT_CONFIG_DIR`），避免尝试写入系统只读目录 | 低 |
+| `service/` | 零 UI 依赖；`UpdateService` 面向桌面二进制替换 | `UpdateService` 在 Android 下固定 `CanSelfUpdate = false`，屏蔽 `Apply` 替换二进制，改为返回发布页 / APK 下载信息 | 低 |
+| `cmd/ts3gui/internal/store/` | 纯 Go `AppStore` + `EventBridge` + `GUIPrefs` | 复用 95%+，增补移动端音频路由状态、通话前后台状态及跳过桌面配置目录迁移 | 低 |
+| `cmd/ts3gui/internal/desktop/` | 托盘 / 全局热键 / 内存裁剪 | `holdkey_other.go` 已隔离；为 `tray.go`、`shortcuts.go` 增补 `!android` 隔离或空实现 | 低 |
+| `cmd/ts3gui/internal/views/` | 桌面 5 视图（三栏工作区 + 自定义标题栏） | 新增 `views/mobile/` 竖屏自适应布局（底部导航、触控 PTT、Sheet 详情栏、SafeArea） | **高** |
+| 构建与插件层（新增） | 仅桌面脚本（`build-windows/macos/linux`） | 升级 `egoist/mygo`、新增移动端入口/配置 `mygo.json`、`internal/androidvoice/` 插件（Kotlin + `mygo-plugin.json`）与 `scripts/build-android.sh` | **中** |
+
+---
+
+## 3. 核心技术方案详述
+
+### 3.1 MyGo 框架升级与工程构建组织
+
+#### 3.1.1 框架版本升级
+当前 `go.mod` 锁定 `github.com/egoist/mygo v0.11.1`。为获取完善的 Android 宿主、TalkBack 辅助功能、底部弹窗 `mygo.PresentSheet`、`ui/mobile` 组件修复、Gradle 镜像配置及自定义插件支持，建议先将 `egoist/mygo` 升级至 **`v1.0.0-beta.14` 及以上**（或后续 `v1.0.0` 正式版）。
+- 升级前在独立分支运行 `mygo` 提供的 `uimigrate` 工具批量迁移样式链 API，并用现有 `go test ./cmd/ts3gui/...` 与桌面打包脚本完成回归。
+
+#### 3.1.2 构建入口与 `mygo.json` 配置
+桌面端（`scripts/build-windows.ps1`、`build-macos.sh`、`build-linux.sh`）直接执行 `CGO_ENABLED=0 go build ./cmd/ts3gui`，而 MyGo 移动端构建命令 `mygo build -platform android <dir>` 要求目录下包含 `package main` 与 `mygo.json`，并会自动调用 Android NDK clang 以 **`CGO_ENABLED=1`** 编译 `libmygo.so` 再经 Gradle 打包 APK/AAB。
+
+为避免干扰现有根目录与桌面脚本，推荐采用 **共享启动包 + 薄移动端入口** 的结构：
+```text
+cmd/
+├── ts3gui/                 # 桌面入口（保持现有 build-windows/macos/linux.sh 完全不变）
+│   ├── main.go
+│   └── internal/           # （可按需将可复用 UI/Store 上移至 internal/gui/ 供桌面与移动端共享）
+└── ts3android/             # Android 专属薄入口（包含 mygo.json 与 main.go）
+    ├── mygo.json
+    ├── assets/             # 自适应图标前景 PNG 等
+    └── main.go             # 注入 androidvoice 插件与 Android filesDir，启动共享 GUI
+```
+
+`cmd/ts3android/mygo.json` 参考配置：
+```json
+{
+  "name": "WeSpeak",
+  "identifier": "io.github.dplcz.wespeak",
+  "android": {
+    "abis": ["arm64"],
+    "splash": "#111318",
+    "adaptiveIcon": {
+      "foreground": "assets/icon-fg.png",
+      "background": "#111318"
+    },
+    "gradle": {
+      "networkTimeout": 60000
+    }
+  }
+}
+```
+> **说明**：
+> - `identifier` 与 `scripts/build-macos.sh` 中的 `io.github.dplcz.wespeak` 保持一致。
+> - 开发调试或国内构建环境可通过环境变量 / 本地覆盖 `android.gradle.mirror`（如腾讯云 Gradle 镜像）加速首次 Gradle Wrapper 下载，避免将个人镜像写死在仓库中。
+> - 发布阶段可按需扩展 `"abis": ["arm64", "arm"]` 或输出 AAB（Google Play）与单 ABI APK（GitHub Release 直装）。
+
+---
+
+### 3.2 原生音频后端设计（`voice/audio/`）
+
+#### 3.2.1 复用现有 `queueDriver` 抽象
+`voice/audio/audioqueue.go` 已经沉淀出平台无关的队列引擎：
+```go
+type queueDriver interface {
+    wait() error
+    recycle(*queueStream) error
+    wake()
+    dispose() error
+}
+```
+`queueStream` 内置了零锁 SPSC `Float32Ring`、帧长对齐（自动适配硬件周期与 20ms / 960 样本 Opus 帧差异）、`Overruns`/`Underflows` 统计及 `OnDeviceLost` 设备失效回调。Android 后端直接实现 `queueDriver`，即可复用全部单测验证过的缓冲与关闭同步逻辑。
+
+#### 3.2.2 AAudio 调用方式选型：阻塞式读写 vs 数据回调
+Android NDK 的 `libaaudio.so`（API 26+）提供两种 I/O 模式：
+
+| 方案 | 机制 | 优势 | 风险与评估 |
+| :--- | :--- | :--- | :--- |
+| **方案 A（推荐）：独立 Worker 线程 + 阻塞式 `AAudioStream_read` / `write`** | 通过 `purego.Dlopen("libaaudio.so")` 或轻量 CGO `<aaudio/AAudio.h>`，在 `queueDriver` 的 goroutine（配合 `runtime.LockOSThread()`）中循环执行阻塞读写 | 1. **彻底规避 Go GC 停顿卡死系统 RT 音频回调线程**；<br>2. 与现有 `queueDriver`（`wait`/`recycle`/`wake`）生命周期天然匹配；<br>3. 无需编写复杂 C 侧无锁环形队列 | 理论延迟比纯 C Callback 高约 1 个 burst（约 4~10ms），对 VoIP 语音通话完全可接受 |
+| **方案 B：C 侧 `DataCallback` + C 无锁环缓冲** | 用 CGO 编写 C 回调读写固定共享缓冲，Go 侧通过 `eventfd` 轮询 | 最低端到端延迟 | 引入 C 源码与手工内存管理，增加维护和并发排障成本 |
+
+**结论**：一期锁定 **方案 A**。考虑到 Android 打包本身已由 MyGo 启用 `CGO_ENABLED=1` 与 NDK clang，优先使用 **最小 CGO 封装 `<aaudio/AAudio.h>`**（或 `purego` 绑定 `libaaudio.so`）调用阻塞式 `AAudioStream_read` / `AAudioStream_write`，并设置合理超时（如 `100ms`），以便 `Close()` 时通过 `wake()` / 状态标志迅速退出，避免线程永久阻塞。
+
+#### 3.2.3 VoIP 关键流配置（解决外放回声啸叫）
+移动端最常见的问题是扬声器外放导致对方听到强烈回声。在构建 `AAudioStreamBuilder` 时，**必须**配置以下参数以激活 Android 音频 HAL 的硬件回声消除（AEC）：
+
+| 参数项 | 采集流（Capture） | 播放流（Playback） | 作用说明 |
+| :--- | :--- | :--- | :--- |
+| `Direction` | `AAUDIO_DIRECTION_INPUT` | `AAUDIO_DIRECTION_OUTPUT` | 区分录放方向 |
+| `SampleRate` | `48000` | `48000` | 与 `gopus` / `RNNoise` 全链路 48kHz 对齐（若设备强制返回其他采样率如蓝牙 SCO 8k/16k，由 `convert.go` 重采样） |
+| `ChannelCount` | `1`（单声道） | `2`（立体声，失败回退 `1`） | 匹配 TS3 语音上行单声道、下行立体声混音 |
+| `Format` | 优先 `PCM_FLOAT`，回退 `PCM_I16` | 优先 `PCM_FLOAT`，回退 `PCM_I16` | 低端机型兼容性兜底 |
+| `SharingMode` | `AAUDIO_SHARING_MODE_SHARED` | `AAUDIO_SHARING_MODE_SHARED` | 避免独占失败影响系统通知与其他应用 |
+| `PerformanceMode` | `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` | `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` | 启用低延迟通路；若打开失败自动回退 `NONE` |
+| `Usage` / `ContentType` | — | `USAGE_VOICE_COMMUNICATION` + `CONTENT_TYPE_SPEECH` | **核心**：归入通话音量轨，供硬件 AEC 参考回声信号 |
+| `InputPreset` | `AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION` | — | **核心**：激活系统硬件 AEC、NS 与语音增益 |
+| `DeviceId` | `AAUDIO_UNSPECIFIED` 或路由指定 ID | `AAUDIO_UNSPECIFIED` 或路由指定 ID | 配合 `AudioManager` 路由切换 |
+
+#### 3.2.4 断流恢复与权限错误映射
+- 每次 `AAudioStream_read` / `write` 返回 `AAUDIO_ERROR_DISCONNECTED`（耳机插拔、蓝牙断开、来电抢占）时，`queueDriver` 返回错误触发 `ErrDeviceInvalidated`，自动走 `voice.Engine` 已实现的防重入设备恢复流程。
+- `OpenCapture` 打开前先通过 Kotlin 插件校验 `RECORD_AUDIO` 权限；未授权时返回包装后的 `audio.ErrMicrophonePermission`，自动透传为 `service.ErrCodeMicrophonePermission`（已在 `service/errors.go` 定义），保持“无麦克风权限时仍可只听不说”的降级行为（对齐 `TestMicrophonePermissionKeepsPlayback`）。
+
+#### 3.2.5 构建标签调整
+新增文件：
+- `voice/audio/aaudio_android.go`（`//go:build android`）
+- `voice/audio/devices_android.go`（`//go:build android`）
+
+同步更新 `voice/audio/stub_other.go`：
+```go
+//go:build !windows && (!darwin || ios) && (!linux || (!amd64 && !arm64)) && !android
+```
+
+---
+
+### 3.3 原生 Android 系统插件设计（`internal/androidvoice/`）
+
+利用 `egoist/mygo` 的 `mygo-plugin.json` 插件机制，在仓库内维护一个轻量原生插件包（例如 `internal/androidvoice/`），在 Android 构建时自动合并 Kotlin 代码、权限与 `AndroidManifest.xml` 组件声明，**无需手工维护脱离版本的 Android Studio 工程**。
+
+#### 3.3.1 插件清单 `internal/androidvoice/mygo-plugin.json`
+```json
+{
+  "mobile": {
+    "id": "wespeak_android",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WeSpeakAndroidPlugin",
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "BLUETOOTH_CONNECT",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "POST_NOTIFICATIONS",
+        "WAKE_LOCK"
+      ],
+      "application": [
+        "<service android:name=\"dev.mygo.WeSpeakCallService\" android:foregroundServiceType=\"microphone|mediaPlayback\" android:exported=\"false\" />",
+        "<receiver android:name=\"dev.mygo.WeSpeakCallActionReceiver\" android:exported=\"false\" />"
+      ]
+    }
+  }
+}
+```
+> **Android 14+ 合规注意**：当麦克风尚未授权（只听不说）启动前台服务时，仅传 `ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`；麦克风已授权且开启采集时再包含 `FOREGROUND_SERVICE_TYPE_MICROPHONE`，防止 Android 14+ 抛出 `SecurityException`。
+
+#### 3.3.2 插件核心职责（Go ↔ Kotlin JSON 桥接）
+
+| 能力域 | Go 调用方法 (`mygo.Native("wespeak_android")`) | Kotlin 侧实现要点 | 回传事件 (`PluginHost.emit`) |
+| :--- | :--- | :--- | :--- |
+| **私有目录** | `getAppPaths` | 返回 `context.filesDir.absolutePath` 与 `cacheDir` | — |
+| **权限检查/请求** | `ensureMicPermission` / `ensureNotificationPermission` | 优先结合 `mygo/plugins/permissionflow` 弹窗请求，拒绝时可引导跳转应用详情页 | `permissionResult` |
+| **前台通话保活** | `startCallService(server, channel, muted)`<br>`updateCallService(...)`<br>`stopCallService()` | 启动 `WeSpeakCallService` 前台服务 + 常驻通知栏（显示频道名与「静音/挂断」按钮）+ 申请 `PARTIAL_WAKE_LOCK`（可选配置） | `callAction`（`toggleMute` / `disconnect`） |
+| **通话音频模式与焦点** | `enterCommunicationMode()`<br>`leaveCommunicationMode()` | 设置 `AudioManager.mode = MODE_IN_COMMUNICATION`；通过 `AudioFocusRequest` 申请 `AUDIOFOCUS_GAIN`（`USAGE_VOICE_COMMUNICATION`） | `audioFocus`（`loss` / `transient` / `duck` / `gain`） |
+| **音频路由枚举与切换** | `listAudioRoutes()`<br>`setAudioRoute(routeId)` | API 31+ 使用 `availableCommunicationDevices` + `setCommunicationDevice`；API 26–30 兼容 `isSpeakerphoneOn` + `startBluetoothSco`；监听 `AudioDeviceCallback` | `routesChanged`（实时通知 `AudioDeviceService` 刷新） |
+| **网络切换感知** | 自动监听（服务启动时注册） | 注册 `ConnectivityManager.NetworkCallback` 监听默认网络变更（Wi-Fi ↔ 蜂窝） | `networkChanged`（触发快速重连探测） |
+| **外部安装/打开** | `openURL`（复用 `mygo.Shell.OpenExternal`） | 跳转 GitHub Release 页面下载新版 APK | — |
+
+#### 3.3.3 音频焦点中断策略
+- 收到 `audioFocus: transient`（如系统来电、微信语音）：自动暂停 AAudio 采集与播放（或标记临时静音），保持 TS3 信令连接不断开。
+- 收到 `audioFocus: gain`：自动恢复之前状态（用户主动闭麦的保持闭麦）。
+- 收到 `routesChanged` 且当前输出设备被拔出（有线/蓝牙耳机断开）：按用户设置自动切回听筒或扬声器，并由 `voice.Engine` 重建流。
+
+---
+
+### 3.4 存储持久化、自更新与桌面能力隔离
+
+#### 3.4.1 本地持久化目录（`storage/` 与 `store/`）
+- **现状问题**：`storage/store.go` 优先尝试 `<exe>/data`，失败才回退 `os.UserConfigDir()/gots3client`。Android 上 `os.Executable()` 指向只读系统目录，且不同厂商 ROM 下 `os.UserConfigDir()` 依赖 `XDG_CONFIG_HOME` / `HOME` 环境变量，不可靠。
+- **改造方案**：
+  1. 在 Android 入口启动 `service.NewApp` 之前，通过 `androidvoice.GetFilesDir()` 获取 App 私有持久化目录（如 `/data/user/0/io.github.dplcz.wespeak/files/wespeak`），显式传入 `service.AppOptions{ConfigDir: ...}`。
+  2. 在 `cmd/ts3gui/internal/store/config_dir.go` 中增加 Android 平台判定：禁用桌面 `launcher.json` 迁移逻辑，设置页隐藏「更改数据目录并重启」「打开数据文件夹」按钮。
+  3. 身份导入导出：保留标准 TS3 `.ini` 导入导出能力，Android 端接入系统文档选择器（SAF / MyGo 文件对话框），方便用户直接从电脑端拷贝 `.ini` 身份文件到手机导入，免去手机端重新挖矿提升安全等级。
+
+#### 3.4.2 应用更新与进程生命周期
+- `service/update_service.go`：在 `runtime.GOOS == "android"` 分支下，`Check` 正常校验 Release 元数据与版本比较，但 `CanSelfUpdate` 固定为 `false`，`Apply` 返回 `ErrCodeUpdateDirReadOnly` 或不支持提示。
+- UI 层展示新版本日志并提供「前往下载页」按钮，点击后调用系统浏览器下载新版 APK。
+- `cmd/ts3gui/main.go` 中的 `cleanupStaleUpdateFiles()`、`waitForParentExit()`、`RelaunchWithConfigDir`、`RelaunchAfterUpdate` 均通过 `//go:build !android` 隔离为桌面专属逻辑。
+
+#### 3.4.3 桌面专属能力裁剪清单
+- **系统托盘（`desktop/tray.go`）**：Android 无系统托盘，替换为 `WeSpeakCallService` 常驻通知栏；构建标签隔离避免初始化托盘代码。
+- **全局热键与按住说话（`desktop/shortcuts.go` / `holdkey_*.go`）**：Android 不使用 `mygo.GlobalShortcut` 和物理鼠标侧键；语音发送模式提供 **自动检测（VAD）/ 触控按住说话（PTT）/ 自由麦**。
+- **自定义窗口标题栏与窗口尺寸记忆**：Android 全屏沉浸式运行，不渲染最小化/最大化/关闭按钮，也不保存窗口宽高。
+
+---
+
+### 3.5 移动端 UI 与交互设计（基于 `egoist/mygo/ui/mobile`）
+
+保持 `cmd/ts3gui/internal/store/`（`AppStore`、`SessionState`、`EventBridge`、`AudioLevelSignal`）100% 跨端复用，在 `cmd/ts3gui/internal/views/` 下新增移动端布局分支（`runtime.GOOS == "android"` 或紧凑视口宽度 `< 640dp` 触发）。
+
+#### 3.5.1 页面信息架构（从桌面三栏转为移动端底部 Tab）
+
+| 底部 Tab | 对应桌面视图 | 移动端交互适配要点 |
+| :--- | :--- | :--- |
+| **1. 频道（通话）** | `workspace_view` 左侧频道树 + 底部语音底座 | • 全宽频道树，节点最小触控高度 `44dp`；<br>• 点击频道进入/展开，长按频道或成员弹出 `ui/mobile.ActionSheet`（替代桌面右键菜单：加入频道、戳一戳、单用户音量滑块、私聊、静音）；<br>• 顶部导航栏展示服务器名、网络延迟胶囊（点击弹出 `Sheet` 查看丢包/码率曲线）与断开按钮；<br>• 底部常驻 **移动端语音底座**：闭麦、闭耳、**音频输出路由切换（听筒/扬声器/蓝牙）**、触控按住说话大按钮（PTT 模式下展开）。 |
+| **2. 聊天** | `workspace_view` 中间多标签聊天舞台 | • 顶部胶囊切换「服务器 / 频道 / 私聊」标签；<br>• 消息列表支持惯性滚动与未读角标；<br>• 底部输入框跟随软键盘 Inset 自动上抬。 |
+| **3. 书签** | `bookmarks_view` + 未连接欢迎页 | • 单列卡片流，突出“快速连接”与“常用书签一键连接”；<br>• 编辑书签/快速连接表单以 `mygo.PresentSheet` 或二级页面呈现。 |
+| **4. 设置** | `audio_view` + `identities_view` + `settings_view` | • 分组列表入口：**音频与试麦**、**身份管理（含 `.ini` 导入）**、**外观与提示音**、**后台保活指引**、**版本与更新**；<br>• 自动隐藏桌面专属项（快捷键录制、托盘、数据目录切换、手机蓝牙音频接收）。 |
+
+#### 3.5.2 移动端关键体验细节
+- **安全区与全面屏适配**：顶栏、底栏与悬浮按钮全面接入 `ui/mobile` 安全区（`SafeArea`），正确避让刘海屏、挖孔屏与底部手势条。
+- **系统返回键行为**：拦截 Android 返回事件——优先关闭弹窗/Sheet → 退出二级设置页 → 从聊天/书签/设置切回通话主 Tab → 在通话中按返回键将应用退至后台（保持前台服务通话不断），而非退出进程。
+- **息屏/后台渲染降载**：当 Activity 进入后台（`OnBackground` / 不可见）时，挂起 `AudioLevelSignal` 20Hz UI 重绘与非必要布局刷新，仅保留后台音频引擎与网络事件状态同步，显著降低发热与耗电。
+
+---
+
+## 4. 性能、功耗与稳定性专项考量
+
+1. **纯 Go RNNoise 功耗控制**：
+   - 在中低端 ARM64 手机上，需实测 48kHz / 10ms 帧纯 Go RNNoise 的 CPU 占用率与温升。
+   - 由于 AAudio `VOICE_COMMUNICATION` 已自带系统硬件降噪与 AEC，Android 端提供降噪模式选项：
+     - **系统原生（推荐/默认）**：依赖硬件 AEC + NS，CPU 占用极低；
+     - **WeSpeak 神经降噪（RNNoise）**：在嘈杂环境下手动开启。
+2. **身份安全等级挖矿限流**：
+   - `storage/identity.go` 中的异步挖矿在手机端易引发高温降频。Android 端限制默认并发数为 `max(1, runtime.NumCPU()/2)`，并在目标等级 `>= 25` 时弹出耗时与耗电提示，推荐通过 `.ini` 从桌面导入高安全等级身份。
+3. **音频帧零分配保障**：
+   - `aaudio_android.go` 复用 `queueStream` 预分配的 `[]float32` 缓冲，禁止在实时读写循环中做堆分配，最大限度降低 GC 频率。
+4. **蓝牙耳机兼容（HFP/SCO vs A2DP）**：
+   - 开启双向通话（`MODE_IN_COMMUNICATION`）连接经典蓝牙耳机时，系统可能切至 8kHz/16kHz SCO 模式。AAudio 采集/播放流打开后需读取 `AAudioStream_getSampleRate()` 实际生效采样率，若非 48kHz 则自动启用 `voice/audio/convert.go` 流式重采样器。
+
+---
+
+## 5. 分阶段实施路线图（Milestones）
+
+### Phase A1：构建链打通与最小可运行 APK（无语音版，预计 2–3 天）
+- **任务清单**：
+  1. 升级 `github.com/egoist/mygo` 至最新 `v1.0.0-beta.14+` 并回归桌面三端测试。
+  2. 抽离 `cmd/ts3gui` 可共享启动层，新增 `cmd/ts3android/` 与 `mygo.json`、`scripts/build-android.sh`。
+  3. 编写 `internal/androidvoice/` 最小插件（提供 `filesDir`），完成 `storage/` 私有目录注入、`UpdateService` 降级与桌面专属逻辑（托盘/自启/热键）`!android` 隔离。
+- **验收标准**：
+  - `mygo build -platform android cmd/ts3android` 在本地与 CI 成功产出 `.apk`。
+  - 真机安装后可创建/导入身份、保存书签、连接真实 TS3 服务器、浏览频道树与收发文本消息，重启后数据持久化正常。
+
+### Phase A2：AAudio 音频引擎与后台通话保活（预计 4–6 天）
+- **任务清单**：
+  1. 实现 `voice/audio/aaudio_android.go`（`queueDriver` 阻塞式读写、硬件 AEC 参数、降级回退、`ErrDeviceInvalidated` / `ErrMicrophonePermission` 映射）与 `devices_android.go`。
+  2. 完善 `internal/androidvoice` Kotlin 插件：`RECORD_AUDIO` / `POST_NOTIFICATIONS` 动态权限、`WeSpeakCallService` 前台服务与通知栏控制、`AudioManager` 通信模式/音频焦点/路由切换（听筒/扬声器/蓝牙）与网络切换回调。
+  3. 补充 `voice/audio` 离线单测与真机双向语音联调。
+- **验收标准**：
+  - 离线试麦与连麦语音清晰，外放模式无明显回声啸叫。
+  - 拒接麦克风权限后可正常收听他人语音且弹出友好指引。
+  - 切后台及锁屏 **30 分钟以上** 通话不断流；系统来电自动静音暂停，挂断后恢复；插拔耳机/切蓝牙耳机无崩溃、自动恢复通路。
+
+### Phase A3：移动端 UI 与触控交互重构（预计 4–6 天）
+- **任务清单**：
+  1. 基于 `egoist/mygo/ui/mobile` 实现 `views/mobile/`：底部 4-Tab、SafeArea 适配、大触控频道树、`ActionSheet` 长按菜单、`PresentSheet` 详情与网络诊断面板。
+  2. 实现移动端语音底座：一键路由切换（听筒/扬声器/蓝牙）与触控按住说话（PTT）按钮。
+  3. 适配软键盘抬升、系统返回手势、`.ini` 身份文件选择器导入与息屏后台渲染暂停。
+- **验收标准**：
+  - 在 1080×2400（常规竖屏）、小屏与全面屏设备上无文字裁切、无横向溢出、单手操作顺畅。
+  - `cmd/ts3gui/contract_test.go` AST 架构门禁持续保持全绿。
+
+### Phase A4：CI 自动化、签名发布与机型兼容验收（预计 2–3 天）
+- **任务清单**：
+  1. 在 `.github/workflows/ci.yml` 增加 `android-build` Job（配置 JDK / Android SDK / NDK 缓存，执行 `GOOS=android GOARCH=arm64 go vet ./...` 交叉检查与 APK 构建）。
+  2. 配置 Release Keystore 签名 secrets，纳入 `scripts/release_manifest.go` 输出带 SHA256 的 APK 制品。
+  3. 完成多机型兼容验证（原生 Android / MIUI / HyperOS / ColorOS / HarmonyOS 兼容层）并补充《Android 后台保活设置指南》。
+- **验收标准**：
+  - Tag 发布自动附带已签名 `WeSpeak-android-arm64.apk` 及校验和。
+  - 主流机型前后台通话、蓝牙耳机、Wi-Fi↔5G 切换均通过真机验收清单。
+
+---
+
+## 6. 风险登记与应对策略
+
+| 风险项 | 严重度 | 影响 | 缓解与应对策略 |
+| :--- | :---: | :--- | :--- |
+| `egoist/mygo` 从 `v0.11.1` 升级至 `v1.0.0-beta.14+` 存在 UI API 变更 | 中 | 现有桌面视图编译报错或布局回归 | 独立 PR 完成升级与 `uimigrate` 迁移，全量跑通 Windows/macOS/Linux CI 与离线渲染单测后再启动 Android 开发 |
+| 国产定制 ROM（MIUI/ColorOS 等）激进后台杀进程 | 高 | 锁屏 5~10 分钟后断网或麦克风静默 | 必须使用 `microphone\|mediaPlayback` 前台服务 + 持久通知；在设置页提供一键跳转“忽略电池优化”系统设置指引 |
+| 蓝牙耳机 SCO 模式强制 8k/16kHz 采样率或切路由丢流 | 高 | 蓝牙通话变声、无声或卡死 | AAudio 打开后回读实际硬件采样率动态挂载 `convert.go` 重采样；路由变更主动触发 `ErrDeviceInvalidated` 由 `voice.Engine` 重建流 |
+| 部分旧机型 AAudio `LOW_LATENCY` 模式异常（静音/杂音/断流） | 中 | 特定机型无法正常收发语音 | 打开流失败或连续超时自动降级至 `AAUDIO_PERFORMANCE_MODE_NONE`；在音频设置中提供“低延迟模式”开关供用户手动切换 |
+| 桌面端零 CGO 约束被意外破坏 | 中 | 桌面端交叉编译回归失败 | 严格将 Android 专属 CGO/插件代码隔离在 `//go:build android` 文件与 `cmd/ts3android/` 中，桌面 CI 继续强制 `CGO_ENABLED=0` |
+
+---
+
+## 7. 验证与测试矩阵
+
+| 层级 | 测试方式 | 覆盖范围 | 执行环境 |
+| :--- | :--- | :--- | :--- |
+| **静态与交叉编译门禁** | `GOOS=android GOARCH=arm64` 编译检查 + AST 契约单测 | 确保非 Android 代码不误引用桌面依赖、`service/` 零 UI 耦合 | GitHub Actions Linux CI |
+| **队列与协议离线单测** | `go test ./protocol/... ./transport/... ./voice/... ./service/...` | 编解码、RNNoise、Jitter、`queueStream` 帧对齐、错误码映射 | GitHub Actions Linux CI |
+| **APK 构建冒烟** | `mygo build -platform android cmd/ts3android` | 验证 `mygo-plugin.json` 合并、Kotlin 编译、NDK `libmygo.so` 与 Manifest 权限声明 | GitHub Actions Linux CI |
+| **真机端到端验收** | 真机安装 APK 连接真实 TS3 服务器 | 首次权限弹窗、只听不说降级、外放 AEC 无啸叫、听筒/扬声器/蓝牙切换、来电中断恢复、锁屏 30 分钟长连、Wi-Fi↔5G 切换、`.ini` 身份导入 | Android 真机矩阵（API 26–35） |
