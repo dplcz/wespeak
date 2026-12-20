@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"ts3client/cmd/ts3gui/internal/desktop"
-	"ts3client/cmd/ts3gui/internal/sounds"
-	"ts3client/cmd/ts3gui/internal/store"
-	"ts3client/cmd/ts3gui/internal/theme"
-	"ts3client/cmd/ts3gui/internal/views"
+	"ts3client/internal/gui/desktop"
+	"ts3client/internal/gui/sounds"
+	"ts3client/internal/gui/store"
+	"ts3client/internal/gui/theme"
+	"ts3client/internal/gui/views"
 	"ts3client/service"
 )
 

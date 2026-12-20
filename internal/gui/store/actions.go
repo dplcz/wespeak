@@ -1,0 +1,2324 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"ts3client/internal/gui/sounds"
+	"ts3client/internal/gui/theme"
+	"ts3client/service"
+)
+
+// Bootstrap loads initial persisted settings, bookmarks, identities, and audio devices.
+func (s *AppStore) Bootstrap() {
+	ctx := context.Background()
+	if cfg, err := s.App.Connection.GetSettings(ctx, service.GetSettingsReq{}); err == nil {
+		s.Settings = cfg.Settings
+	}
+	if vs, err := s.App.Voice.GetStatus(ctx, service.GetVoiceStatusReq{}); err == nil {
+		s.Voice = vs
+	}
+	if bms, err := s.App.Bookmark.List(ctx, service.ListBookmarksReq{}); err == nil {
+		s.Bookmarks = bms.Bookmarks
+	}
+	if ids, err := s.App.Identity.List(ctx, service.ListIdentitiesReq{}); err == nil {
+		s.Identities = ids.Identities
+		if len(s.Identities) > 0 && s.SelectedIdentityID == "" {
+			for _, id := range s.Identities {
+				if id.IsDefault {
+					s.SelectIdentity(id.ID)
+					break
+				}
+			}
+			if s.SelectedIdentityID == "" {
+				s.SelectIdentity(s.Identities[0].ID)
+			}
+		}
+		if s.QuickConnect.IdentityID == "" {
+			for _, id := range s.Identities {
+				if id.IsDefault {
+					s.QuickConnect.IdentityID = id.ID
+					break
+				}
+			}
+		}
+		if s.QuickConnect.Nickname == "" {
+			for _, id := range s.Identities {
+				if id.IsDefault && id.DefaultNickname != "" {
+					s.QuickConnect.Nickname = id.DefaultNickname
+					break
+				}
+			}
+		}
+	}
+	s.RefreshDevices()
+}
+
+// SelectIdentity selects an identity in the Identity view and loads its editable fields.
+func (s *AppStore) SelectIdentity(id string) {
+	s.SelectedIdentityID = id
+	for _, item := range s.Identities {
+		if item.ID == id {
+			s.IdentityEditName = item.Name
+			s.IdentityEditNick = item.DefaultNickname
+			target := item.SecurityLevel + 4
+			if target < 18 {
+				target = 18
+			}
+			if target > 32 {
+				target = 32
+			}
+			s.IdentityTargetLvl = float64(target)
+			return
+		}
+	}
+}
+
+func (s *AppStore) notifyTrayDirty() {
+	if s.OnTrayDirty != nil {
+		s.OnTrayDirty()
+	}
+}
+
+func (s *AppStore) notifyHotkeysDirty() {
+	if s.OnHotkeysDirty != nil {
+		s.OnHotkeysDirty()
+	}
+}
+
+// --- Connection Actions ---
+
+// ConnectQuick starts an async connection from the QuickConnect form.
+func (s *AppStore) ConnectQuick() {
+	addr := strings.TrimSpace(s.QuickConnect.Address)
+	if addr == "" {
+		s.QuickConnect.Error = "请输入服务器地址"
+		return
+	}
+	s.QuickConnect.Error = ""
+	s.Prefs.LastQuickAddress = addr
+	s.Prefs.LastQuickNickname = strings.TrimSpace(s.QuickConnect.Nickname)
+	s.Prefs.LastQuickIdentityID = s.QuickConnect.IdentityID
+	s.Prefs.AutoSubscribeOnQuick = s.QuickConnect.AutoSubscribeAll
+	s.Prefs.AutoReconnectOnQuick = s.QuickConnect.AutoReconnect
+	s.SavePrefs()
+
+	autoSub := s.QuickConnect.AutoSubscribeAll
+	autoRec := s.QuickConnect.AutoReconnect
+	req := service.ConnectReq{
+		Address:          addr,
+		Nickname:         strings.TrimSpace(s.QuickConnect.Nickname),
+		IdentityIDOrName: s.QuickConnect.IdentityID,
+		AutoSubscribeAll: &autoSub,
+		AutoReconnect:    &autoRec,
+	}
+	if s.QuickConnect.ServerPassword != "" {
+		pw := s.QuickConnect.ServerPassword
+		req.ServerPassword = &pw
+	}
+	if strings.TrimSpace(s.QuickConnect.DefaultChannel) != "" {
+		ch := strings.TrimSpace(s.QuickConnect.DefaultChannel)
+		req.DefaultChannel = &ch
+	}
+	if s.QuickConnect.ChannelPassword != "" {
+		cpw := s.QuickConnect.ChannelPassword
+		req.ChannelPassword = &cpw
+	}
+	if strings.TrimSpace(s.QuickConnect.DefaultToken) != "" {
+		tok := strings.TrimSpace(s.QuickConnect.DefaultToken)
+		req.DefaultToken = &tok
+	}
+	s.connectAsync(req, true, "", 0, "")
+}
+
+// ConnectBookmark starts an async connection using a saved bookmark ID or name.
+func (s *AppStore) ConnectBookmark(idOrName string) {
+	autoRec := true
+	req := service.ConnectReq{
+		BookmarkIDOrName: idOrName,
+		AutoReconnect:    &autoRec,
+	}
+	s.ActivePage = PageWorkspace
+	s.connectAsync(req, false, "", 0, "")
+}
+
+// SelectSessionTab focuses an existing server tab (connected or retained disconnected).
+func (s *AppStore) SelectSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	if _, ok := s.Sessions[sessionID]; !ok {
+		return
+	}
+	s.ActiveSessionID = sessionID
+	s.ActivePage = PageWorkspace
+	s.notifyTrayDirty()
+}
+
+// ReconnectSessionTab reconnects a retained disconnected server tab in place.
+func (s *AppStore) ReconnectSessionTab(sessionID string) {
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	if sess.State == service.ConnectionStateConnected || sess.Connecting {
+		s.SelectSessionTab(sessionID)
+		return
+	}
+	var req service.ConnectReq
+	if sess.ConnectReq != nil {
+		req = *sess.ConnectReq
+	} else if sess.BookmarkID != "" {
+		autoRec := true
+		req = service.ConnectReq{
+			BookmarkIDOrName: sess.BookmarkID,
+			AutoReconnect:    &autoRec,
+		}
+	} else if sess.Address != "" {
+		autoRec := s.Prefs.AutoReconnectOnQuick
+		autoSub := s.Prefs.AutoSubscribeOnQuick
+		req = service.ConnectReq{
+			Address:          sess.Address,
+			Nickname:         s.QuickConnect.Nickname,
+			IdentityIDOrName: s.QuickConnect.IdentityID,
+			AutoSubscribeAll: &autoSub,
+			AutoReconnect:    &autoRec,
+		}
+	} else {
+		s.QuickConnectModalOpen = true
+		return
+	}
+	var restoreChannelID uint64
+	var restoreChannelPw string
+	if sess.OwnChannelID != 0 {
+		restoreChannelID = sess.OwnChannelID
+		chPath := fmt.Sprintf("/%d", sess.OwnChannelID)
+		req.DefaultChannel = &chPath
+		if pw, ok := sess.LastChannelPasswords[sess.OwnChannelID]; ok && pw != "" {
+			restoreChannelPw = pw
+			pwCopy := pw
+			req.ChannelPassword = &pwCopy
+		}
+	}
+	s.ActivePage = PageWorkspace
+	s.connectAsync(req, false, sessionID, restoreChannelID, restoreChannelPw)
+}
+
+// DisconnectSessionTab disconnects the specified server tab manually without closing or removing
+// the tab, keeping the user on that tab in disconnected state with its history and traffic stats.
+func (s *AppStore) DisconnectSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	isLive := sess.State == service.ConnectionStateConnected || sess.State == service.ConnectionStateReconnecting
+	if !isLive {
+		return
+	}
+	s.retainActiveOnDisconnectID = sessionID
+
+	go func() {
+		// Snapshot final connection stats (including sent/received bytes) before closing the transport.
+		var finalStats *service.ConnectionStatsDTO
+		statsCtx, statsCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		if st, serr := s.App.Connection.GetStats(statsCtx, service.GetConnectionStatsReq{
+			SessionID:          sessionID,
+			RefreshServerStats: false,
+		}); serr == nil {
+			finalStats = &st
+		}
+		statsCancel()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
+			SessionID: sessionID,
+			Reason:    "leaving",
+		})
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			if finalStats != nil {
+				if cur, exists := s.Sessions[sessionID]; exists && cur != nil {
+					cur.RecordStats(*finalStats)
+				}
+			}
+			if err != nil {
+				if s.retainActiveOnDisconnectID == sessionID {
+					s.retainActiveOnDisconnectID = ""
+				}
+				code := service.CodeOf(err)
+				if code != service.ErrCodeNotConnected && code != service.ErrCodeSessionMismatch {
+					s.PushErrorToast(err)
+					return
+				}
+			}
+			s.markSessionDisconnected(sessionID)
+			s.DefaultSession.State = service.ConnectionStateDisconnected
+			s.DefaultSession.Connecting = false
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// CloseSessionTab closes and deletes a server tab; if the tab is currently live, disconnects it
+// cleanly while preventing late async disconnect events from resurrecting the removed tab.
+func (s *AppStore) CloseSessionTab(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	sess, ok := s.Sessions[sessionID]
+	if !ok || sess == nil {
+		return
+	}
+	isLive := sess.State == service.ConnectionStateConnected ||
+		sess.State == service.ConnectionStateReconnecting ||
+		sess.Connecting
+
+	s.markSessionClosed(sessionID)
+	if s.retainActiveOnDisconnectID == sessionID {
+		s.retainActiveOnDisconnectID = ""
+	}
+	if s.PendingReplaceTabID == sessionID {
+		s.PendingReplaceTabID = ""
+	}
+	s.removeSessionTab(sessionID)
+	if s.ActiveSessionID == sessionID {
+		if live := s.LiveSession(); live != nil {
+			s.ActiveSessionID = live.SessionID
+		} else {
+			s.ActiveSessionID = ""
+		}
+	}
+	if !isLive {
+		s.notifyTrayDirty()
+		return
+	}
+
+	s.DefaultSession.State = service.ConnectionStateDisconnected
+	s.DefaultSession.Connecting = false
+	s.stopStatsPolling()
+	s.notifyTrayDirty()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
+			SessionID: sessionID,
+			Reason:    "leaving",
+		})
+		if err != nil {
+			s.DispatchUI(func() {
+				code := service.CodeOf(err)
+				if code != service.ErrCodeNotConnected && code != service.ErrCodeSessionMismatch {
+					s.PushErrorToast(err)
+				}
+			})
+		}
+	}()
+}
+
+func (s *AppStore) findMatchingDisconnectedTab(req service.ConnectReq) string {
+	for _, id := range s.SessionOrder {
+		old := s.Sessions[id]
+		if old == nil || old.State != service.ConnectionStateDisconnected {
+			continue
+		}
+		if req.BookmarkIDOrName != "" &&
+			(old.BookmarkID == req.BookmarkIDOrName || old.BookmarkName == req.BookmarkIDOrName) {
+			return id
+		}
+		if req.BookmarkIDOrName == "" && req.Address != "" &&
+			old.BookmarkID == "" && old.Address == req.Address {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string, restoreChannelID uint64, restoreChannelPw string) {
+	if s.DefaultSession.Connecting || s.Session().Connecting {
+		return
+	}
+	if s.MicTest.Running {
+		s.MicTest.Running = false
+	}
+	prevSessID := s.ActiveSessionID
+	if replaceTabID == "" {
+		replaceTabID = s.findMatchingDisconnectedTab(req)
+	}
+	s.PendingReplaceTabID = replaceTabID
+	s.DefaultSession.Connecting = true
+	s.DefaultSession.State = service.ConnectionStateConnecting
+	if replaceTabID != "" {
+		if target, ok := s.Sessions[replaceTabID]; ok && target != nil {
+			target.Connecting = true
+			target.State = service.ConnectionStateConnecting
+			target.StatusBanner = ""
+			s.ActiveSessionID = replaceTabID
+		}
+	}
+	s.notifyTrayDirty()
+
+	go func() {
+		// Check backend session state directly (avoiding UI-thread state mutation/races)
+		// and disconnect any existing session cleanly before connecting to the new server.
+		// Previous server tabs are retained in disconnected state rather than closed.
+		stateCtx, stateCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		stResp, stErr := s.App.Connection.GetState(stateCtx, service.GetStateReq{})
+		stateCancel()
+		if stErr == nil && stResp.State != service.ConnectionStateDisconnected {
+			// Preserve final connection stats on the previous tab before disconnecting.
+			var prevStats *service.ConnectionStatsDTO
+			if stResp.SessionID != "" {
+				psCtx, psCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				if st, serr := s.App.Connection.GetStats(psCtx, service.GetConnectionStatsReq{
+					SessionID:          stResp.SessionID,
+					RefreshServerStats: false,
+				}); serr == nil {
+					prevStats = &st
+				}
+				psCancel()
+			}
+			discCtx, discCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, discErr := s.App.Connection.Disconnect(discCtx, service.DisconnectReq{
+				SessionID: stResp.SessionID,
+				Reason:    "switching server",
+			})
+			discCancel()
+			if discErr != nil {
+				s.DispatchUI(func() {
+					s.DefaultSession.Connecting = false
+					s.DefaultSession.State = service.ConnectionStateDisconnected
+					if s.PendingReplaceTabID != "" {
+						s.markSessionDisconnected(s.PendingReplaceTabID)
+						s.PendingReplaceTabID = ""
+					}
+					msg := theme.FriendlyError(discErr)
+					if fromQuick {
+						s.QuickConnect.Error = msg
+					}
+					s.PushToast(ToastNotice{Title: "断开当前服务器失败", Description: msg, Type: "error"})
+					s.notifyTrayDirty()
+				})
+				return
+			}
+			s.DispatchUI(func() {
+				if prevStats != nil && !s.IsSessionClosed(stResp.SessionID) {
+					if cur, exists := s.Sessions[stResp.SessionID]; exists && cur != nil {
+						cur.RecordStats(*prevStats)
+					}
+				}
+				if prevSessID != "" && prevSessID != replaceTabID {
+					s.markSessionDisconnected(prevSessID)
+					if s.ActiveSessionID == prevSessID {
+						s.ActiveSessionID = ""
+					}
+				}
+				if stResp.SessionID != "" && stResp.SessionID != prevSessID && stResp.SessionID != replaceTabID {
+					s.markSessionDisconnected(stResp.SessionID)
+					if s.ActiveSessionID == stResp.SessionID {
+						s.ActiveSessionID = ""
+					}
+				}
+				s.stopStatsPolling()
+				s.notifyTrayDirty()
+			})
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		resp, err := s.App.Connection.Connect(ctx, req)
+		if err == nil && restoreChannelID != 0 {
+			treeCtx, treeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			tree, terr := s.App.Channel.GetTree(treeCtx, service.GetChannelTreeReq{SessionID: resp.SessionID})
+			treeCancel()
+			if terr == nil {
+				exists, curChID := findChannelAndOwn(tree.Tree, restoreChannelID, tree.OwnClientID)
+				if exists && curChID != restoreChannelID {
+					joinCtx, joinCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_, _ = s.App.Channel.Join(joinCtx, service.JoinChannelReq{
+						SessionID: resp.SessionID,
+						ChannelID: restoreChannelID,
+						Password:  restoreChannelPw,
+					})
+					joinCancel()
+				}
+			}
+		}
+		s.DispatchUI(func() {
+			s.DefaultSession.Connecting = false
+			s.DefaultSession.State = service.ConnectionStateDisconnected
+			if err != nil {
+				if s.PendingReplaceTabID != "" {
+					s.markSessionDisconnected(s.PendingReplaceTabID)
+					s.PendingReplaceTabID = ""
+				}
+				if s.ActiveSessionID != "" {
+					if cur := s.Session(); cur != nil && cur.Connecting {
+						cur.Connecting = false
+						cur.State = service.ConnectionStateDisconnected
+					}
+					if replaceTabID == "" {
+						s.ActiveSessionID = ""
+					}
+				}
+				msg := theme.FriendlyError(err)
+				if fromQuick {
+					s.QuickConnect.Error = msg
+				}
+				s.PushToast(ToastNotice{Title: "连接失败", Description: msg, Type: "error"})
+				s.notifyTrayDirty()
+				return
+			}
+			s.QuickConnectModalOpen = false
+			s.QuickConnect.Error = ""
+			// Ensure any previously active session tab stays retained in disconnected state.
+			if prevSessID != "" && prevSessID != resp.SessionID && prevSessID != replaceTabID {
+				s.markSessionDisconnected(prevSessID)
+			}
+			sess := s.SessionByID(resp.SessionID)
+			s.PendingReplaceTabID = ""
+			// If reconnecting to a server that already has a retained disconnected tab, reuse its tab slot.
+			if replaceTabID != "" && replaceTabID != resp.SessionID {
+				if oldSess, stillOld := s.Sessions[replaceTabID]; stillOld {
+					if oldSess != nil && len(oldSess.LastChannelPasswords) > 0 {
+						if sess.LastChannelPasswords == nil {
+							sess.LastChannelPasswords = make(map[uint64]string, len(oldSess.LastChannelPasswords))
+						}
+						for chID, pw := range oldSess.LastChannelPasswords {
+							if _, exists := sess.LastChannelPasswords[chID]; !exists {
+								sess.LastChannelPasswords[chID] = pw
+							}
+						}
+					}
+					s.replaceSessionTabID(replaceTabID, resp.SessionID)
+				}
+			}
+			reqCopy := req
+			sess.ConnectReq = &reqCopy
+			if req.Address != "" {
+				sess.Address = req.Address
+			}
+			s.ActiveSessionID = resp.SessionID
+			sess.State = service.ConnectionStateConnected
+			sess.Connecting = false
+			sess.BookmarkID = resp.BookmarkID
+			sess.BookmarkName = resp.BookmarkName
+			sess.OwnClientID = resp.OwnClientID
+			sess.Server = resp.Server
+			s.ActivePage = PageWorkspace
+			s.RefreshBookmarks()
+			s.RefreshIdentities()
+			s.RefreshVoiceStatus()
+			s.RefreshDevices()
+			s.RefreshChannelTree()
+			s.startStatsPolling(resp.SessionID)
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// Disconnect closes the active TS3 session gracefully while retaining its tab in disconnected state.
+func (s *AppStore) Disconnect() {
+	sessID := s.ActiveSessionID
+	if !s.IsSessionActive() {
+		if live := s.LiveSession(); live != nil {
+			sessID = live.SessionID
+		}
+	}
+	go func() {
+		var finalStats *service.ConnectionStatsDTO
+		if sessID != "" {
+			statsCtx, statsCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			if st, serr := s.App.Connection.GetStats(statsCtx, service.GetConnectionStatsReq{
+				SessionID:          sessID,
+				RefreshServerStats: false,
+			}); serr == nil {
+				finalStats = &st
+			}
+			statsCancel()
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.Disconnect(ctx, service.DisconnectReq{
+			SessionID: sessID,
+			Reason:    "leaving",
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			if sessID != "" && !s.IsSessionClosed(sessID) {
+				if finalStats != nil {
+					if cur, exists := s.Sessions[sessID]; exists && cur != nil {
+						cur.RecordStats(*finalStats)
+					}
+				}
+				s.markSessionDisconnected(sessID)
+			}
+			s.ActiveSessionID = ""
+			s.DefaultSession.State = service.ConnectionStateDisconnected
+			s.DefaultSession.Connecting = false
+			s.stopStatsPolling()
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// --- Channel & Profile Actions ---
+
+// RefreshChannelTree fetches a fresh channel tree snapshot.
+func (s *AppStore) RefreshChannelTree() {
+	sessID := s.ActiveSessionID
+	go func() {
+		snap, err := s.App.Channel.GetTree(context.Background(), service.GetChannelTreeReq{SessionID: sessID})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(snap.SessionID) {
+				return
+			}
+			if cur, ok := s.Sessions[snap.SessionID]; ok && cur != nil {
+				cur.ApplySnapshot(snap)
+			}
+		})
+	}()
+}
+
+// RequestJoinChannel joins ch immediately, or opens the channel password modal if locked.
+func (s *AppStore) RequestJoinChannel(ch service.ChannelDTO) {
+	if !s.IsConnected() {
+		return
+	}
+	sess := s.Session()
+	if ch.ID == sess.OwnChannelID || ch.ID == sess.JoiningChannelID {
+		return
+	}
+	if ch.HasPassword {
+		s.ChannelPasswordModal = ChannelPasswordModalState{
+			Open:        true,
+			ChannelID:   ch.ID,
+			ChannelName: ch.Name,
+		}
+		return
+	}
+	s.JoinChannel(ch.ID, "")
+}
+
+// JoinChannel moves the user into channelID with optional password.
+func (s *AppStore) JoinChannel(channelID uint64, password string) {
+	sess := s.Session()
+	if channelID == sess.OwnChannelID || channelID == sess.JoiningChannelID {
+		return
+	}
+	sess.JoiningChannelID = channelID
+	sessID := s.ActiveSessionID
+	fromModal := s.ChannelPasswordModal.Open && s.ChannelPasswordModal.ChannelID == channelID
+	if fromModal {
+		s.ChannelPasswordModal.Submitting = true
+		s.ChannelPasswordModal.Error = ""
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.Join(ctx, service.JoinChannelReq{
+			SessionID: sessID,
+			ChannelID: channelID,
+			Password:  password,
+		})
+		s.DispatchUI(func() {
+			if fromModal {
+				s.ChannelPasswordModal.Submitting = false
+			}
+			if s.IsSessionClosed(sessID) {
+				return
+			}
+			cur, ok := s.Sessions[sessID]
+			if !ok || cur == nil {
+				return
+			}
+			if cur.JoiningChannelID == channelID {
+				cur.JoiningChannelID = 0
+			}
+			if err != nil {
+				if fromModal {
+					s.ChannelPasswordModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if fromModal {
+				s.ChannelPasswordModal.Open = false
+				s.ChannelPasswordModal.Password = ""
+				s.ChannelPasswordModal.Error = ""
+			}
+			cur.OwnChannelID = channelID
+			if cur.LastChannelPasswords == nil {
+				cur.LastChannelPasswords = make(map[uint64]string)
+			}
+			if password != "" {
+				cur.LastChannelPasswords[channelID] = password
+			} else {
+				delete(cur.LastChannelPasswords, channelID)
+			}
+			s.RefreshVoiceStatus()
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// SubscribeAllChannels subscribes to every channel so all members are visible.
+func (s *AppStore) SubscribeAllChannels() {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.Subscribe(ctx, service.SubscribeChannelReq{SessionID: sessID, All: true})
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessID) {
+				return
+			}
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "已显示全部频道成员", Type: "info"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// ToggleChannelSubscription subscribes or unsubscribes one channel.
+func (s *AppStore) ToggleChannelSubscription(ch service.ChannelDTO) {
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var err error
+		if ch.Subscribed {
+			_, err = s.App.Channel.Unsubscribe(ctx, service.UnsubscribeChannelReq{SessionID: sessID, ChannelID: ch.ID})
+		} else {
+			_, err = s.App.Channel.Subscribe(ctx, service.SubscribeChannelReq{SessionID: sessID, ChannelID: ch.ID})
+		}
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// InspectClient selects a client in the right contextual inspector and fetches live details.
+func (s *AppStore) InspectClient(clientID uint16) {
+	sess := s.Session()
+	sess.InspectorKind = InspectClient
+	sess.InspectClientID = clientID
+	s.Prefs.InspectorOpen = true
+	if cached, ok := sess.ClientDetailsCache[clientID]; ok {
+		cp := cached
+		sess.ClientDetail = &cp
+	} else {
+		sess.ClientDetail = nil
+	}
+
+	s.inspectMu.Lock()
+	if s.inspectCancel != nil {
+		s.inspectCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	s.inspectCancel = cancel
+	s.inspectMu.Unlock()
+
+	sessID := s.ActiveSessionID
+	go func() {
+		defer cancel()
+		detail, err := s.App.Channel.GetClient(ctx, service.GetClientReq{
+			SessionID:             sessID,
+			ClientID:              clientID,
+			RefreshVariables:      true,
+			RefreshConnectionInfo: true,
+		})
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessID) {
+				return
+			}
+			cur, ok := s.Sessions[sessID]
+			if !ok || cur == nil {
+				return
+			}
+			cp := detail
+			cur.PutClientDetail(clientID, cp)
+			if s.Session() == cur && cur.InspectorKind == InspectClient && cur.InspectClientID == clientID {
+				cur.ClientDetail = &cp
+			}
+		})
+	}()
+}
+
+// InspectChannel selects a channel in the right inspector and loads its full description.
+func (s *AppStore) InspectChannel(channelID uint64) {
+	sess := s.Session()
+	sess.InspectorKind = InspectChannel
+	sess.InspectChannelID = channelID
+	s.Prefs.InspectorOpen = true
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		detail, err := s.App.Channel.GetChannel(ctx, service.GetChannelReq{
+			SessionID:          sessID,
+			ChannelID:          channelID,
+			RefreshDescription: true,
+		})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			cur := s.Session()
+			if cur.InspectorKind == InspectChannel && cur.InspectChannelID == channelID {
+				cp := detail
+				cur.ChannelDetail = &cp
+			}
+		})
+	}()
+}
+
+// InspectServer switches the right inspector to Server overview.
+func (s *AppStore) InspectServer() {
+	sess := s.Session()
+	sess.InspectorKind = InspectServer
+	s.Prefs.InspectorOpen = true
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		info, err := s.App.Connection.GetServerInfo(ctx, service.GetServerInfoReq{
+			SessionID: sessID,
+			Refresh:   true,
+		})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(info.SessionID) {
+				return
+			}
+			if cur, ok := s.Sessions[info.SessionID]; ok && cur != nil {
+				cur.Server = info.Server
+			}
+		})
+	}()
+}
+
+// OpenProfileModal opens the nickname / description / away editor pre-filled with own client info.
+func (s *AppStore) OpenProfileModal() {
+	me, _ := s.OwnClient()
+	s.ProfileModal = ProfileModalState{
+		Open:        true,
+		Nickname:    me.Name,
+		Description: me.Description,
+		Away:        me.IsAway,
+		AwayMessage: me.AwayMessage,
+	}
+}
+
+// SubmitProfileModal applies nickname, description, and away changes to the active session.
+func (s *AppStore) SubmitProfileModal() {
+	nick := strings.TrimSpace(s.ProfileModal.Nickname)
+	if nick == "" {
+		s.ProfileModal.Error = "昵称不能为空"
+		return
+	}
+	desc := s.ProfileModal.Description
+	away := s.ProfileModal.Away
+	awayMsg := s.ProfileModal.AwayMessage
+	prevMe, _ := s.OwnClient()
+	prevAway := prevMe.IsAway
+	sessID := s.ActiveSessionID
+	s.ProfileModal.Open = false
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if _, err := s.App.Connection.UpdateProfile(ctx, service.UpdateProfileReq{
+			SessionID:   sessID,
+			Nickname:    &nick,
+			Description: &desc,
+		}); err != nil {
+			s.DispatchUI(func() { s.PushErrorToast(err) })
+			return
+		}
+		if _, err := s.App.Connection.SetAway(ctx, service.SetAwayReq{
+			SessionID: sessID,
+			Away:      away,
+			Message:   awayMsg,
+		}); err != nil {
+			s.DispatchUI(func() { s.PushErrorToast(err) })
+			return
+		}
+		s.DispatchUI(func() {
+			if away != prevAway {
+				if away {
+					s.PlayCue(sounds.CueAwayActivated)
+				} else {
+					s.PlayCue(sounds.CueAwayDeactivated)
+				}
+			}
+			s.PushToast(ToastNotice{Title: "个人信息已更新", Type: "success"})
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// ToggleAway toggles own away status cleanly.
+func (s *AppStore) ToggleAway() {
+	if !s.IsConnected() {
+		return
+	}
+	me, ok := s.OwnClient()
+	nextAway := true
+	if ok {
+		nextAway = !me.IsAway
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.SetAway(ctx, service.SetAwayReq{
+			SessionID: sessID,
+			Away:      nextAway,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			if nextAway {
+				s.PlayCue(sounds.CueAwayActivated)
+			} else {
+				s.PlayCue(sounds.CueAwayDeactivated)
+			}
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// ToggleTalkPower requests or cancels talk power in moderated channels.
+func (s *AppStore) ToggleTalkPower() {
+	if !s.IsConnected() {
+		return
+	}
+	me, ok := s.OwnClient()
+	reqTalk := true
+	if ok && me.TalkPowerRequesting {
+		reqTalk = false
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.RequestTalkPower(ctx, service.RequestTalkPowerReq{
+			SessionID: sessID,
+			Request:   reqTalk,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			if reqTalk {
+				s.PushToast(ToastNotice{Title: "已发送发言申请", Type: "info"})
+			} else {
+				s.PushToast(ToastNotice{Title: "已取消发言申请", Type: "info"})
+			}
+		})
+	}()
+}
+
+// --- Chat & Poke Actions ---
+
+// OpenPrivateChat switches to (or creates) a PM tab with clientID.
+func (s *AppStore) OpenPrivateChat(cl service.ClientDTO) {
+	sess := s.Session()
+	tab := sess.EnsurePMTab(cl.ID, cl.UID, cl.Name)
+	sess.SelectChatTab(tab.ID)
+	s.ActivePage = PageWorkspace
+}
+
+// SendActiveChatMessage sends the active tab's draft to channel, server, or PM peer.
+func (s *AppStore) SendActiveChatMessage() {
+	if !s.IsConnected() {
+		return
+	}
+	sess := s.Session()
+	tab := sess.ActiveChatTab()
+	if tab == nil {
+		return
+	}
+	msg := strings.TrimSpace(tab.Draft)
+	if msg == "" {
+		return
+	}
+	tab.Draft = ""
+	sessID := s.ActiveSessionID
+	kind := tab.Kind
+	peerID := tab.PeerClientID
+	peerName := tab.PeerName
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		var err error
+		switch kind {
+		case service.ChatTargetServer:
+			_, err = s.App.Chat.SendServerMessage(ctx, service.SendServerMessageReq{
+				SessionID: sessID,
+				Message:   msg,
+			})
+		case service.ChatTargetClient:
+			_, err = s.App.Chat.SendPrivateMessage(ctx, service.SendPrivateMessageReq{
+				SessionID:        sessID,
+				TargetClientID:   peerID,
+				TargetClientName: peerName,
+				Message:          msg,
+			})
+		default:
+			_, err = s.App.Chat.SendChannelMessage(ctx, service.SendChannelMessageReq{
+				SessionID: sessID,
+				Message:   msg,
+			})
+		}
+		if err != nil {
+			s.DispatchUI(func() {
+				s.PushErrorToast(err)
+			})
+		}
+	}()
+}
+
+// OpenPokeModal opens the poke input modal for a target user.
+func (s *AppStore) OpenPokeModal(cl service.ClientDTO) {
+	s.PokeModal = PokeModalState{
+		Open:       true,
+		ClientID:   cl.ID,
+		ClientName: cl.Name,
+	}
+}
+
+// SendPoke sends a poke alert to clientID.
+func (s *AppStore) SendPoke(clientID uint16, clientName, message string) {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Chat.PokeClient(ctx, service.PokeClientReq{
+			SessionID:        sessID,
+			TargetClientID:   clientID,
+			TargetClientName: clientName,
+			Message:          strings.TrimSpace(message),
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: fmt.Sprintf("已戳一下 %s", clientName), Type: "success"})
+		})
+	}()
+}
+
+// --- Voice, Audio Device & Mic Test Actions ---
+
+// RefreshVoiceStatus refreshes voice status snapshot.
+func (s *AppStore) RefreshVoiceStatus() {
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.GetStatus(context.Background(), service.GetVoiceStatusReq{SessionID: sessID})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			s.Voice = vs
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// RefreshDevices enumerates capture & playback audio devices.
+func (s *AppStore) RefreshDevices() {
+	sessID := s.ActiveSessionID
+	go func() {
+		resp, err := s.App.AudioDevice.ListDevices(context.Background(), service.ListAudioDevicesReq{SessionID: sessID})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			s.CaptureDevices = resp.CaptureDevices
+			s.PlaybackDevices = resp.PlaybackDevices
+		})
+	}()
+}
+
+// ToggleInputMute toggles microphone mute.
+func (s *AppStore) ToggleInputMute() {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		vs, err := s.App.Voice.SetInputMuted(ctx, service.SetMuteReq{SessionID: sessID})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			if vs.InputMuted {
+				s.PlayCue(sounds.CueMicMuted)
+			} else {
+				s.PlayCue(sounds.CueMicActivated)
+			}
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// ToggleOutputMute toggles headphone/speaker deafen.
+func (s *AppStore) ToggleOutputMute() {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		vs, err := s.App.Voice.SetOutputMuted(ctx, service.SetMuteReq{SessionID: sessID})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			if vs.OutputMuted {
+				s.PlayCueAlways(sounds.CueSoundMuted)
+			} else {
+				s.PlayCueAlways(sounds.CueSoundResumed)
+			}
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// SetInputDevice selects the active microphone (works offline and online).
+func (s *AppStore) SetInputDevice(deviceID string) {
+	sessID := s.ActiveSessionID
+	s.Settings.Audio.InputDevice = deviceID
+	go func() {
+		_, err := s.App.AudioDevice.SetInputDevice(context.Background(), service.SetAudioDeviceReq{
+			SessionID: sessID,
+			DeviceID:  deviceID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.RefreshVoiceStatus()
+		})
+	}()
+}
+
+// SetOutputDevice selects the active speaker/headphone (works offline and online).
+func (s *AppStore) SetOutputDevice(deviceID string) {
+	sessID := s.ActiveSessionID
+	s.Settings.Audio.OutputDevice = deviceID
+	go func() {
+		_, err := s.App.AudioDevice.SetOutputDevice(context.Background(), service.SetAudioDeviceReq{
+			SessionID: sessID,
+			DeviceID:  deviceID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.RefreshVoiceStatus()
+		})
+	}()
+}
+
+// SetCaptureAndVADMode switches among the 4 user-facing microphone activation modes.
+func (s *AppStore) SetCaptureAndVADMode(captureMode, vadMode string) {
+	s.Voice.CaptureMode = captureMode
+	s.Settings.Audio.CaptureMode = captureMode
+	if vadMode != "" {
+		s.Voice.VADMode = vadMode
+		s.Settings.Audio.VADMode = vadMode
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx := context.Background()
+		vs, err := s.App.Voice.SetCaptureMode(ctx, service.SetCaptureModeReq{
+			SessionID: sessID,
+			Mode:      captureMode,
+		})
+		if err == nil && vadMode != "" {
+			vs, err = s.App.Voice.SetVAD(ctx, service.SetVADReq{
+				SessionID: sessID,
+				Mode:      vadMode,
+			})
+		}
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			s.notifyHotkeysDirty()
+		})
+	}()
+}
+
+// SetVADParams updates auto sensitivity, manual threshold, or hangover ms with debouncing.
+func (s *AppStore) SetVADParams(sensitivity *float64, thresholdDB *float64, hangoverMs *int) {
+	if sensitivity != nil {
+		s.Voice.VADSensitivity = *sensitivity
+		s.Settings.Audio.VADSensitivity = *sensitivity
+	}
+	if thresholdDB != nil {
+		s.Voice.VADThresholdDB = *thresholdDB
+		s.Settings.Audio.VADThresholdDB = *thresholdDB
+	}
+	if hangoverMs != nil {
+		s.Voice.VADHangoverMs = *hangoverMs
+		s.Settings.Audio.VADHangoverMs = *hangoverMs
+	}
+	sessID := s.ActiveSessionID
+	req := service.SetVADReq{
+		SessionID:   sessID,
+		Mode:        s.Voice.VADMode,
+		Sensitivity: sensitivity,
+		ThresholdDB: thresholdDB,
+		HangoverMs:  hangoverMs,
+	}
+	s.debounce("vad", 60*time.Millisecond, func() {
+		vs, err := s.App.Voice.SetVAD(context.Background(), req)
+		if err == nil {
+			s.DispatchUI(func() { s.Voice = vs })
+		}
+	})
+}
+
+// SetNoiseSuppression updates the smart noise suppression tier.
+func (s *AppStore) SetNoiseSuppression(level string) {
+	s.Voice.NoiseSuppression = level
+	s.Settings.Audio.NoiseSuppression = level
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetNoiseSuppression(context.Background(), service.SetNoiseSuppressionReq{
+			SessionID: sessID,
+			Level:     level,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+		})
+	}()
+}
+
+// SetInputGain updates microphone input gain [-24, +24] dB with debouncing.
+func (s *AppStore) SetInputGain(gainDB float64) {
+	gainDB = math.Round(gainDB*2) / 2
+	s.Voice.InputGainDB = gainDB
+	s.Settings.Audio.InputGainDB = gainDB
+	sessID := s.ActiveSessionID
+	s.debounce("input_gain", 60*time.Millisecond, func() {
+		vs, err := s.App.Voice.SetInputGain(context.Background(), service.SetInputGainReq{
+			SessionID: sessID,
+			GainDB:    gainDB,
+		})
+		if err == nil {
+			s.DispatchUI(func() { s.Voice = vs })
+		}
+	})
+}
+
+// SetSpeechDSP toggles automatic volume leveling.
+func (s *AppStore) SetSpeechDSP(enabled bool) {
+	s.Voice.SpeechDSPEnabled = enabled
+	s.Settings.Audio.SpeechDSPEnabled = enabled
+	sessID := s.ActiveSessionID
+	go func() {
+		e := enabled
+		vs, err := s.App.Voice.SetSpeechDSP(context.Background(), service.SetSpeechDSPReq{
+			SessionID: sessID,
+			Enabled:   &e,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+		})
+	}()
+}
+
+// SetMasterVolume updates overall playback volume [0.0, 4.0] with debouncing.
+func (s *AppStore) SetMasterVolume(vol float64) {
+	if vol < 0 {
+		vol = 0
+	}
+	if vol > 4 {
+		vol = 4
+	}
+	s.Voice.MasterVolume = vol
+	s.Settings.Audio.MasterVolume = vol
+	sessID := s.ActiveSessionID
+	s.debounce("master_vol", 60*time.Millisecond, func() {
+		vs, err := s.App.Voice.SetMasterVolume(context.Background(), service.SetMasterVolumeReq{
+			SessionID: sessID,
+			Volume:    vol,
+		})
+		if err == nil {
+			s.DispatchUI(func() { s.Voice = vs })
+		}
+	})
+}
+
+// SetUserVolume updates per-user volume [0.0, 4.0] with 80ms debounce.
+func (s *AppStore) SetUserVolume(cl service.ClientDTO, vol float64) {
+	if vol < 0 {
+		vol = 0
+	}
+	if vol > 4 {
+		vol = 4
+	}
+	if s.Settings.Audio.UserVolumes == nil {
+		s.Settings.Audio.UserVolumes = make(map[string]float64)
+	}
+	if cl.UID != "" {
+		s.Settings.Audio.UserVolumes[cl.UID] = vol
+	}
+	sessID := s.ActiveSessionID
+	s.debounce("uvol:"+cl.UID, 80*time.Millisecond, func() {
+		_, _ = s.App.Voice.SetUserVolume(context.Background(), service.SetUserVolumeReq{
+			SessionID:  sessID,
+			ClientID:   cl.ID,
+			ClientName: cl.Name,
+			UID:        cl.UID,
+			Volume:     vol,
+		})
+	})
+}
+
+// ResetUserVolume restores a user's playback volume to 100%.
+func (s *AppStore) ResetUserVolume(cl service.ClientDTO) {
+	if cl.UID != "" && s.Settings.Audio.UserVolumes != nil {
+		delete(s.Settings.Audio.UserVolumes, cl.UID)
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		_, _ = s.App.Voice.DeleteUserVolume(context.Background(), service.DeleteUserVolumeReq{
+			SessionID:  sessID,
+			ClientID:   cl.ID,
+			ClientName: cl.Name,
+			UID:        cl.UID,
+		})
+	}()
+}
+
+// Queue transitions in UI order without waiting for the network on the UI thread.
+// A delayed press must never overtake a quick release and leave the mic open.
+func (s *AppStore) queueHoldChange(apply func()) {
+	previous := s.holdDone
+	done := make(chan struct{})
+	s.holdDone = done
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		apply()
+	}()
+}
+
+// SetPTT forwards push-to-talk key state immediately.
+func (s *AppStore) SetPTT(active bool) {
+	s.FocusedPTT = false
+	changed := s.PTTPressed != active
+	s.PTTPressed = active
+	if !s.IsConnected() {
+		return
+	}
+	if changed && s.Voice.CaptureMode == service.CaptureModePTT && !s.Voice.InputMuted {
+		if active {
+			s.PlayCue(sounds.CueMicClickOn)
+		} else {
+			s.PlayCue(sounds.CueMicClickOff)
+		}
+	}
+	sessID := s.ActiveSessionID
+	s.queueHoldChange(func() {
+		_, _ = s.App.Voice.SetPTT(context.Background(), service.SetPTTReq{
+			SessionID: sessID,
+			Active:    active,
+		})
+	})
+}
+
+// SetWhisperActive forwards whisper hold key state immediately.
+func (s *AppStore) SetWhisperActive(active bool) {
+	s.FocusedWhisper = false
+	changed := s.WhisperPressed != active
+	s.WhisperPressed = active
+	if !s.IsConnected() {
+		return
+	}
+	if changed && !s.Voice.InputMuted {
+		if active {
+			s.PlayCue(sounds.CueMicClickOn)
+		} else {
+			s.PlayCue(sounds.CueMicClickOff)
+		}
+	}
+	sessID := s.ActiveSessionID
+	s.queueHoldChange(func() {
+		_, _ = s.App.Voice.SetWhisperActive(context.Background(), service.SetWhisperActiveReq{
+			SessionID: sessID,
+			Active:    active,
+		})
+	})
+}
+
+// QuickSetWhisperClient sets a single client as direct whisper target.
+func (s *AppStore) QuickSetWhisperClient(cl service.ClientDTO) {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetWhisperTarget(context.Background(), service.SetWhisperTargetReq{
+			SessionID: sessID,
+			Target: service.WhisperTargetDTO{
+				GroupMode: false,
+				ClientIDs: []uint16{cl.ID},
+			},
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			s.PushToast(ToastNotice{Title: "已将 " + cl.Name + " 设为悄悄话对象", Type: "info"})
+		})
+	}()
+}
+
+// QuickSetWhisperChannel sets a single channel as direct whisper target.
+func (s *AppStore) QuickSetWhisperChannel(ch service.ChannelDTO) {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetWhisperTarget(context.Background(), service.SetWhisperTargetReq{
+			SessionID: sessID,
+			Target: service.WhisperTargetDTO{
+				GroupMode:  false,
+				ChannelIDs: []uint64{ch.ID},
+			},
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			s.PushToast(ToastNotice{Title: "已将频道「" + ch.Name + "」设为悄悄话对象", Type: "info"})
+		})
+	}()
+}
+
+// SubmitWhisperModal applies the configured direct or group whisper target.
+func (s *AppStore) SubmitWhisperModal() {
+	if !s.IsConnected() {
+		s.WhisperModal.Error = "请先连接到服务器后再设置悄悄话对象"
+		return
+	}
+	var target service.WhisperTargetDTO
+	if s.WhisperModal.GroupMode {
+		target = service.WhisperTargetDTO{
+			GroupMode:   true,
+			GroupType:   s.WhisperModal.GroupType,
+			GroupTarget: s.WhisperModal.GroupTarget,
+			TargetID:    s.WhisperModal.TargetGroupID,
+		}
+	} else {
+		var cids []uint16
+		for cid, on := range s.WhisperModal.SelectedClients {
+			if on {
+				cids = append(cids, cid)
+			}
+		}
+		var chids []uint64
+		for chid, on := range s.WhisperModal.SelectedChans {
+			if on {
+				chids = append(chids, chid)
+			}
+		}
+		if len(cids) == 0 && len(chids) == 0 {
+			s.WhisperModal.Error = "请至少选择一个成员或频道"
+			return
+		}
+		slices.Sort(cids)
+		slices.Sort(chids)
+		target = service.WhisperTargetDTO{
+			GroupMode:  false,
+			ClientIDs:  cids,
+			ChannelIDs: chids,
+		}
+	}
+	s.WhisperModal.Error = ""
+	s.WhisperModal.Open = false
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetWhisperTarget(context.Background(), service.SetWhisperTargetReq{
+			SessionID: sessID,
+			Target:    target,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			s.PushToast(ToastNotice{Title: "已更新悄悄话对象", Type: "success"})
+		})
+	}()
+}
+
+// ClearWhisper clears active whisper target configuration.
+func (s *AppStore) ClearWhisper() {
+	if !s.IsConnected() {
+		s.Voice.WhisperTarget = nil
+		return
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.ClearWhisper(context.Background(), service.ClearWhisperReq{SessionID: sessID})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Voice = vs
+			s.PushToast(ToastNotice{Title: "已清除悄悄话对象", Type: "info"})
+		})
+	}()
+}
+
+// StartMicTest starts the offline microphone test (or informs user if active call is already metering).
+func (s *AppStore) StartMicTest() {
+	loopback := s.MicTestLoopback
+	sessID := s.ActiveSessionID
+	go func() {
+		st, err := s.App.AudioDevice.StartMicTest(context.Background(), service.StartMicTestReq{
+			SessionID: sessID,
+			Loopback:  loopback,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.MicTest = st
+			if st.UsingActiveSession {
+				s.PushToast(ToastNotice{Title: "当前正在通话中，音量条已实时显示", Type: "info"})
+			}
+		})
+	}()
+}
+
+// StopMicTest stops the offline microphone test and releases the audio device.
+func (s *AppStore) StopMicTest() {
+	go func() {
+		st, _ := s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
+		s.DispatchUI(func() {
+			s.MicTest = st
+			zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: s.Voice.NoiseFloorDB, DynamicThresholdDB: s.Voice.DynamicThresholdDB}
+			if !s.IsConnected() {
+				s.SetAudioLevel(zero)
+			}
+		})
+	}()
+}
+
+// ToggleMicTestLoopback switches self-monitoring on/off (restarting offline mic test if active).
+func (s *AppStore) ToggleMicTestLoopback(enabled bool) {
+	s.MicTestLoopback = enabled
+	if s.MicTest.Running {
+		s.StartMicTest()
+	}
+}
+
+// --- Bookmark Actions ---
+
+// RefreshBookmarks reloads saved bookmarks from storage.
+func (s *AppStore) RefreshBookmarks() {
+	go func() {
+		resp, err := s.App.Bookmark.List(context.Background(), service.ListBookmarksReq{})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			s.Bookmarks = resp.Bookmarks
+			s.notifyTrayDirty()
+		})
+	}()
+}
+
+// OpenNewBookmarkModal opens the modal for creating a new bookmark.
+func (s *AppStore) OpenNewBookmarkModal() {
+	defaultID := ""
+	for _, id := range s.Identities {
+		if id.IsDefault {
+			defaultID = id.ID
+			break
+		}
+	}
+	s.BookmarkModal = BookmarkModalState{
+		Open:             true,
+		IdentityID:       defaultID,
+		AutoSubscribeAll: true,
+	}
+}
+
+// OpenEditBookmarkModal opens the modal prefilled with bookmark bm (passwords stay empty unless replaced).
+func (s *AppStore) OpenEditBookmarkModal(bm service.BookmarkDTO) {
+	s.BookmarkModal = BookmarkModalState{
+		Open:               true,
+		EditingID:          bm.ID,
+		Name:               bm.Name,
+		Address:            bm.Address,
+		Nickname:           bm.Nickname,
+		IdentityID:         bm.IdentityID,
+		HasServerPassword:  bm.HasServerPassword,
+		DefaultChannel:     bm.DefaultChannel,
+		HasChannelPassword: bm.HasChannelPassword,
+		HasDefaultToken:    bm.HasDefaultToken,
+		AutoSubscribeAll:   bm.AutoSubscribeAll,
+		Notes:              bm.Notes,
+	}
+}
+
+// SubmitBookmarkModal saves a created or updated bookmark.
+func (s *AppStore) SubmitBookmarkModal() {
+	name := strings.TrimSpace(s.BookmarkModal.Name)
+	addr := strings.TrimSpace(s.BookmarkModal.Address)
+	if name == "" || addr == "" {
+		s.BookmarkModal.Error = "请填写名称与服务器地址"
+		return
+	}
+	host, port := splitHostPort(addr)
+	autoSub := s.BookmarkModal.AutoSubscribeAll
+	editingID := s.BookmarkModal.EditingID
+	m := s.BookmarkModal
+	s.BookmarkModal.Open = false
+	s.BookmarkModal.Error = ""
+
+	go func() {
+		ctx := context.Background()
+		var err error
+		if editingID == "" {
+			_, err = s.App.Bookmark.Create(ctx, service.CreateBookmarkReq{
+				Name:             name,
+				Host:             host,
+				Port:             port,
+				ServerPassword:   m.ServerPassword,
+				DefaultChannel:   strings.TrimSpace(m.DefaultChannel),
+				ChannelPassword:  m.ChannelPassword,
+				IdentityIDOrName: m.IdentityID,
+				Nickname:         strings.TrimSpace(m.Nickname),
+				DefaultToken:     strings.TrimSpace(m.DefaultToken),
+				AutoSubscribeAll: &autoSub,
+				Notes:            strings.TrimSpace(m.Notes),
+			})
+		} else {
+			nick := strings.TrimSpace(m.Nickname)
+			ch := strings.TrimSpace(m.DefaultChannel)
+			notes := strings.TrimSpace(m.Notes)
+			idRef := m.IdentityID
+			req := service.UpdateBookmarkReq{
+				IDOrName:         editingID,
+				Name:             &name,
+				Host:             &host,
+				Port:             &port,
+				DefaultChannel:   &ch,
+				IdentityIDOrName: &idRef,
+				Nickname:         &nick,
+				AutoSubscribeAll: &autoSub,
+				Notes:            &notes,
+			}
+			// Blank secret inputs keep existing encrypted secrets unchanged.
+			if m.ServerPassword != "" {
+				pw := m.ServerPassword
+				req.ServerPassword = &pw
+			}
+			if m.ChannelPassword != "" {
+				cpw := m.ChannelPassword
+				req.ChannelPassword = &cpw
+			}
+			if strings.TrimSpace(m.DefaultToken) != "" {
+				tok := strings.TrimSpace(m.DefaultToken)
+				req.DefaultToken = &tok
+			}
+			_, err = s.App.Bookmark.Update(ctx, req)
+		}
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "书签已保存", Type: "success"})
+			s.RefreshBookmarks()
+		})
+	}()
+}
+
+// DeleteBookmark removes a bookmark by ID.
+func (s *AppStore) DeleteBookmark(id string) {
+	go func() {
+		_, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "书签已删除", Type: "info"})
+			s.RefreshBookmarks()
+		})
+	}()
+}
+
+func (s *AppStore) matchingBookmarksForCurrentServer() []service.BookmarkDTO {
+	if !s.IsConnected() {
+		return nil
+	}
+	sess := s.Session()
+	sessHost, sessPort := splitHostPort(sess.Address)
+	sessHost = strings.TrimSuffix(strings.TrimPrefix(sessHost, "["), "]")
+	var matches []service.BookmarkDTO
+	for _, bm := range s.Bookmarks {
+		if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
+			matches = append(matches, bm)
+			continue
+		}
+		if sessHost == "" {
+			continue
+		}
+		bmHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(bm.Host), "["), "]")
+		bmPort := bm.Port
+		if bmPort == 0 {
+			bmPort = 9987
+		}
+		if strings.EqualFold(bmHost, sessHost) && bmPort == sessPort {
+			matches = append(matches, bm)
+		}
+	}
+	return matches
+}
+
+// IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
+func (s *AppStore) IsCurrentServerBookmarked() bool {
+	return len(s.matchingBookmarksForCurrentServer()) > 0
+}
+
+// ToggleCurrentServerBookmark bookmarks the active server or removes matching bookmarks if already saved.
+func (s *AppStore) ToggleCurrentServerBookmark() {
+	if !s.IsConnected() {
+		return
+	}
+	matches := s.matchingBookmarksForCurrentServer()
+	if len(matches) == 0 {
+		s.SaveCurrentServerAsBookmark()
+		return
+	}
+	sessID := s.ActiveSessionID
+	ids := make([]string, 0, len(matches))
+	for _, bm := range matches {
+		ids = append(ids, bm.ID)
+	}
+	go func() {
+		var firstErr error
+		deleted := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if _, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id}); err != nil {
+				if service.CodeOf(err) == service.ErrCodeNotFound {
+					deleted[id] = true
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			deleted[id] = true
+		}
+		s.DispatchUI(func() {
+			if len(deleted) > 0 {
+				s.Bookmarks = slices.DeleteFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool {
+					return deleted[bm.ID]
+				})
+				if cur, ok := s.Sessions[sessID]; ok && cur != nil && deleted[cur.BookmarkID] {
+					cur.BookmarkID = ""
+					cur.BookmarkName = ""
+					if cur.ConnectReq != nil && cur.ConnectReq.BookmarkIDOrName != "" {
+						reqCopy := *cur.ConnectReq
+						reqCopy.BookmarkIDOrName = ""
+						if reqCopy.Address == "" {
+							reqCopy.Address = cur.Address
+						}
+						cur.ConnectReq = &reqCopy
+					}
+				}
+			}
+			if firstErr != nil && len(deleted) == 0 {
+				s.PushErrorToast(firstErr)
+			} else if firstErr != nil {
+				s.PushErrorToast(firstErr)
+				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
+			} else {
+				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
+			}
+			s.RefreshBookmarks()
+		})
+	}()
+}
+
+// SaveCurrentServerAsBookmark saves the active connected server into bookmarks.
+func (s *AppStore) SaveCurrentServerAsBookmark() {
+	if !s.IsConnected() {
+		return
+	}
+	sess := s.Session()
+	name := strings.TrimSpace(sess.Server.Name)
+	if name == "" {
+		name = "收藏服务器"
+	}
+	sessID := s.ActiveSessionID
+	go func() {
+		saved, err := s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
+			SessionID: sessID,
+			Name:      name,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			if !slices.ContainsFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool { return bm.ID == saved.ID }) {
+				s.Bookmarks = append(s.Bookmarks, saved)
+			}
+			if s.ActiveSessionID == sessID {
+				s.Session().BookmarkID = saved.ID
+			}
+			s.PushToast(ToastNotice{Title: "已收藏当前服务器", Type: "success"})
+			s.RefreshBookmarks()
+		})
+	}()
+}
+
+// --- Identity Actions ---
+
+// RefreshIdentities reloads stored identities from local storage.
+func (s *AppStore) RefreshIdentities() {
+	go func() {
+		resp, err := s.App.Identity.List(context.Background(), service.ListIdentitiesReq{})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			s.Identities = resp.Identities
+			if len(s.Identities) == 0 {
+				s.SelectedIdentityID = ""
+				return
+			}
+			found := false
+			for _, id := range s.Identities {
+				if id.ID == s.SelectedIdentityID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.SelectIdentity(s.Identities[0].ID)
+			}
+		})
+	}()
+}
+
+// SubmitCreateIdentity creates a new local identity asynchronously.
+func (s *AppStore) SubmitCreateIdentity() {
+	if s.IdentityCreateModal.Creating {
+		return
+	}
+	name := strings.TrimSpace(s.IdentityCreateModal.Name)
+	nick := strings.TrimSpace(s.IdentityCreateModal.DefaultNickname)
+	lvl := int(math.Round(s.IdentityCreateModal.MinLevel))
+	if lvl < 8 {
+		lvl = 8
+	}
+	setDef := s.IdentityCreateModal.SetDefault
+	s.IdentityCreateModal.Creating = true
+	s.IdentityCreateModal.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		created, err := s.App.Identity.Create(ctx, service.CreateIdentityReq{
+			Name:             name,
+			DefaultNickname:  nick,
+			MinSecurityLevel: lvl,
+			SetDefault:       setDef,
+		})
+		s.DispatchUI(func() {
+			s.IdentityCreateModal.Creating = false
+			if err != nil {
+				s.IdentityCreateModal.Error = theme.FriendlyError(err)
+				return
+			}
+			s.IdentityCreateModal.Open = false
+			s.PushToast(ToastNotice{Title: "已新建身份「" + created.Name + "」", Type: "success"})
+			s.SelectedIdentityID = created.ID
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// SaveSelectedIdentity persists edits to the selected identity's name and default nickname.
+func (s *AppStore) SaveSelectedIdentity() {
+	if s.SelectedIdentityID == "" {
+		return
+	}
+	name := strings.TrimSpace(s.IdentityEditName)
+	nick := strings.TrimSpace(s.IdentityEditNick)
+	if name == "" {
+		s.PushToast(ToastNotice{Title: "身份名称不能为空", Type: "error"})
+		return
+	}
+	id := s.SelectedIdentityID
+	go func() {
+		_, err := s.App.Identity.Update(context.Background(), service.UpdateIdentityReq{
+			IDOrName:        id,
+			Name:            &name,
+			DefaultNickname: &nick,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "身份信息已保存", Type: "success"})
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// SetDefaultIdentity marks id as default identity.
+func (s *AppStore) SetDefaultIdentity(id string) {
+	go func() {
+		_, err := s.App.Identity.SetDefault(context.Background(), service.SetDefaultIdentityReq{IDOrName: id})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "已设为默认身份", Type: "success"})
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// DeleteIdentity removes an identity profile.
+func (s *AppStore) DeleteIdentity(id string) {
+	if s.Mining.Active && s.Mining.IdentityID == id {
+		s.CancelIdentityUpgrade()
+	}
+	go func() {
+		_, err := s.App.Identity.Delete(context.Background(), service.DeleteIdentityReq{IDOrName: id})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "身份已删除", Type: "info"})
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// ImportIdentityINIFromDialog opens a native .ini file picker and imports the identity.
+func (s *AppStore) ImportIdentityINIFromDialog() {
+	if s.OpenFileDialog == nil {
+		return
+	}
+	go func() {
+		path, err := s.OpenFileDialog("选择要导入的身份文件", []string{"ini"})
+		if err != nil || path == "" {
+			return
+		}
+		imp, err := s.App.Identity.ImportINI(context.Background(), service.ImportIdentityINIReq{
+			FilePath: path,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.SelectedIdentityID = imp.ID
+			s.PushToast(ToastNotice{Title: "已导入身份「" + imp.Name + "」", Type: "success"})
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// ExportIdentityINIToDialog exports the selected identity to a .ini file via native save dialog.
+func (s *AppStore) ExportIdentityINIToDialog(id service.IdentityDTO) {
+	if s.SaveFileDialog == nil {
+		return
+	}
+	go func() {
+		defaultName := strings.TrimSpace(id.Name)
+		if defaultName == "" {
+			defaultName = "identity"
+		}
+		path, err := s.SaveFileDialog("导出身份文件", defaultName+".ini", []string{"ini"})
+		if err != nil || path == "" {
+			return
+		}
+		_, err = s.App.Identity.ExportINI(context.Background(), service.ExportIdentityINIReq{
+			IDOrName: id.ID,
+			FilePath: path,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: "身份文件已导出", Type: "success"})
+		})
+	}()
+}
+
+// StartIdentityUpgrade launches a cancelable background security level upgrade.
+func (s *AppStore) StartIdentityUpgrade(id service.IdentityDTO, targetLevel int) {
+	if s.Mining.Active {
+		return
+	}
+	if targetLevel <= id.SecurityLevel {
+		s.PushToast(ToastNotice{Title: "当前安全等级已达到目标值", Type: "info"})
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Mining = MiningState{
+		Active:       true,
+		IdentityID:   id.ID,
+		IdentityName: id.Name,
+		CurrentLevel: id.SecurityLevel,
+		TargetLevel:  targetLevel,
+		Cancel:       cancel,
+	}
+	go func() {
+		defer cancel()
+		resp, err := s.App.Identity.ImproveSecurityLevel(ctx, service.ImproveSecurityLevelReq{
+			IDOrName:    id.ID,
+			TargetLevel: targetLevel,
+		})
+		s.DispatchUI(func() {
+			s.Mining.Active = false
+			s.Mining.Cancel = nil
+			if err != nil {
+				s.PushErrorToast(err)
+			} else if resp.Completed {
+				s.PushToast(ToastNotice{
+					Title: fmt.Sprintf("安全等级已提升至 %d", resp.Identity.SecurityLevel),
+					Type:  "success",
+				})
+			} else if resp.Canceled {
+				s.PushToast(ToastNotice{
+					Title: fmt.Sprintf("已停止提升，当前保留等级 %d", resp.Identity.SecurityLevel),
+					Type:  "info",
+				})
+			}
+			s.RefreshIdentities()
+		})
+	}()
+}
+
+// CancelIdentityUpgrade stops an ongoing security level upgrade while preserving achieved progress.
+func (s *AppStore) CancelIdentityUpgrade() {
+	if s.Mining.Cancel != nil {
+		s.Mining.Cancel()
+	}
+}
+
+// --- Settings & Hotkey Actions ---
+
+// SetHotkey persists a hotkey setting (core or GUI-only) and refreshes desktop shortcut registration.
+func (s *AppStore) SetHotkey(kind, value string) {
+	value = strings.TrimSpace(value)
+	switch kind {
+	case "show":
+		s.Prefs.ShowWindowHotkey = value
+		s.SavePrefs()
+		s.notifyHotkeysDirty()
+		return
+	case "away":
+		s.Prefs.ToggleAwayHotkey = value
+		s.SavePrefs()
+		s.notifyHotkeysDirty()
+		return
+	}
+
+	var key string
+	switch kind {
+	case "ptt":
+		key = "hotkeys.push_to_talk"
+		s.Settings.Hotkeys.PushToTalk = value
+	case "whisper":
+		key = "hotkeys.whisper"
+		s.Settings.Hotkeys.Whisper = value
+	case "mute":
+		key = "hotkeys.toggle_input_mute"
+		s.Settings.Hotkeys.ToggleInputMute = value
+	case "deafen":
+		key = "hotkeys.toggle_output_mute"
+		s.Settings.Hotkeys.ToggleOutputMute = value
+	default:
+		return
+	}
+	s.notifyHotkeysDirty()
+	go func() {
+		resp, err := s.App.Connection.SetSetting(context.Background(), service.SetSettingReq{
+			Key:   key,
+			Value: value,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Settings = resp.Settings
+			s.notifyHotkeysDirty()
+		})
+	}()
+}
+
+// ResetAllSettings resets both core storage.Settings and GUIPrefs back to defaults.
+func (s *AppStore) ResetAllSettings() {
+	s.Prefs = DefaultGUIPrefs()
+	s.SavePrefs()
+	if s.OnThemeDirty != nil {
+		s.OnThemeDirty(s.Prefs.ThemeMode)
+	}
+	go func() {
+		resp, err := s.App.Connection.ResetSettings(context.Background(), service.ResetSettingsReq{})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Settings = resp.Settings
+			s.RefreshVoiceStatus()
+			s.notifyHotkeysDirty()
+			s.PushToast(ToastNotice{Title: "已恢复默认设置", Type: "success"})
+		})
+	}()
+}
+
+// --- Stats Polling ---
+
+// RefreshConnectionStats fetches an immediate connection statistics snapshot for the active session
+// (used when opening the network status popover so live speed and cumulative bytes appear right away).
+func (s *AppStore) RefreshConnectionStats() {
+	if !s.IsConnected() {
+		return
+	}
+	sessionID := s.ActiveSessionID
+	if sessionID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
+			SessionID:          sessionID,
+			RefreshServerStats: true,
+			IncludeServer:      true,
+		})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			if sess, ok := s.Sessions[sessionID]; ok && sess != nil {
+				sess.RecordStats(stats)
+			}
+		})
+	}()
+}
+
+func (s *AppStore) startStatsPolling(sessionID string) {
+	s.statsMu.Lock()
+	if s.statsCancel != nil {
+		s.statsCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.statsCancel = cancel
+	s.statsMu.Unlock()
+
+	pollOnce := func(refreshSrv bool) {
+		stats, err := s.App.Connection.GetStats(ctx, service.GetConnectionStatsReq{
+			SessionID:          sessionID,
+			RefreshServerStats: refreshSrv,
+			IncludeServer:      refreshSrv,
+		})
+		if err != nil {
+			return
+		}
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessionID) {
+				return
+			}
+			sess, ok := s.Sessions[sessionID]
+			if !ok || sess == nil {
+				return
+			}
+			sess.RecordStats(stats)
+		})
+	}
+
+	go func() {
+		// Poll immediately once on connect so cumulative byte counts and latency are populated right away.
+		pollOnce(false)
+
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		tickCount := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !s.IsWindowVisible() {
+					continue
+				}
+				tickCount++
+				if !s.NetPopoverOpen && tickCount%2 != 0 {
+					continue
+				}
+				refreshSrv := s.NetPopoverOpen && tickCount%4 == 0
+				pollOnce(refreshSrv)
+			}
+		}
+	}()
+}
+
+func (s *AppStore) stopStatsPolling() {
+	s.statsMu.Lock()
+	cancel := s.statsCancel
+	s.statsCancel = nil
+	s.statsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Shutdown cancels background polling, mining, debouncers, and mic test cleanly.
+func (s *AppStore) Shutdown() {
+	s.stopStatsPolling()
+	s.inspectMu.Lock()
+	if s.inspectCancel != nil {
+		s.inspectCancel()
+		s.inspectCancel = nil
+	}
+	s.inspectMu.Unlock()
+	s.CancelIdentityUpgrade()
+	s.CancelDebouncers()
+	s.WaitPrefs()
+	if s.holdDone != nil {
+		<-s.holdDone
+	}
+	_, _ = s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
+	_ = SaveGUIPrefs(s.App.ConfigDir(), s.Prefs)
+}
+
+func findChannelAndOwn(nodes []service.ChannelTreeNodeDTO, targetChID uint64, ownClientID uint16) (bool, uint64) {
+	var found bool
+	var ownChID uint64
+	var walk func(list []service.ChannelTreeNodeDTO)
+	walk = func(list []service.ChannelTreeNodeDTO) {
+		for _, node := range list {
+			if node.Channel.ID == targetChID {
+				found = true
+			}
+			for _, cl := range node.Clients {
+				if ownClientID != 0 && cl.ID == ownClientID {
+					ownChID = node.Channel.ID
+				}
+			}
+			if len(node.Children) > 0 {
+				walk(node.Children)
+			}
+		}
+	}
+	walk(nodes)
+	return found, ownChID
+}
+
+func splitHostPort(addr string) (string, uint16) {
+	addr = strings.TrimSpace(addr)
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		if portNum, perr := strconv.ParseUint(p, 10, 16); perr == nil {
+			return h, uint16(portNum)
+		}
+		return h, 9987
+	}
+	return addr, 9987
+}

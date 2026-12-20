@@ -14,6 +14,7 @@ ts3gui.exe
 /build/
 cmd/ts3gui/rsrc_*.syso
 cmd/ts3gui/winres/icon.png
+cmd/ts3android/.mygo/
 
 # Go tooling & profiling
 coverage.txt
@@ -25,7 +26,7 @@ go.work.sum
 # Local sensitive identities / configs / audio dumps
 *.ini
 *.wav
-!cmd/ts3gui/internal/sounds/assets/*.wav
+!internal/gui/sounds/assets/*.wav
 .env
 .env.*
 !.env.example
