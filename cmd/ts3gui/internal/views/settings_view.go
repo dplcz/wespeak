@@ -48,6 +48,19 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 				})
 			})
 
+			// Audio settings entry card
+			settingsCard(c, p, "音频设置", func() {
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+						ui.Text(c, "麦克风、扬声器与降噪").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+						ui.Text(c, "配置输入输出设备、语音检测、降噪强度、本地试麦与手机蓝牙音频").FontSize(12).TextColor(p.TextMuted)
+					})
+					if ui.Button(c, "打开音频设置").Height(32).Clicked() {
+						st.Navigate(store.PageAudio)
+					}
+				})
+			})
+
 			// Window & notifications card
 			settingsCard(c, p, "窗口与提醒", func() {
 				prefSwitchRow(c, p, "关闭窗口时最小化到系统托盘", "关闭时保持后台运行，取消勾选则关闭窗口直接断开并退出", &st.Prefs.MinimizeToTray, func() {

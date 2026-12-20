@@ -101,18 +101,29 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 				st.SubscribeAllChannels()
 			}
 
+			isBookmarked := isConnected && st.IsCurrentServerBookmarked()
+			starTip := "收藏当前服务器"
+			if isBookmarked {
+				starTip = "已收藏"
+			}
 			starBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
-				Disabled(!isConnected).Tooltip("收藏当前服务器").Label("收藏当前服务器")
+				Disabled(!isConnected).Tooltip(starTip).Label(starTip)
+			starIcon := theme.IconStar
 			starIconColor := p.TextMuted.Alpha(0.45)
 			if isConnected {
 				starBtn.Cursor(ui.CursorPointer)
-				starIconColor = p.TextSecondary
+				if isBookmarked {
+					starIcon = theme.IconStarFilled
+					starIconColor = p.Away
+				} else {
+					starIconColor = p.TextSecondary
+				}
 				if starBtn.Hovered() {
 					starBtn.Background(p.Hover)
 				}
 			}
 			starBtn.Children(func() {
-				ui.Icon(c, theme.IconStar).Size(14, 14).TextColor(starIconColor)
+				ui.Icon(c, starIcon).Size(14, 14).TextColor(starIconColor)
 			})
 			if isConnected && starBtn.Clicked() {
 				st.SaveCurrentServerAsBookmark()

@@ -1687,6 +1687,33 @@ func (s *AppStore) DeleteBookmark(id string) {
 	}()
 }
 
+// IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
+func (s *AppStore) IsCurrentServerBookmarked() bool {
+	if !s.IsConnected() {
+		return false
+	}
+	sess := s.Session()
+	sessHost, sessPort := splitHostPort(sess.Address)
+	sessHost = strings.TrimSuffix(strings.TrimPrefix(sessHost, "["), "]")
+	for _, bm := range s.Bookmarks {
+		if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
+			return true
+		}
+		if sessHost == "" {
+			continue
+		}
+		bmHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(bm.Host), "["), "]")
+		bmPort := bm.Port
+		if bmPort == 0 {
+			bmPort = 9987
+		}
+		if strings.EqualFold(bmHost, sessHost) && bmPort == sessPort {
+			return true
+		}
+	}
+	return false
+}
+
 // SaveCurrentServerAsBookmark saves the active connected server into bookmarks.
 func (s *AppStore) SaveCurrentServerAsBookmark() {
 	if !s.IsConnected() {
@@ -1699,7 +1726,7 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 	}
 	sessID := s.ActiveSessionID
 	go func() {
-		_, err := s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
+		saved, err := s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
 			SessionID: sessID,
 			Name:      name,
 		})
@@ -1707,6 +1734,12 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 			if err != nil {
 				s.PushErrorToast(err)
 				return
+			}
+			if !slices.ContainsFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool { return bm.ID == saved.ID }) {
+				s.Bookmarks = append(s.Bookmarks, saved)
+			}
+			if s.ActiveSessionID == sessID {
+				s.Session().BookmarkID = saved.ID
 			}
 			s.PushToast(ToastNotice{Title: "已收藏当前服务器", Type: "success"})
 			s.RefreshBookmarks()

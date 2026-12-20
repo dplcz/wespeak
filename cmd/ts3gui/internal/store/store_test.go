@@ -208,11 +208,15 @@ func TestAppStoreAndEventBridgeEndToEndWithMockServer(t *testing.T) {
 
 	// 5. Voice mute / deafen toggles & Bookmark save current server.
 	uiMu.Lock()
+	if st.IsCurrentServerBookmarked() {
+		uiMu.Unlock()
+		t.Fatal("expected current server not bookmarked before saving")
+	}
 	st.ToggleInputMute()
 	st.SaveCurrentServerAsBookmark()
 	uiMu.Unlock()
 	waitUntil("input muted and bookmark saved", func() bool {
-		return st.Voice.InputMuted && len(st.Bookmarks) >= 1
+		return st.Voice.InputMuted && len(st.Bookmarks) >= 1 && st.IsCurrentServerBookmarked()
 	})
 
 	// 6. Disconnect cleanly.
