@@ -105,6 +105,7 @@ class WeSpeakCallService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        runCatching { WeSpeakDiagnostics.installCrashHandler(this) }
         ensureChannel()
     }
 
@@ -183,21 +184,26 @@ class WeSpeakCallService : Service() {
             try {
                 startForeground(NOTIFICATION_ID, notification, desiredType)
                 return true
-            } catch (_: SecurityException) {
+            } catch (e: SecurityException) {
+                WeSpeakDiagnostics.appendLog(this, "WARN", "CallService", "startForeground SecurityException type=$desiredType: ${e.message}")
                 if (desiredType != baseType) {
                     return runCatching {
                         startForeground(NOTIFICATION_ID, notification, baseType)
+                    }.onFailure {
+                        WeSpeakDiagnostics.appendLog(this, "ERROR", "CallService", "fallback mediaPlayback failed: ${it.message}")
                     }.isSuccess
                 }
                 return false
-            } catch (_: IllegalStateException) {
+            } catch (e: IllegalStateException) {
+                WeSpeakDiagnostics.appendLog(this, "ERROR", "CallService", "startForeground IllegalStateException: ${e.message}")
                 return false
             }
         }
         return try {
             startForeground(NOTIFICATION_ID, notification)
             true
-        } catch (_: IllegalStateException) {
+        } catch (e: IllegalStateException) {
+            WeSpeakDiagnostics.appendLog(this, "ERROR", "CallService", "startForeground legacy IllegalStateException: ${e.message}")
             false
         }
     }

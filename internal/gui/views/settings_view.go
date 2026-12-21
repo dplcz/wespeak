@@ -230,6 +230,33 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 				})
 			})
 
+			// Diagnostics log card (Android)
+			if st.ExportLogs != nil || st.ClearLogs != nil {
+				settingsCard(c, p, "诊断日志", func() {
+					ui.Column(c).Gap(8).Children(func() {
+						ui.Text(c, "自动记录警告、错误与异常崩溃信息，方便导出排查闪退问题。").
+							FontSize(12).TextColor(p.TextMuted)
+						if st.LogStatus != nil {
+							if summary := st.LogStatus(); summary != "" {
+								ui.Text(c, summary).FontSize(12.5).FontWeight(500).TextColor(p.TextSecondary)
+							}
+						}
+						ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+							if st.ExportLogs != nil {
+								if ui.PrimaryButton(c, "导出日志 (.log)").Height(32).Clicked() {
+									st.ExportLogs()
+								}
+							}
+							if st.ClearLogs != nil {
+								if ui.Button(c, "清空日志").Height(32).Clicked() {
+									st.ClearLogs()
+								}
+							}
+						})
+					})
+				})
+			}
+
 			// Version & manual update card
 			settingsCard(c, p, "版本与更新", func() {
 				curVer := st.App.Version()

@@ -85,6 +85,27 @@ func clearAndroidBridge() {
 	androidvoice.Uninstall()
 }
 
+func fetchNativeDiagnostics() (deviceInfo string, extra []diagSection, hasCrash bool) {
+	rep, err := androidvoice.GetDiagnostics(nil)
+	if err != nil {
+		log.Printf("ts3android: failed to read native diagnostics: %v", err)
+		return "", nil, false
+	}
+	hasCrash = rep.KotlinCrash != ""
+	extra = []diagSection{
+		{Title: "Android Exit Reasons (API 30+)", Body: rep.ExitReasons},
+		{Title: "Kotlin/JVM Crash Log", Body: rep.KotlinCrash},
+		{Title: "Android Native Service Log", Body: rep.AndroidLog},
+	}
+	return rep.Device, extra, hasCrash
+}
+
+func clearNativeDiagnostics() {
+	if err := androidvoice.ClearDiagnostics(nil); err != nil {
+		log.Printf("ts3android: failed to clear native diagnostics: %v", err)
+	}
+}
+
 func (c *androidCallController) syncFromStore() {
 	active, state := computeCallServiceState(c.st)
 	if active && c.notifAsked.CompareAndSwap(false, true) {

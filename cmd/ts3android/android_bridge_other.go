@@ -9,3 +9,6 @@ import (
 
 func installAndroidBridge(*store.AppStore, *service.App) {}
 func clearAndroidBridge()                                {}
+
+func fetchNativeDiagnostics() (string, []diagSection, bool) { return "", nil, false }
+func clearNativeDiagnostics()                               {}

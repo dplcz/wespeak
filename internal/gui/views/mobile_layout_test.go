@@ -533,3 +533,29 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 		t.Fatal("expected exported .ini bytes to be non-empty")
 	}
 }
+
+func TestSettingsDiagnosticsCardRendersWithinPhoneWidth(t *testing.T) {
+	st := newMobileTestStore(t, false)
+	st.ActivePage = store.PageSettings
+	st.LogStatus = func() string { return "检测到异常崩溃记录 · 当前日志 12 KB" }
+	exported := false
+	cleared := false
+	st.ExportLogs = func() { exported = true }
+	st.ClearLogs = func() { cleared = true }
+
+	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 2200)
+	tester.Frame()
+	assertWithinWidth(t, tester, "诊断日志", 360)
+	assertWithinWidth(t, tester, "导出日志 (.log)", 360)
+	assertWithinWidth(t, tester, "清空日志", 360)
+
+	if err := tester.Click("导出日志 (.log)"); err != nil {
+		t.Fatalf("click export logs: %v", err)
+	}
+	if err := tester.Click("清空日志"); err != nil {
+		t.Fatalf("click clear logs: %v", err)
+	}
+	if !exported || !cleared {
+		t.Fatalf("expected callbacks to fire: exported=%v cleared=%v", exported, cleared)
+	}
+}

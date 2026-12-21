@@ -52,6 +52,7 @@ object WeSpeakNetworkMonitor {
             callback = cb
             runCatching { cm.registerDefaultNetworkCallback(cb) }
                 .onFailure {
+                    WeSpeakDiagnostics.appendLog(ctx, "WARN", "NetMon", "registerDefaultNetworkCallback failed: ${it.message}")
                     callback = null
                     manager = null
                 }

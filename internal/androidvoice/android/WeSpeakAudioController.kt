@@ -110,9 +110,13 @@ object WeSpeakAudioController {
             }, mainHandler)
             .build()
         focusRequest = req
-        val res = runCatching { am.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val res = runCatching { am.requestAudioFocus(req) }
+            .onFailure { WeSpeakDiagnostics.appendLog(PluginHost.context, "WARN", "AudioCtrl", "requestAudioFocus error: ${it.message}") }
+            .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         if (res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
             emitFocus("paused")
+        } else if (res == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+            WeSpeakDiagnostics.appendLog(PluginHost.context, "WARN", "AudioCtrl", "requestAudioFocus returned FAILED")
         }
     }
 
@@ -243,7 +247,9 @@ object WeSpeakAudioController {
             val (id, _) = routeInfoApi31(dev) ?: return@firstOrNull false
             id.substringBefore(':').equals(target.substringBefore(':'), ignoreCase = true)
         } ?: return false
-        return runCatching { am.setCommunicationDevice(match) }.getOrDefault(false)
+        return runCatching { am.setCommunicationDevice(match) }
+            .onFailure { WeSpeakDiagnostics.appendLog(PluginHost.context, "WARN", "AudioCtrl", "setCommunicationDevice failed: ${it.message}") }
+            .getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")

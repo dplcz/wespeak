@@ -5,6 +5,8 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -24,12 +26,19 @@ func main() {
 		log.Fatalf("ts3android: failed to resolve config directory: %v", err)
 	}
 
+	diag, diagErr := initDiagLogger(resolvedConfigDir)
+	if diagErr != nil {
+		log.Printf("ts3android: diagnostic file logger disabled: %v", diagErr)
+	}
+
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: resolvedConfigDir,
+		Logger:    diag.Logger(),
 	})
 	if err != nil {
 		log.Fatalf("ts3android: failed to initialize service app: %v", err)
 	}
+	log.Printf("ts3android: startup version=%s configDir=%s", svcApp.Version(), resolvedConfigDir)
 
 	st := store.NewAppStore(svcApp)
 	st.Bootstrap()
@@ -37,23 +46,31 @@ func main() {
 	bridge := store.NewEventBridge(st)
 
 	var (
-		win       *mygo.Window
-		closeOnce sync.Once
+		win            *mygo.Window
+		closeOnce      sync.Once
+		nativeHasCrash atomic.Bool
 	)
 
 	cleanup := func() {
 		closeOnce.Do(func() {
+			log.Printf("ts3android: shutdown starting")
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnThemeDirty = nil
 			st.NotifyDesktop = nil
 			st.OpenFileDialog = nil
 			st.SaveDataDialog = nil
+			st.LogStatus = nil
+			st.ExportLogs = nil
+			st.ClearLogs = nil
 			st.OpenExternalURL = nil
 			clearAndroidBridge()
 			st.Shutdown()
 			bridge.Stop()
 			_ = svcApp.Close()
+			if diag != nil {
+				_ = diag.Close()
+			}
 		})
 	}
 
@@ -148,6 +165,48 @@ func main() {
 			}
 			return mygo.Dialog.SaveCopy(tmpPath, defaultName)
 		}
+		st.LogStatus = func() string {
+			return diag.StatusSummary(nativeHasCrash.Load())
+		}
+		st.ExportLogs = func() {
+			saveFn := st.SaveDataDialog
+			if saveFn == nil {
+				return
+			}
+			go func() {
+				deviceInfo, extra, hasCrash := fetchNativeDiagnostics()
+				nativeHasCrash.Store(hasCrash)
+				report := diag.BuildExportReport(svcApp.Version(), deviceInfo, extra)
+				name := "wespeak-" + time.Now().Format("20060102-150405") + ".log"
+				saved, err := saveFn("导出运行日志", name, report, []string{"log", "txt"})
+				if err == nil && saved == "" {
+					return
+				}
+				st.DispatchUI(func() {
+					if err != nil {
+						log.Printf("ts3android: export logs failed: %v", err)
+						st.PushToast(store.ToastNotice{Title: "导出日志失败", Type: "error"})
+						return
+					}
+					st.PushToast(store.ToastNotice{Title: "运行日志已导出", Description: name, Type: "success"})
+				})
+			}()
+		}
+		st.ClearLogs = func() {
+			go func() {
+				err := diag.Clear()
+				clearNativeDiagnostics()
+				nativeHasCrash.Store(false)
+				st.DispatchUI(func() {
+					if err != nil {
+						log.Printf("ts3android: clear logs failed: %v", err)
+						st.PushToast(store.ToastNotice{Title: "清空日志失败", Type: "error"})
+						return
+					}
+					st.PushToast(store.ToastNotice{Title: "日志已清空", Type: "info"})
+				})
+			}()
+		}
 		st.OpenExternalURL = func(rawURL string) {
 			if rawURL == "" {
 				return
@@ -165,6 +224,13 @@ func main() {
 		})
 
 		installAndroidBridge(st, svcApp)
+		go func() {
+			_, _, hasCrash := fetchNativeDiagnostics()
+			nativeHasCrash.Store(hasCrash)
+			if hasCrash {
+				log.Printf("ts3android: WARN previous Kotlin/JVM crash record detected")
+			}
+		}()
 		bridge.Start()
 	})
 

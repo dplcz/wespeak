@@ -73,6 +73,14 @@ type networkChangedPayload struct {
 	Available bool   `json:"available"`
 }
 
+// DiagnosticsReport mirrors native Android crash, exit-reason, and service logs.
+type DiagnosticsReport struct {
+	Device      string `json:"device"`
+	ExitReasons string `json:"exitReasons"`
+	KotlinCrash string `json:"kotlinCrash"`
+	AndroidLog  string `json:"androidLog"`
+}
+
 type bridge struct{}
 
 // Serialize concurrent runtime permission prompts: Android cancels overlapping dialogs.
@@ -282,6 +290,31 @@ func OpenAppSettings(ctx context.Context) error {
 		defer cancel()
 	}
 	return mygo.Native(pluginID).Call(ctx, "openAppSettings", nil, nil)
+}
+
+// GetDiagnostics fetches Android device metadata, historical process exit reasons
+// (API 30+), Kotlin uncaught exception logs, and native service warnings/errors.
+func GetDiagnostics(ctx context.Context) (DiagnosticsReport, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	var out DiagnosticsReport
+	if err := mygo.Native(pluginID).Call(ctx, "getDiagnostics", nil, &out); err != nil {
+		return DiagnosticsReport{}, err
+	}
+	return out, nil
+}
+
+// ClearDiagnostics deletes native Android crash and service log files.
+func ClearDiagnostics(ctx context.Context) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	return mygo.Native(pluginID).Call(ctx, "clearDiagnostics", nil, nil)
 }
 
 func (b *bridge) HasMicPermission() bool {

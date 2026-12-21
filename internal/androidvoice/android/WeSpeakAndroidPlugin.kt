@@ -19,6 +19,10 @@ import org.json.JSONObject
  * and ConnectivityManager.NetworkCallback notifications.
  */
 class WeSpeakAndroidPlugin : MyGoPlugin {
+    init {
+        runCatching { WeSpeakDiagnostics.installCrashHandler(PluginHost.context) }
+    }
+
     private val prefs
         get() = PluginHost.context.getSharedPreferences("wespeak.permissions", Context.MODE_PRIVATE)
 
@@ -151,8 +155,10 @@ class WeSpeakAndroidPlugin : MyGoPlugin {
                     WeSpeakCallService.startOrUpdate(PluginHost.context, title, text, muted, micActive)
                     reply.success(null)
                 } catch (e: IllegalStateException) {
+                    WeSpeakDiagnostics.appendLog(PluginHost.context, "ERROR", "CallService", "ForegroundDenied: ${e.message}")
                     reply.failure(PluginFailure("ForegroundDenied", e.message ?: "cannot start foreground service"))
                 } catch (e: SecurityException) {
+                    WeSpeakDiagnostics.appendLog(PluginHost.context, "ERROR", "CallService", "SecurityError: ${e.message}")
                     reply.failure(PluginFailure("SecurityError", e.message ?: "foreground service permission denied"))
                 }
             }
@@ -190,6 +196,16 @@ class WeSpeakAndroidPlugin : MyGoPlugin {
                 }
                 val ok = WeSpeakAudioController.setRoute(PluginHost.context, routeId)
                 reply.success(JSONObject().put("ok", ok))
+            }
+
+            "getDiagnostics" -> {
+                WeSpeakDiagnostics.installCrashHandler(PluginHost.context)
+                reply.success(WeSpeakDiagnostics.collectReport(PluginHost.context))
+            }
+
+            "clearDiagnostics" -> {
+                WeSpeakDiagnostics.clearLogs(PluginHost.context)
+                reply.success(null)
             }
 
             else -> reply.failure(PluginFailure("NoMethod", method))

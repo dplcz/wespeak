@@ -431,6 +431,9 @@ type AppStore struct {
 	OpenDirDialog            func(title string) (string, error)
 	SaveFileDialog           func(title, defaultName string, exts []string) (string, error)
 	SaveDataDialog           func(title, defaultName string, data []byte, exts []string) (string, error)
+	LogStatus                func() string
+	ExportLogs               func()
+	ClearLogs                func()
 	OpenFolder               func(path string)
 	OpenExternalURL          func(rawURL string)
 	RelaunchWithConfigDir    func(dir string) error
