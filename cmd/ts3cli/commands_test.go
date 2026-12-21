@@ -306,6 +306,24 @@ func TestREPLAllOnlineCommandsViaService(t *testing.T) {
 	if out := exec("/token ADMIN-TOKEN-OK"); !strings.Contains(out, "Privilege key redeemed") {
 		t.Fatalf("unexpected /token output: %q", out)
 	}
+	if out := exec("/mkch CliRoom"); !strings.Contains(out, "Created channel") {
+		t.Fatalf("unexpected /mkch output: %q", out)
+	}
+	if out := exec("/editch CliRoom topic hello"); !strings.Contains(out, "Updated channel") {
+		t.Fatalf("unexpected /editch output: %q", out)
+	}
+	if out := exec("/move Alice Music"); !strings.Contains(out, "Moved Alice") {
+		t.Fatalf("unexpected /move output: %q", out)
+	}
+	if out := exec("/grant Alice on"); !strings.Contains(out, "TalkPowerGranted=true") {
+		t.Fatalf("unexpected /grant output: %q", out)
+	}
+	if out := exec("/kickch Alice quiet"); !strings.Contains(out, "Kicked Alice (channel)") {
+		t.Fatalf("unexpected /kickch output: %q", out)
+	}
+	if out := exec("/delch CliRoom force"); !strings.Contains(out, "Deleted channel") {
+		t.Fatalf("unexpected /delch output: %q", out)
+	}
 	exec("/nick ReplHero2")
 	exec("/away grabbing coffee")
 	exec("/back")

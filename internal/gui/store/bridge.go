@@ -314,6 +314,15 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		s.ActiveSessionID = p.SessionID
 		sess.State = service.ConnectionStateConnected
 		sess.Connecting = false
+		if p.Address != "" {
+			sess.Address = p.Address
+		}
+		if p.BookmarkID != "" {
+			sess.BookmarkID = p.BookmarkID
+		}
+		if p.BookmarkName != "" {
+			sess.BookmarkName = p.BookmarkName
+		}
 		sess.OwnClientID = p.OwnClientID
 		sess.Server = p.Server
 		sess.StatusBanner = ""

@@ -343,7 +343,7 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	uiMu.Unlock()
 
 	waitUntil("switched to srv2 cleanly while retaining srv1 tab as disconnected", func() bool {
-		if !st.IsConnected() || st.ActiveSessionID == "" ||
+		if !st.IsConnected() || st.DefaultSession.Connecting || st.ActiveSessionID == "" ||
 			st.ActiveSessionID == firstSessID || st.Session().BookmarkID != bmResp.ID {
 			return false
 		}
@@ -497,5 +497,143 @@ func TestPrivilegeKeyAutoPromptAndRedeem(t *testing.T) {
 	uiMu.Unlock()
 	if reopened {
 		t.Fatal("expected auto-reconnect EventReady not to re-open already-prompted privilege key modal")
+	}
+}
+
+func TestBookmarkStarPersistsAcrossRestartAndNoNameConflict(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+	cfgDir := t.TempDir()
+
+	runSession := func(fn func(st *AppStore, waitUntil func(string, func() bool), uiMu *sync.Mutex)) {
+		t.Helper()
+		app, err := service.NewApp(service.AppOptions{
+			ConfigDir:     cfgDir,
+			DeviceManager: ts3mock.NewAudioDeviceManager(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Close()
+
+		var uiMu sync.Mutex
+		st := NewAppStore(app)
+		defer st.Shutdown()
+		st.Dispatch = func(f func()) {
+			uiMu.Lock()
+			defer uiMu.Unlock()
+			f()
+		}
+		st.Bootstrap()
+
+		bridge := NewEventBridge(st)
+		bridge.Start()
+		defer bridge.Stop()
+
+		waitUntil := func(desc string, cond func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				uiMu.Lock()
+				ok := cond()
+				uiMu.Unlock()
+				if ok {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			t.Fatalf("timed out waiting for: %s", desc)
+		}
+		fn(st, waitUntil, &uiMu)
+	}
+
+	// 1. Save current server as bookmark, then simulate full app restart.
+	var savedID string
+	runSession(func(st *AppStore, waitUntil func(string, func() bool), uiMu *sync.Mutex) {
+		uiMu.Lock()
+		st.QuickConnect.Address = srv.Addr()
+		st.QuickConnect.Nickname = "StarUser"
+		st.QuickConnect.AutoReconnect = false
+		st.ConnectQuick()
+		uiMu.Unlock()
+		waitUntil("initial quick connect", func() bool { return st.IsConnected() })
+
+		uiMu.Lock()
+		st.SaveCurrentServerAsBookmark()
+		uiMu.Unlock()
+		waitUntil("bookmark persisted", func() bool {
+			return len(st.Bookmarks) == 1 && st.IsCurrentServerBookmarked()
+		})
+		uiMu.Lock()
+		savedID = st.Bookmarks[0].ID
+		uiMu.Unlock()
+	})
+
+	// 2. Restart and reconnect via Bookmark card -> ReadyEvent & ConnectResp carry Address & BookmarkID immediately.
+	runSession(func(st *AppStore, waitUntil func(string, func() bool), uiMu *sync.Mutex) {
+		uiMu.Lock()
+		if len(st.Bookmarks) != 1 || st.Bookmarks[0].ID != savedID {
+			uiMu.Unlock()
+			t.Fatalf("expected persisted bookmark %q after restart, got %+v", savedID, st.Bookmarks)
+		}
+		st.ConnectBookmark(savedID)
+		uiMu.Unlock()
+		waitUntil("reconnected via bookmark with filled star and address", func() bool {
+			return st.IsConnected() && st.IsCurrentServerBookmarked() &&
+				st.Session().BookmarkID == savedID && st.Session().Address != ""
+		})
+		// Calling SaveCurrentServerAsBookmark when already bookmarked must not raise "already exists".
+		uiMu.Lock()
+		st.SaveCurrentServerAsBookmark()
+		lastToast := ""
+		if n := len(st.PendingToasts); n > 0 {
+			lastToast = st.PendingToasts[n-1].Title
+		}
+		uiMu.Unlock()
+		if lastToast != "当前服务器已在书签中" {
+			t.Fatalf("expected already-bookmarked notice, got %q", lastToast)
+		}
+	})
+
+	// 3. Restart and verify host normalization + duplicate-name disambiguation.
+	runSession(func(st *AppStore, waitUntil func(string, func() bool), uiMu *sync.Mutex) {
+		uiMu.Lock()
+		// Create a conflicting-name bookmark pointing at a different host to test deduplication.
+		st.QuickConnect.Address = srv.Addr()
+		st.QuickConnect.Nickname = "StarUser2"
+		st.QuickConnect.AutoReconnect = false
+		st.ConnectQuick()
+		uiMu.Unlock()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			uiMu.Lock()
+			ok := st.IsConnected() && st.IsCurrentServerBookmarked() && st.IsBookmarkCurrent(st.Bookmarks[0])
+			uiMu.Unlock()
+			if ok {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		uiMu.Lock()
+		if !(st.IsConnected() && st.IsCurrentServerBookmarked() && st.IsBookmarkCurrent(st.Bookmarks[0])) {
+			t.Fatalf("quick reconnect failed match: connected=%v active=%q sessAddr=%q sessBm=%q bm=%+v err=%q toasts=%+v",
+				st.IsConnected(), st.ActiveSessionID, st.Session().Address, st.Session().BookmarkID, st.Bookmarks, st.QuickConnect.Error, st.PendingToasts)
+		}
+		uiMu.Unlock()
+	})
+
+	// Direct check for trailing-dot host normalization and uniqueBookmarkName.
+	st := &AppStore{
+		Bookmarks: []service.BookmarkDTO{
+			{ID: "bm-1", Name: "Mock TS3", Host: "voice.example.com.", Port: 9987},
+		},
+	}
+	sess := &SessionState{Address: "VOICE.EXAMPLE.COM"}
+	if !st.bookmarkMatchesSession(sess, st.Bookmarks[0]) {
+		t.Fatal("expected trailing-dot and case-insensitive host match")
+	}
+	gotName := st.uniqueBookmarkName("Mock TS3", "127.0.0.1:10011")
+	if gotName == "Mock TS3" {
+		t.Fatalf("expected disambiguated bookmark name, got %q", gotName)
 	}
 }

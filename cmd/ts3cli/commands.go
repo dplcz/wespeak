@@ -19,6 +19,14 @@ const helpText = `Commands:
   /pm <clid|nick> <message>          Send private message to a client
   /poke <clid|nick> <message>        Poke a client
   /token, /privilegekey <key>        Redeem a privilege key on the current server
+  /kickch <clid|nick> [reason]       Kick a client from their channel
+  /kick <clid|nick> [reason]         Kick a client from the server
+  /ban <clid|nick> [sec] [reason]    Ban a client (0 = permanent)
+  /move <clid|nick> <cid|ch> [pw]    Move a client to another channel
+  /grant <clid|nick> <on|off>        Grant or revoke channel talk power
+  /mkch <name> [parentId]            Create a permanent channel or sub-channel
+  /editch <cid|name> <field> <val>   Edit channel (name|topic|desc|pw|max|type|codec|quality)
+  /delch <cid|name> [force]          Delete a channel
   /nick <newName>                    Change your nickname
   /away [message]                    Set away status with optional message
   /back                              Clear away status
@@ -351,6 +359,178 @@ func executeLineWithState(ctx context.Context, app *service.App, state *replStat
 			return false, "", err
 		}
 		return false, "Privilege key redeemed.", nil
+
+	case "/kickch", "/kick":
+		targetTok, reason := cutFirstArg(rest)
+		if targetTok == "" {
+			return false, "", fmt.Errorf("usage: %s <clid|nick> [reason]", cmdWord)
+		}
+		scope := "server"
+		if strings.EqualFold(cmdWord, "/kickch") {
+			scope = "channel"
+		}
+		req := service.KickClientReq{Scope: scope, Reason: reason}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
+		}
+		if _, err := app.Channel.KickClient(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Kicked %s (%s).", targetTok, scope), nil
+
+	case "/ban":
+		targetTok, rem := cutFirstArg(rest)
+		if targetTok == "" {
+			return false, "", fmt.Errorf("usage: /ban <clid|nick> [durationSec] [reason]")
+		}
+		var dur int64
+		reason := rem
+		if tok2, tail := cutFirstArg(rem); tok2 != "" {
+			if parsed, perr := strconv.ParseInt(tok2, 10, 64); perr == nil && parsed >= 0 {
+				dur = parsed
+				reason = tail
+			}
+		}
+		req := service.BanClientReq{DurationSec: dur, Reason: reason}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
+		}
+		if _, err := app.Channel.BanClient(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Banned %s (duration=%ds).", targetTok, dur), nil
+
+	case "/move":
+		targetTok, rem := cutFirstArg(rest)
+		chTok, pw := cutFirstArg(rem)
+		if targetTok == "" || chTok == "" {
+			return false, "", fmt.Errorf("usage: /move <clid|nick> <cid|channelName> [password]")
+		}
+		req := service.MoveClientReq{Password: pw}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
+		}
+		if cid, perr := strconv.ParseUint(chTok, 10, 64); perr == nil {
+			req.ChannelID = cid
+		} else {
+			req.ChannelName = chTok
+		}
+		if _, err := app.Channel.MoveClient(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Moved %s -> %s.", targetTok, chTok), nil
+
+	case "/grant":
+		targetTok, flagTok := cutFirstArg(rest)
+		if targetTok == "" || flagTok == "" {
+			return false, "", fmt.Errorf("usage: /grant <clid|nick> <on|off>")
+		}
+		granted, perr := parseOnOff(flagTok, false)
+		if perr != nil {
+			return false, "", perr
+		}
+		req := service.SetClientTalkPowerReq{Granted: granted}
+		if id, perr := strconv.ParseUint(targetTok, 10, 16); perr == nil {
+			req.TargetClientID = uint16(id)
+		} else {
+			req.TargetClientName = targetTok
+		}
+		if _, err := app.Channel.SetClientTalkPower(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("TalkPowerGranted=%v for %s.", granted, targetTok), nil
+
+	case "/mkch":
+		name, parentTok := cutFirstArg(rest)
+		if name == "" {
+			return false, "", fmt.Errorf("usage: /mkch <name> [parentId]")
+		}
+		req := service.CreateChannelReq{Name: name}
+		if parentTok != "" {
+			pid, perr := strconv.ParseUint(parentTok, 10, 64)
+			if perr != nil {
+				return false, "", fmt.Errorf("invalid parentId %q", parentTok)
+			}
+			req.ParentID = pid
+		}
+		if _, err := app.Channel.CreateChannel(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Created channel %q.", name), nil
+
+	case "/editch":
+		chTok, rem := cutFirstArg(rest)
+		field, val := cutFirstArg(rem)
+		if chTok == "" || field == "" {
+			return false, "", fmt.Errorf("usage: /editch <cid|name> <name|topic|desc|pw|max|type|codec|quality> <value>")
+		}
+		var chID uint64
+		if cid, perr := strconv.ParseUint(chTok, 10, 64); perr == nil {
+			chID = cid
+		} else {
+			info, cerr := app.Channel.GetChannel(ctx, service.GetChannelReq{ChannelName: chTok})
+			if cerr != nil {
+				return false, "", cerr
+			}
+			chID = info.Channel.ID
+		}
+		req := service.EditChannelReq{ChannelID: chID}
+		switch strings.ToLower(field) {
+		case "name":
+			req.Name = &val
+		case "topic":
+			req.Topic = &val
+		case "desc", "description":
+			req.Description = &val
+		case "pw", "password":
+			req.Password = &val
+		case "max", "maxclients":
+			n, perr := strconv.ParseInt(val, 10, 32)
+			if perr != nil {
+				return false, "", fmt.Errorf("invalid maxclients %q", val)
+			}
+			v := int32(n)
+			req.MaxClients = &v
+		case "type":
+			req.ChannelType = &val
+		case "codec":
+			req.Codec = &val
+		case "quality":
+			q, perr := strconv.ParseUint(val, 10, 8)
+			if perr != nil {
+				return false, "", fmt.Errorf("invalid quality %q", val)
+			}
+			v := uint8(q)
+			req.CodecQuality = &v
+		default:
+			return false, "", fmt.Errorf("unknown channel field %q", field)
+		}
+		if _, err := app.Channel.EditChannel(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Updated channel #%d (%s).", chID, field), nil
+
+	case "/delch":
+		chTok, flagTok := cutFirstArg(rest)
+		if chTok == "" {
+			return false, "", fmt.Errorf("usage: /delch <cid|name> [force]")
+		}
+		req := service.DeleteChannelReq{Force: strings.EqualFold(flagTok, "force")}
+		if cid, perr := strconv.ParseUint(chTok, 10, 64); perr == nil {
+			req.ChannelID = cid
+		} else {
+			req.ChannelName = chTok
+		}
+		if _, err := app.Channel.DeleteChannel(ctx, req); err != nil {
+			return false, "", err
+		}
+		return false, fmt.Sprintf("Deleted channel %s.", chTok), nil
 
 	case "/nick":
 		if rest == "" {

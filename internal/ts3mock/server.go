@@ -70,6 +70,23 @@ type Server struct {
 	rejectTokenUseCmd     bool
 	lastTokenCmd          string
 	lastTokenValue        string
+	lastKickClient        uint16
+	lastKickReasonID      int
+	lastKickMsg           string
+	lastBanClient         uint16
+	lastBanTime           int64
+	lastBanMsg            string
+	lastMovedClient       uint16
+	lastMovedChannel      uint64
+	lastTalkerClient      uint16
+	lastTalkerGranted     bool
+	nextChannelID         uint64
+	lastCreatedChannel    string
+	lastEditedChannelID   uint64
+	lastEditedChannelName string
+	lastEditedChannelPw   string
+	lastDeletedChannelID  uint64
+	lastDeletedForce      bool
 	connInfoReqCount      int
 	srvConnInfoReqCount   int
 	setConnInfoSeen       int
@@ -226,6 +243,41 @@ func (m *Server) LastTokenUsed() (cmdName, token string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastTokenCmd, m.lastTokenValue
+}
+
+// LastKick returns the last clientkick parameters recorded by the mock server.
+func (m *Server) LastKick() (clid uint16, reasonID int, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastKickClient, m.lastKickReasonID, m.lastKickMsg
+}
+
+// LastBan returns the last banclient parameters recorded by the mock server.
+func (m *Server) LastBan() (clid uint16, durationSec int64, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastBanClient, m.lastBanTime, m.lastBanMsg
+}
+
+// LastMove returns the last clientmove target client and channel.
+func (m *Server) LastMove() (clid uint16, cid uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastMovedClient, m.lastMovedChannel
+}
+
+// LastTalker returns the last client_is_talker update recorded by the mock server.
+func (m *Server) LastTalker() (clid uint16, granted bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastTalkerClient, m.lastTalkerGranted
+}
+
+// LastChannelAdmin returns the last channel create/edit/delete details observed by the mock server.
+func (m *Server) LastChannelAdmin() (createdName string, editedID uint64, editedName, editedPw string, deletedID uint64, deletedForce bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastCreatedChannel, m.lastEditedChannelID, m.lastEditedChannelName, m.lastEditedChannelPw, m.lastDeletedChannelID, m.lastDeletedForce
 }
 
 func (m *Server) Sessions() int {
@@ -685,16 +737,157 @@ func (m *Server) serve() {
 				sendAckAndErr(protocol.ErrOk, "ok")
 
 			case "clientmove":
+				clid := uint16(cmd.First().GetInt("clid"))
+				if clid == 0 {
+					clid = curClientID
+				}
 				targetCID := uint64(cmd.First().GetInt("cid"))
 				cpw := cmd.First().GetString("cpw")
 				m.lastMoveCpw = cpw
-				if targetCID == 3 && cpw != crypto.HashPassword("secret") {
+				m.lastMovedClient = clid
+				m.lastMovedChannel = targetCID
+				if targetCID == 3 && clid == curClientID && cpw != crypto.HashPassword("secret") {
 					sendAckAndErr(protocol.ErrChannelInvalidPassword, "invalid channel password")
 				} else {
-					mv := fmt.Sprintf(`notifyclientmoved ctid=%d reasonid=0 clid=%d`, targetCID, curClientID)
+					mv := fmt.Sprintf(`notifyclientmoved ctid=%d reasonid=0 clid=%d`, targetCID, clid)
 					m.sendS2CCommandLocked(packet.TypeCommand, []byte(mv))
 					sendAckAndErr(protocol.ErrOk, "ok")
 				}
+
+			case "clientkick":
+				clid := uint16(cmd.First().GetInt("clid"))
+				reasonID := int(cmd.First().GetInt("reasonid"))
+				msg := cmd.First().GetString("reasonmsg")
+				m.lastKickClient = clid
+				m.lastKickReasonID = reasonID
+				m.lastKickMsg = msg
+				if reasonID == int(protocol.ReasonKickChannel) {
+					mv := fmt.Sprintf(`notifyclientmoved ctid=1 reasonid=%d invokerid=%d invokername=%s invokeruid=%s reasonmsg=%s clid=%d`,
+						reasonID, curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg), clid)
+					m.sendS2CCommandLocked(packet.TypeCommand, []byte(mv))
+				} else {
+					left := fmt.Sprintf(`notifyclientleftview cfid=2 ctid=0 reasonid=%d invokerid=%d invokername=%s invokeruid=%s reasonmsg=%s clid=%d`,
+						reasonID, curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg), clid)
+					m.sendS2CCommandLocked(packet.TypeCommand, []byte(left))
+				}
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "banclient":
+				clid := uint16(cmd.First().GetInt("clid"))
+				dur := cmd.First().GetInt("time")
+				msg := cmd.First().GetString("banreason")
+				m.lastBanClient = clid
+				m.lastBanTime = dur
+				m.lastBanMsg = msg
+				left := fmt.Sprintf(`notifyclientleftview cfid=2 ctid=0 reasonid=%d invokerid=%d invokername=%s invokeruid=%s reasonmsg=%s bantime=%d clid=%d`,
+					protocol.ReasonKickServerBan, curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg), dur, clid)
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(left))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channelcreate":
+				row := cmd.First()
+				if m.nextChannelID < 200 {
+					m.nextChannelID = 200
+				}
+				cid := m.nextChannelID
+				m.nextChannelID++
+				name := row.GetString("channel_name")
+				m.lastCreatedChannel = name
+				cpid := uint64(row.GetInt("cpid"))
+				topic := row.GetString("channel_topic")
+				codec := row.GetInt("channel_codec")
+				if codec == 0 {
+					codec = int64(protocol.CodecOpusVoice)
+				}
+				qual := row.GetInt("channel_codec_quality")
+				if qual == 0 {
+					qual = 6
+				}
+				maxCl := row.GetInt("channel_maxclients")
+				unlim := 1
+				if v, ok := row.Get("channel_flag_maxclients_unlimited"); ok {
+					if v == "0" {
+						unlim = 0
+					}
+				} else if maxCl >= 0 {
+					maxCl = -1
+				}
+				perm := 1
+				if v, ok := row.Get("channel_flag_permanent"); ok && v == "0" {
+					perm = 0
+				}
+				semi := 0
+				if v, ok := row.Get("channel_flag_semi_permanent"); ok && v == "1" {
+					semi = 1
+				}
+				hasPw := 0
+				if v, ok := row.Get("channel_flag_password"); ok && v == "1" {
+					hasPw = 1
+				}
+				ev := fmt.Sprintf(`notifychannelcreated cid=%d cpid=%d channel_name=%s channel_topic=%s channel_codec=%d channel_codec_quality=%d channel_maxclients=%d channel_maxfamilyclients=-1 channel_order=0 channel_flag_permanent=%d channel_flag_semi_permanent=%d channel_flag_default=0 channel_flag_password=%d channel_codec_latency_factor=1 channel_codec_is_unencrypted=0 channel_delete_delay=0 channel_flag_maxclients_unlimited=%d channel_flag_maxfamilyclients_unlimited=1 channel_flag_maxfamilyclients_inherited=0 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0 invokerid=%d invokername=%s invokeruid=%s`,
+					cid, cpid, command.Escape(name), command.Escape(topic), codec, qual, maxCl, perm, semi, hasPw, unlim, curClientID, command.Escape(curNick), command.Escape(curUID))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channeledit":
+				row := cmd.First()
+				cid := uint64(row.GetInt("cid"))
+				m.lastEditedChannelID = cid
+				eb := command.NewBuilder("notifychanneledited").
+					ParamUint("cid", cid).
+					ParamInt("reasonid", int64(protocol.ReasonChanneledit)).
+					ParamUint("invokerid", uint64(curClientID)).
+					Param("invokername", curNick).
+					Param("invokeruid", curUID)
+				if name, ok := row.Get("channel_name"); ok {
+					m.lastEditedChannelName = name
+					eb.Param("channel_name", name)
+				}
+				if topic, ok := row.Get("channel_topic"); ok {
+					eb.Param("channel_topic", topic)
+				}
+				if desc, ok := row.Get("channel_description"); ok {
+					eb.Param("channel_description", desc)
+				}
+				if pw, ok := row.Get("channel_password"); ok {
+					m.lastEditedChannelPw = pw
+					if pw == "" {
+						eb.Param("channel_flag_password", "0")
+					} else {
+						eb.Param("channel_flag_password", "1")
+					}
+				}
+				if v, ok := row.Get("channel_codec"); ok {
+					eb.Param("channel_codec", v)
+				}
+				if v, ok := row.Get("channel_codec_quality"); ok {
+					eb.Param("channel_codec_quality", v)
+				}
+				if v, ok := row.Get("channel_maxclients"); ok {
+					eb.Param("channel_maxclients", v)
+				}
+				if v, ok := row.Get("channel_flag_maxclients_unlimited"); ok {
+					eb.Param("channel_flag_maxclients_unlimited", v)
+				}
+				if v, ok := row.Get("channel_flag_permanent"); ok {
+					eb.Param("channel_flag_permanent", v)
+				}
+				if v, ok := row.Get("channel_flag_semi_permanent"); ok {
+					eb.Param("channel_flag_semi_permanent", v)
+				}
+				m.sendS2CCommandLocked(packet.TypeCommand, eb.Bytes())
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "channeldelete":
+				row := cmd.First()
+				cid := uint64(row.GetInt("cid"))
+				force := row.GetString("force") == "1"
+				m.lastDeletedChannelID = cid
+				m.lastDeletedForce = force
+				ev := fmt.Sprintf(`notifychanneldeleted cid=%d invokerid=%d invokername=%s invokeruid=%s`,
+					cid, curClientID, command.Escape(curNick), command.Escape(curUID))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
 
 			case "sendtextmessage":
 				mode := int(cmd.First().GetInt("targetmode"))
@@ -779,11 +972,21 @@ func (m *Server) serve() {
 				sendAckAndErr(protocol.ErrOk, "ok")
 
 			case "clientedit":
-				desc := cmd.First().GetString("client_description")
-				m.lastDesc = desc
-				ub := command.NewBuilder("notifyclientupdated").
-					ParamUint("clid", uint64(curClientID)).
-					Param("client_description", desc)
+				row := cmd.First()
+				clid := uint16(row.GetInt("clid"))
+				if clid == 0 {
+					clid = curClientID
+				}
+				ub := command.NewBuilder("notifyclientupdated").ParamUint("clid", uint64(clid))
+				if desc, ok := row.Get("client_description"); ok {
+					m.lastDesc = desc
+					ub.Param("client_description", desc)
+				}
+				if talker, ok := row.Get("client_is_talker"); ok {
+					m.lastTalkerClient = clid
+					m.lastTalkerGranted = talker == "1"
+					ub.Param("client_is_talker", talker)
+				}
 				m.sendS2CCommandLocked(packet.TypeCommand, ub.Bytes())
 				sendAckAndErr(protocol.ErrOk, "ok")
 

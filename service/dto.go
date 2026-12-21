@@ -108,6 +108,7 @@ type SessionIdentityDTO struct {
 type ConnectResp struct {
 	SessionID    string             `json:"sessionId"`
 	State        string             `json:"state"`
+	Address      string             `json:"address,omitempty"`
 	BookmarkID   string             `json:"bookmarkId,omitempty"`
 	BookmarkName string             `json:"bookmarkName,omitempty"`
 	OwnClientID  uint16             `json:"ownClientId"`
@@ -530,6 +531,79 @@ type UnsubscribeChannelReq struct {
 	All         bool   `json:"all,omitempty"`
 	ChannelID   uint64 `json:"channelId,omitempty"`
 	ChannelName string `json:"channelName,omitempty"`
+}
+
+// KickClientReq kicks a visible client from their channel ("channel") or the server ("server").
+type KickClientReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	Scope            string `json:"scope"` // "channel" | "server"
+	Reason           string `json:"reason,omitempty"`
+}
+
+// BanClientReq bans a visible client. DurationSec <= 0 creates a permanent ban.
+type BanClientReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	DurationSec      int64  `json:"durationSec,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+}
+
+// MoveClientReq moves a visible client to the target channel.
+type MoveClientReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	ChannelID        uint64 `json:"channelId,omitempty"`
+	ChannelName      string `json:"channelName,omitempty"`
+	Password         string `json:"password,omitempty"`
+}
+
+// SetClientTalkPowerReq grants or revokes talk power for a visible client.
+type SetClientTalkPowerReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	Granted          bool   `json:"granted"`
+}
+
+// CreateChannelReq creates a top-level channel or sub-channel (when ParentID != 0).
+type CreateChannelReq struct {
+	SessionID    string `json:"sessionId,omitempty"`
+	ParentID     uint64 `json:"parentId,omitempty"`
+	Name         string `json:"name"`
+	Topic        string `json:"topic,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Password     string `json:"password,omitempty"`
+	ChannelType  string `json:"channelType,omitempty"` // "permanent" | "semipermanent" | "temporary"
+	Codec        string `json:"codec,omitempty"`       // "opus_voice" | "opus_music"
+	CodecQuality *uint8 `json:"codecQuality,omitempty"`
+	MaxClients   *int32 `json:"maxClients,omitempty"` // < 0 means unlimited
+}
+
+// EditChannelReq edits specified fields of an existing channel. Nil pointers remain unchanged.
+// Setting Password to an empty string clears the channel password.
+type EditChannelReq struct {
+	SessionID    string  `json:"sessionId,omitempty"`
+	ChannelID    uint64  `json:"channelId"`
+	Name         *string `json:"name,omitempty"`
+	Topic        *string `json:"topic,omitempty"`
+	Description  *string `json:"description,omitempty"`
+	Password     *string `json:"password,omitempty"`
+	ChannelType  *string `json:"channelType,omitempty"`
+	Codec        *string `json:"codec,omitempty"`
+	CodecQuality *uint8  `json:"codecQuality,omitempty"`
+	MaxClients   *int32  `json:"maxClients,omitempty"` // < 0 means unlimited
+}
+
+// DeleteChannelReq deletes an existing channel.
+type DeleteChannelReq struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	ChannelID   uint64 `json:"channelId,omitempty"`
+	ChannelName string `json:"channelName,omitempty"`
+	Force       bool   `json:"force,omitempty"`
 }
 
 // --- Chat DTOs ---

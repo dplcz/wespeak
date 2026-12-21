@@ -197,6 +197,37 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 			kvRow(c, p, "设备平台", cl.Platform)
 		}
 	})
+
+	if !isSelf && sess.State == service.ConnectionStateConnected {
+		inspectorCard(c, p, "管理操作", func() {
+			talkLbl := "授予发言权"
+			if cl.TalkPowerGranted {
+				talkLbl = "撤销发言权"
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "拉到当前频道").Disabled(sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID).Grow(1).Height(30).Clicked() {
+					st.MoveClientToOwnChannel(cl)
+				}
+				if ui.Button(c, "移动频道").Grow(1).Height(30).Clicked() {
+					st.OpenMoveClientModal(cl)
+				}
+			})
+			if ui.Button(c, talkLbl).WidthPercent(100).Height(30).Clicked() {
+				st.ToggleClientTalkPower(cl)
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "踢出频道").Grow(1).Height(30).Clicked() {
+					st.OpenKickModal(cl, "channel")
+				}
+				if ui.Button(c, "踢出服务器").Grow(1).Height(30).Clicked() {
+					st.OpenKickModal(cl, "server")
+				}
+				if ui.Button(c, "封禁").Grow(1).Height(30).Clicked() {
+					st.OpenBanModal(cl)
+				}
+			})
+		})
+	}
 }
 
 func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
@@ -267,6 +298,23 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 			ui.Text(c, desc).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
 		})
 	}
+
+	if sess.State == service.ConnectionStateConnected {
+		inspectorCard(c, p, "频道管理", func() {
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "新建子频道").Grow(1).Height(30).Clicked() {
+					cp := ch
+					st.OpenCreateChannelModal(&cp)
+				}
+				if ui.Button(c, "编辑频道").Grow(1).Height(30).Clicked() {
+					st.OpenEditChannelModal(ch)
+				}
+			})
+			if ui.Button(c, "删除频道").Disabled(ch.IsDefault).WidthPercent(100).Height(30).Clicked() {
+				st.OpenDeleteChannelModal(ch)
+			}
+		})
+	}
 }
 
 func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
@@ -307,6 +355,9 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 	})
 
 	if sess.State == service.ConnectionStateConnected {
+		if ui.Button(c, "新建频道").WidthPercent(100).Height(32).Clicked() {
+			st.OpenCreateChannelModal(nil)
+		}
 		if srv.AskForPrivilegekey {
 			inspectorCard(c, p, "权限提示", func() {
 				ui.Text(c, "服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").FontSize(12.5).TextColor(p.TextSecondary)

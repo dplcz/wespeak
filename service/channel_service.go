@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ts3client/book"
+	"ts3client/client"
 	"ts3client/protocol"
 )
 
@@ -272,4 +273,260 @@ func (s *ChannelService) Unsubscribe(ctx context.Context, req UnsubscribeChannel
 		ChannelID:   uint64(targetID),
 		ChannelName: targetName,
 	}, nil
+}
+
+// KickClient kicks a visible client from their current channel or from the server.
+func (s *ChannelService) KickClient(ctx context.Context, req KickClientReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	targetID, err := resolveAdminClientID(sess.cli.Book(), req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Scope)) {
+	case "channel":
+		err = sess.cli.KickClientFromChannel(ctx, targetID, req.Reason)
+	case "server":
+		err = sess.cli.KickClientFromServer(ctx, targetID, req.Reason)
+	default:
+		return AckResp{}, invalidArg("scope must be %q or %q", "channel", "server")
+	}
+	if err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// BanClient bans a visible client from the server (DurationSec <= 0 for permanent ban).
+func (s *ChannelService) BanClient(ctx context.Context, req BanClientReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	targetID, err := resolveAdminClientID(sess.cli.Book(), req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if req.DurationSec < 0 {
+		return AckResp{}, invalidArg("durationSec cannot be negative")
+	}
+	if err := sess.cli.BanClient(ctx, targetID, req.DurationSec, req.Reason); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// MoveClient moves a visible client to the specified channel.
+func (s *ChannelService) MoveClient(ctx context.Context, req MoveClientReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	b := sess.cli.Book()
+	targetID, err := resolveAdminClientID(b, req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	chID, err := resolveAdminChannelID(b, req.ChannelID, req.ChannelName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.MoveClient(ctx, targetID, chID, req.Password); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// SetClientTalkPower grants or revokes channel talk power for a visible client.
+func (s *ChannelService) SetClientTalkPower(ctx context.Context, req SetClientTalkPowerReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	targetID, err := resolveAdminClientID(sess.cli.Book(), req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.SetClientTalkPowerGranted(ctx, targetID, req.Granted); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// CreateChannel creates a new channel or sub-channel.
+func (s *ChannelService) CreateChannel(ctx context.Context, req CreateChannelReq) (AckResp, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return AckResp{}, invalidArg("channel name is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	chType := strings.TrimSpace(req.ChannelType)
+	if chType == "" {
+		chType = "permanent"
+	}
+	chType, err = normalizeChannelType(chType)
+	if err != nil {
+		return AckResp{}, err
+	}
+	codec := protocol.CodecOpusVoice
+	if strings.TrimSpace(req.Codec) != "" {
+		codec, err = parseCodecName(req.Codec)
+		if err != nil {
+			return AckResp{}, err
+		}
+	}
+	quality := uint8(6)
+	if req.CodecQuality != nil {
+		if *req.CodecQuality > 10 {
+			return AckResp{}, invalidArg("codecQuality must be between 0 and 10")
+		}
+		quality = *req.CodecQuality
+	}
+	params := client.ChannelParams{
+		Name:         &name,
+		ChannelType:  &chType,
+		Codec:        &codec,
+		CodecQuality: &quality,
+		MaxClients:   req.MaxClients,
+	}
+	if req.ParentID != 0 {
+		pid := protocol.ChannelId(req.ParentID)
+		params.ParentID = &pid
+	}
+	if req.Topic != "" {
+		t := req.Topic
+		params.Topic = &t
+	}
+	if req.Description != "" {
+		d := req.Description
+		params.Description = &d
+	}
+	if req.Password != "" {
+		pw := req.Password
+		params.Password = &pw
+	}
+	if err := sess.cli.CreateChannel(ctx, params); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// EditChannel updates specified fields on an existing channel.
+func (s *ChannelService) EditChannel(ctx context.Context, req EditChannelReq) (AckResp, error) {
+	if req.ChannelID == 0 {
+		return AckResp{}, invalidArg("channelId is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	var params client.ChannelParams
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			return AckResp{}, invalidArg("channel name cannot be empty")
+		}
+		params.Name = &trimmed
+	}
+	params.Topic = req.Topic
+	params.Description = req.Description
+	params.Password = req.Password
+	params.MaxClients = req.MaxClients
+	if req.ChannelType != nil {
+		chType, err := normalizeChannelType(*req.ChannelType)
+		if err != nil {
+			return AckResp{}, err
+		}
+		params.ChannelType = &chType
+	}
+	if req.Codec != nil {
+		codec, err := parseCodecName(*req.Codec)
+		if err != nil {
+			return AckResp{}, err
+		}
+		params.Codec = &codec
+	}
+	if req.CodecQuality != nil {
+		if *req.CodecQuality > 10 {
+			return AckResp{}, invalidArg("codecQuality must be between 0 and 10")
+		}
+		params.CodecQuality = req.CodecQuality
+	}
+	if err := sess.cli.EditChannel(ctx, protocol.ChannelId(req.ChannelID), params); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// DeleteChannel deletes an existing channel by ID or name.
+func (s *ChannelService) DeleteChannel(ctx context.Context, req DeleteChannelReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	chID, err := resolveAdminChannelID(sess.cli.Book(), req.ChannelID, req.ChannelName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.DeleteChannel(ctx, chID, req.Force); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+func resolveAdminClientID(b *book.Book, id uint16, name string) (protocol.ClientId, error) {
+	if id != 0 {
+		return protocol.ClientId(id), nil
+	}
+	if strings.TrimSpace(name) == "" {
+		return 0, invalidArg("targetClientId or targetClientName is required")
+	}
+	cl, ok := resolveBookClient(b, name)
+	if !ok {
+		return 0, newError(ErrCodeNotFound, fmt.Sprintf("client %q not found", name), nil)
+	}
+	return cl.Id, nil
+}
+
+func resolveAdminChannelID(b *book.Book, id uint64, name string) (protocol.ChannelId, error) {
+	if id != 0 {
+		return protocol.ChannelId(id), nil
+	}
+	if strings.TrimSpace(name) == "" {
+		return 0, invalidArg("channelId or channelName is required")
+	}
+	ch, ok := resolveBookChannel(b, name)
+	if !ok {
+		return 0, newError(ErrCodeNotFound, fmt.Sprintf("channel %q not found", name), nil)
+	}
+	return ch.Id, nil
+}
+
+func normalizeChannelType(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "permanent":
+		return "permanent", nil
+	case "semipermanent", "semi_permanent", "semi-permanent":
+		return "semipermanent", nil
+	case "temporary":
+		return "temporary", nil
+	default:
+		return "", invalidArg("channelType must be permanent, semipermanent, or temporary")
+	}
+}
+
+func parseCodecName(raw string) (protocol.Codec, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "opus_voice", "voice":
+		return protocol.CodecOpusVoice, nil
+	case "opus_music", "music":
+		return protocol.CodecOpusMusic, nil
+	default:
+		return 0, invalidArg("codec must be opus_voice or opus_music")
+	}
 }

@@ -91,7 +91,7 @@ func BookmarksView(c *ui.Context, st *store.AppStore) {
 }
 
 func bookmarkCard(c *ui.Context, st *store.AppStore, p *theme.Palette, bm service.BookmarkDTO) {
-	isCurrent := st.IsConnected() && st.Session().BookmarkID == bm.ID
+	isCurrent := st.IsBookmarkCurrent(bm)
 	card := ui.Column(c.Key("bm-"+bm.ID)).Padding(16).Gap(10).Radius(12).Background(p.Surface).Border(1, p.Border)
 	if isCurrent {
 		card.Border(1.5, p.Accent)

@@ -452,10 +452,13 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 			Revision:  rev,
 			At:        at,
 			Payload: ReadyEvent{
-				SessionID:   sess.id,
-				OwnClientID: uint16(e.OwnClientID),
-				Server:      srvDTO,
-				Reconnected: e.Reconnected,
+				SessionID:    sess.id,
+				Address:      sess.meta.Address,
+				BookmarkID:   sess.meta.BookmarkID,
+				BookmarkName: sess.meta.BookmarkName,
+				OwnClientID:  uint16(e.OwnClientID),
+				Server:       srvDTO,
+				Reconnected:  e.Reconnected,
 			},
 		})
 		// Emit a full ordered channel tree snapshot immediately on ready / reconnect.

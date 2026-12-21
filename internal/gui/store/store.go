@@ -268,6 +268,60 @@ type PrivilegeKeyModalState struct {
 	FromServerHint bool
 }
 
+// ClientModerationModalState drives kick-from-channel, kick-from-server, and ban confirmations.
+type ClientModerationModalState struct {
+	Open           bool
+	Mode           string // "kick_channel" | "kick_server" | "ban"
+	ClientID       uint16
+	ClientName     string
+	Reason         string
+	BanDurationSec int64 // 0 = permanent
+	Error          string
+	Submitting     bool
+}
+
+// MoveClientModalState moves a target client to a selected channel.
+type MoveClientModalState struct {
+	Open            bool
+	ClientID        uint16
+	ClientName      string
+	TargetChannelID uint64
+	Password        string
+	Error           string
+	Submitting      bool
+}
+
+// ChannelEditorModalState creates or edits a channel.
+type ChannelEditorModalState struct {
+	Open          bool
+	Editing       bool
+	ChannelID     uint64
+	ParentID      uint64
+	ParentName    string
+	Name          string
+	Topic         string
+	Description   string
+	Password      string
+	ClearPassword bool
+	HasPassword   bool
+	ChannelType   string  // "permanent" | "semipermanent" | "temporary"
+	Codec         string  // "opus_voice" | "opus_music"
+	Quality       float64 // 0..10
+	MaxClientsStr string  // "" or "-1" = unlimited
+	Error         string
+	Submitting    bool
+}
+
+// ChannelDeleteModalState confirms channel deletion with an optional force flag.
+type ChannelDeleteModalState struct {
+	Open        bool
+	ChannelID   uint64
+	ChannelName string
+	Force       bool
+	Error       string
+	Submitting  bool
+}
+
 // ProfileModalState edits own nickname, description, and away status.
 type ProfileModalState struct {
 	Open        bool
@@ -410,6 +464,10 @@ type AppStore struct {
 	BookmarkModal         BookmarkModalState
 	ChannelPasswordModal  ChannelPasswordModalState
 	PrivilegeKeyModal     PrivilegeKeyModalState
+	ClientModerationModal ClientModerationModalState
+	MoveClientModal       MoveClientModalState
+	ChannelEditorModal    ChannelEditorModalState
+	ChannelDeleteModal    ChannelDeleteModalState
 	ProfileModal          ProfileModalState
 	PokeModal             PokeModalState
 	WhisperModal          WhisperModalState

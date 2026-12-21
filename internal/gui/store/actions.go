@@ -471,7 +471,9 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			}
 			reqCopy := req
 			sess.ConnectReq = &reqCopy
-			if req.Address != "" {
+			if resp.Address != "" {
+				sess.Address = resp.Address
+			} else if req.Address != "" {
 				sess.Address = req.Address
 			}
 			s.ActiveSessionID = resp.SessionID
@@ -1075,6 +1077,458 @@ func (s *AppStore) SubmitPrivilegeKeyModal() {
 				s.PrivilegeKeyModal = PrivilegeKeyModalState{}
 			}
 			s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
+		})
+	}()
+}
+
+// --- Moderation & Channel Administration Actions (FEAT-007 / FEAT-008) ---
+
+// OpenKickModal opens the moderation modal for kicking a client from their channel or the server.
+func (s *AppStore) OpenKickModal(cl service.ClientDTO, scope string) {
+	mode := "kick_channel"
+	if scope == "server" {
+		mode = "kick_server"
+	}
+	s.ClientModerationModal = ClientModerationModalState{
+		Open:       true,
+		Mode:       mode,
+		ClientID:   cl.ID,
+		ClientName: cl.Name,
+	}
+}
+
+// OpenBanModal opens the moderation modal for banning a client from the server.
+func (s *AppStore) OpenBanModal(cl service.ClientDTO) {
+	s.ClientModerationModal = ClientModerationModalState{
+		Open:           true,
+		Mode:           "ban",
+		ClientID:       cl.ID,
+		ClientName:     cl.Name,
+		BanDurationSec: 3600,
+	}
+}
+
+// SubmitModerationModal executes kick-from-channel, kick-from-server, or ban.
+func (s *AppStore) SubmitModerationModal() {
+	m := &s.ClientModerationModal
+	if m.Submitting || !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	mode := m.Mode
+	cid := m.ClientID
+	name := m.ClientName
+	reason := strings.TrimSpace(m.Reason)
+	dur := m.BanDurationSec
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var err error
+		var successMsg string
+		switch mode {
+		case "kick_channel":
+			_, err = s.App.Channel.KickClient(ctx, service.KickClientReq{
+				SessionID:        sessID,
+				TargetClientID:   cid,
+				TargetClientName: name,
+				Scope:            "channel",
+				Reason:           reason,
+			})
+			successMsg = fmt.Sprintf("已将 %s 踢出频道", name)
+		case "kick_server":
+			_, err = s.App.Channel.KickClient(ctx, service.KickClientReq{
+				SessionID:        sessID,
+				TargetClientID:   cid,
+				TargetClientName: name,
+				Scope:            "server",
+				Reason:           reason,
+			})
+			successMsg = fmt.Sprintf("已将 %s 踢出服务器", name)
+		case "ban":
+			_, err = s.App.Channel.BanClient(ctx, service.BanClientReq{
+				SessionID:        sessID,
+				TargetClientID:   cid,
+				TargetClientName: name,
+				DurationSec:      dur,
+				Reason:           reason,
+			})
+			successMsg = fmt.Sprintf("已封禁 %s", name)
+		default:
+			err = fmt.Errorf("unsupported moderation mode: %s", mode)
+		}
+		s.DispatchUI(func() {
+			sameModal := s.ClientModerationModal.Mode == mode && s.ClientModerationModal.ClientID == cid
+			if sameModal {
+				s.ClientModerationModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.ClientModerationModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if sameModal {
+				s.ClientModerationModal = ClientModerationModalState{}
+			}
+			if !s.IsSessionClosed(sessID) {
+				if cur, exists := s.Sessions[sessID]; exists && cur != nil {
+					s.AppendActivity(cur, "server", successMsg)
+				}
+			}
+			s.PushToast(ToastNotice{Title: successMsg, Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// MoveClientToOwnChannel moves target client cl directly into our current channel.
+func (s *AppStore) MoveClientToOwnChannel(cl service.ClientDTO) {
+	if !s.IsConnected() {
+		return
+	}
+	sess := s.Session()
+	if sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID {
+		return
+	}
+	sessID := s.ActiveSessionID
+	targetChID := sess.OwnChannelID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
+			SessionID:        sessID,
+			TargetClientID:   cl.ID,
+			TargetClientName: cl.Name,
+			ChannelID:        targetChID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.PushToast(ToastNotice{Title: fmt.Sprintf("已将 %s 移动到当前频道", cl.Name), Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// OpenMoveClientModal opens the channel selector modal to move cl to another channel.
+func (s *AppStore) OpenMoveClientModal(cl service.ClientDTO) {
+	sess := s.Session()
+	defaultCh := sess.OwnChannelID
+	if defaultCh == cl.ChannelID {
+		defaultCh = 0
+		for _, ch := range sess.OrderedChannels() {
+			if ch.ID != cl.ChannelID {
+				defaultCh = ch.ID
+				break
+			}
+		}
+	}
+	s.MoveClientModal = MoveClientModalState{
+		Open:            true,
+		ClientID:        cl.ID,
+		ClientName:      cl.Name,
+		TargetChannelID: defaultCh,
+	}
+}
+
+// SubmitMoveClientModal moves the selected client to the target channel.
+func (s *AppStore) SubmitMoveClientModal() {
+	m := &s.MoveClientModal
+	if m.Submitting || !s.IsConnected() {
+		return
+	}
+	if m.TargetChannelID == 0 {
+		m.Error = "请选择目标频道"
+		return
+	}
+	sessID := s.ActiveSessionID
+	cid := m.ClientID
+	name := m.ClientName
+	chID := m.TargetChannelID
+	pw := m.Password
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
+			SessionID:        sessID,
+			TargetClientID:   cid,
+			TargetClientName: name,
+			ChannelID:        chID,
+			Password:         pw,
+		})
+		s.DispatchUI(func() {
+			sameModal := s.MoveClientModal.ClientID == cid
+			if sameModal {
+				s.MoveClientModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.MoveClientModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if sameModal {
+				s.MoveClientModal = MoveClientModalState{}
+			}
+			s.PushToast(ToastNotice{Title: fmt.Sprintf("已移动 %s", name), Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// ToggleClientTalkPower grants or revokes channel talk power for cl.
+func (s *AppStore) ToggleClientTalkPower(cl service.ClientDTO) {
+	if !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	grant := !cl.TalkPowerGranted
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.SetClientTalkPower(ctx, service.SetClientTalkPowerReq{
+			SessionID:        sessID,
+			TargetClientID:   cl.ID,
+			TargetClientName: cl.Name,
+			Granted:          grant,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			msg := fmt.Sprintf("已授予 %s 发言权", cl.Name)
+			if !grant {
+				msg = fmt.Sprintf("已撤销 %s 的发言权", cl.Name)
+			}
+			s.PushToast(ToastNotice{Title: msg, Type: "success"})
+		})
+	}()
+}
+
+// OpenCreateChannelModal opens the channel editor modal in create mode (top-level when parent is nil).
+func (s *AppStore) OpenCreateChannelModal(parent *service.ChannelDTO) {
+	st := ChannelEditorModalState{
+		Open:        true,
+		ChannelType: "permanent",
+		Codec:       "opus_voice",
+		Quality:     6,
+	}
+	if parent != nil {
+		st.ParentID = parent.ID
+		st.ParentName = parent.Name
+	}
+	s.ChannelEditorModal = st
+}
+
+// OpenEditChannelModal opens the channel editor modal pre-filled with ch properties.
+func (s *AppStore) OpenEditChannelModal(ch service.ChannelDTO) {
+	chType := ch.ChannelType
+	if chType != "permanent" && chType != "semipermanent" && chType != "temporary" {
+		chType = "permanent"
+	}
+	codec := "opus_voice"
+	if ch.Codec == "opus_music" {
+		codec = "opus_music"
+	}
+	maxStr := ""
+	if ch.MaxClients != "" && ch.MaxClients != "-1" && ch.MaxClients != "unlimited" {
+		maxStr = ch.MaxClients
+	}
+	desc := ch.Description
+	sess := s.Session()
+	if sess.ChannelDetail != nil && sess.ChannelDetail.Channel.ID == ch.ID && sess.ChannelDetail.Channel.Description != "" {
+		desc = sess.ChannelDetail.Channel.Description
+	}
+	s.ChannelEditorModal = ChannelEditorModalState{
+		Open:          true,
+		Editing:       true,
+		ChannelID:     ch.ID,
+		Name:          ch.Name,
+		Topic:         ch.Topic,
+		Description:   desc,
+		HasPassword:   ch.HasPassword,
+		ChannelType:   chType,
+		Codec:         codec,
+		Quality:       float64(ch.CodecQuality),
+		MaxClientsStr: maxStr,
+	}
+}
+
+// SubmitChannelEditorModal validates and executes channel create or edit.
+func (s *AppStore) SubmitChannelEditorModal() {
+	m := &s.ChannelEditorModal
+	if m.Submitting || !s.IsConnected() {
+		return
+	}
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		m.Error = "频道名称不能为空"
+		return
+	}
+	maxVal := int32(-1)
+	if rawMax := strings.TrimSpace(m.MaxClientsStr); rawMax != "" {
+		parsed, err := strconv.ParseInt(rawMax, 10, 32)
+		if err != nil || parsed < -1 {
+			m.Error = "人数上限请填写非负整数（留空为不限）"
+			return
+		}
+		maxVal = int32(parsed)
+	}
+	qVal := int(m.Quality + 0.5)
+	if qVal < 0 {
+		qVal = 0
+	} else if qVal > 10 {
+		qVal = 10
+	}
+	quality := uint8(qVal)
+	sessID := s.ActiveSessionID
+	editing := m.Editing
+	chID := m.ChannelID
+	parentID := m.ParentID
+	topic := m.Topic
+	desc := m.Description
+	pw := m.Password
+	clearPw := m.ClearPassword
+	chType := m.ChannelType
+	codec := m.Codec
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var err error
+		var successMsg string
+		if editing {
+			req := service.EditChannelReq{
+				SessionID:    sessID,
+				ChannelID:    chID,
+				Name:         &name,
+				Topic:        &topic,
+				Description:  &desc,
+				ChannelType:  &chType,
+				Codec:        &codec,
+				CodecQuality: &quality,
+				MaxClients:   &maxVal,
+			}
+			if clearPw {
+				empty := ""
+				req.Password = &empty
+			} else if pw != "" {
+				req.Password = &pw
+			}
+			_, err = s.App.Channel.EditChannel(ctx, req)
+			successMsg = fmt.Sprintf("已更新频道「%s」", name)
+		} else {
+			_, err = s.App.Channel.CreateChannel(ctx, service.CreateChannelReq{
+				SessionID:    sessID,
+				ParentID:     parentID,
+				Name:         name,
+				Topic:        topic,
+				Description:  desc,
+				Password:     pw,
+				ChannelType:  chType,
+				Codec:        codec,
+				CodecQuality: &quality,
+				MaxClients:   &maxVal,
+			})
+			successMsg = fmt.Sprintf("已创建频道「%s」", name)
+		}
+		s.DispatchUI(func() {
+			sameModal := s.ChannelEditorModal.Editing == editing && s.ChannelEditorModal.ChannelID == chID
+			if sameModal {
+				s.ChannelEditorModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.ChannelEditorModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if sameModal {
+				s.ChannelEditorModal = ChannelEditorModalState{}
+			}
+			if !s.IsSessionClosed(sessID) {
+				if cur, exists := s.Sessions[sessID]; exists && cur != nil {
+					s.AppendActivity(cur, "channel", successMsg)
+				}
+			}
+			s.PushToast(ToastNotice{Title: successMsg, Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// OpenDeleteChannelModal opens the delete confirmation modal for ch.
+func (s *AppStore) OpenDeleteChannelModal(ch service.ChannelDTO) {
+	s.ChannelDeleteModal = ChannelDeleteModalState{
+		Open:        true,
+		ChannelID:   ch.ID,
+		ChannelName: ch.Name,
+	}
+}
+
+// SubmitDeleteChannelModal deletes the selected channel.
+func (s *AppStore) SubmitDeleteChannelModal() {
+	m := &s.ChannelDeleteModal
+	if m.Submitting || !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	chID := m.ChannelID
+	chName := m.ChannelName
+	force := m.Force
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.DeleteChannel(ctx, service.DeleteChannelReq{
+			SessionID:   sessID,
+			ChannelID:   chID,
+			ChannelName: chName,
+			Force:       force,
+		})
+		s.DispatchUI(func() {
+			sameModal := s.ChannelDeleteModal.ChannelID == chID
+			if sameModal {
+				s.ChannelDeleteModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.ChannelDeleteModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if sameModal {
+				s.ChannelDeleteModal = ChannelDeleteModalState{}
+			}
+			msg := fmt.Sprintf("已删除频道「%s」", chName)
+			if !s.IsSessionClosed(sessID) {
+				if cur, exists := s.Sessions[sessID]; exists && cur != nil {
+					s.AppendActivity(cur, "channel", msg)
+				}
+			}
+			s.PushToast(ToastNotice{Title: msg, Type: "success"})
+			s.RefreshChannelTree()
 		})
 	}()
 }
@@ -1784,32 +2238,62 @@ func (s *AppStore) DeleteBookmark(id string) {
 	}()
 }
 
+func normalizeHostPort(raw string, defaultPort uint16) (string, uint16) {
+	if defaultPort == 0 {
+		defaultPort = 9987
+	}
+	s := strings.TrimSpace(raw)
+	host, port := s, defaultPort
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		host = h
+		if portNum, perr := strconv.ParseUint(p, 10, 16); perr == nil && portNum > 0 {
+			port = uint16(portNum)
+		}
+	}
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	host = strings.TrimSuffix(host, ".")
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	return host, port
+}
+
+func (s *AppStore) bookmarkMatchesSession(sess *SessionState, bm service.BookmarkDTO) bool {
+	if sess == nil {
+		return false
+	}
+	if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
+		return true
+	}
+	sessHost, sessPort := normalizeHostPort(sess.Address, 9987)
+	if sessHost == "" {
+		return false
+	}
+	bmHost, bmPort := normalizeHostPort(bm.Host, bm.Port)
+	if bmPort == 0 {
+		bmPort = 9987
+	}
+	return strings.EqualFold(bmHost, sessHost) && bmPort == sessPort
+}
+
 func (s *AppStore) matchingBookmarksForCurrentServer() []service.BookmarkDTO {
 	if !s.IsConnected() {
 		return nil
 	}
 	sess := s.Session()
-	sessHost, sessPort := splitHostPort(sess.Address)
-	sessHost = strings.TrimSuffix(strings.TrimPrefix(sessHost, "["), "]")
 	var matches []service.BookmarkDTO
 	for _, bm := range s.Bookmarks {
-		if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
-			matches = append(matches, bm)
-			continue
-		}
-		if sessHost == "" {
-			continue
-		}
-		bmHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(bm.Host), "["), "]")
-		bmPort := bm.Port
-		if bmPort == 0 {
-			bmPort = 9987
-		}
-		if strings.EqualFold(bmHost, sessHost) && bmPort == sessPort {
+		if s.bookmarkMatchesSession(sess, bm) {
 			matches = append(matches, bm)
 		}
 	}
 	return matches
+}
+
+// IsBookmarkCurrent reports whether bm matches the currently connected server session.
+func (s *AppStore) IsBookmarkCurrent(bm service.BookmarkDTO) bool {
+	return s.IsConnected() && s.bookmarkMatchesSession(s.Session(), bm)
 }
 
 // IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
@@ -1885,16 +2369,38 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 		return
 	}
 	sess := s.Session()
-	name := strings.TrimSpace(sess.Server.Name)
-	if name == "" {
-		name = "收藏服务器"
+	if matches := s.matchingBookmarksForCurrentServer(); len(matches) > 0 {
+		if sess.BookmarkID == "" {
+			sess.BookmarkID = matches[0].ID
+			sess.BookmarkName = matches[0].Name
+		}
+		s.PushToast(ToastNotice{Title: "当前服务器已在书签中", Type: "info"})
+		return
 	}
+	baseName := strings.TrimSpace(sess.Server.Name)
+	if baseName == "" {
+		baseName = "收藏服务器"
+	}
+	name := s.uniqueBookmarkName(baseName, sess.Address)
 	sessID := s.ActiveSessionID
 	go func() {
 		saved, err := s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
 			SessionID: sessID,
 			Name:      name,
 		})
+		if service.CodeOf(err) == service.ErrCodeAlreadyExists {
+			// Retry once with an explicit host/port suffix if a concurrent/stale list caused a name collision.
+			host, port := normalizeHostPort(sess.Address, 9987)
+			if host != "" {
+				alt := fmt.Sprintf("%s (%s)", baseName, net.JoinHostPort(host, strconv.Itoa(int(port))))
+				if !strings.EqualFold(alt, name) {
+					saved, err = s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
+						SessionID: sessID,
+						Name:      alt,
+					})
+				}
+			}
+		}
 		s.DispatchUI(func() {
 			if err != nil {
 				s.PushErrorToast(err)
@@ -1905,11 +2411,39 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 			}
 			if s.ActiveSessionID == sessID {
 				s.Session().BookmarkID = saved.ID
+				s.Session().BookmarkName = saved.Name
 			}
 			s.PushToast(ToastNotice{Title: "已收藏当前服务器", Type: "success"})
 			s.RefreshBookmarks()
 		})
 	}()
+}
+
+func (s *AppStore) uniqueBookmarkName(baseName, addr string) string {
+	exists := func(candidate string) bool {
+		for _, bm := range s.Bookmarks {
+			if strings.EqualFold(strings.TrimSpace(bm.Name), candidate) {
+				return true
+			}
+		}
+		return false
+	}
+	if !exists(baseName) {
+		return baseName
+	}
+	host, port := normalizeHostPort(addr, 9987)
+	if host != "" {
+		withAddr := fmt.Sprintf("%s (%s)", baseName, net.JoinHostPort(host, strconv.Itoa(int(port))))
+		if !exists(withAddr) {
+			return withAddr
+		}
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s (%d)", baseName, i)
+		if !exists(candidate) {
+			return candidate
+		}
+	}
 }
 
 // --- Identity Actions ---

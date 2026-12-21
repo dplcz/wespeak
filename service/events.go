@@ -56,10 +56,13 @@ type ConnectionStateChangedEvent struct {
 }
 
 type ReadyEvent struct {
-	SessionID   string           `json:"sessionId"`
-	OwnClientID uint16           `json:"ownClientId"`
-	Server      ServerSummaryDTO `json:"server"`
-	Reconnected bool             `json:"reconnected"`
+	SessionID    string           `json:"sessionId"`
+	Address      string           `json:"address,omitempty"`
+	BookmarkID   string           `json:"bookmarkId,omitempty"`
+	BookmarkName string           `json:"bookmarkName,omitempty"`
+	OwnClientID  uint16           `json:"ownClientId"`
+	Server       ServerSummaryDTO `json:"server"`
+	Reconnected  bool             `json:"reconnected"`
 }
 
 type DisconnectedEvent struct {

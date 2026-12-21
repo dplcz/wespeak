@@ -491,6 +491,26 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 				},
 			},
 		})
+
+		ui.Divider(c)
+
+		talkLbl := "授予发言权"
+		if cl.TalkPowerGranted {
+			talkLbl = "撤销发言权"
+		}
+		renderContextMenuItems(c, p, cm, []MenuAction{
+			{
+				Label:    "拉到我所在频道",
+				Disabled: sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID,
+				OnSelect: func() { st.MoveClientToOwnChannel(cl) },
+			},
+			{Label: "移动到其他频道…", OnSelect: func() { st.OpenMoveClientModal(cl) }},
+			{Label: talkLbl, OnSelect: func() { st.ToggleClientTalkPower(cl) }},
+			{Separator: true},
+			{Label: "踢出频道…", OnSelect: func() { st.OpenKickModal(cl, "channel") }},
+			{Label: "踢出服务器…", OnSelect: func() { st.OpenKickModal(cl, "server") }},
+			{Label: "封禁成员…", OnSelect: func() { st.OpenBanModal(cl) }},
+		})
 	})
 
 	if !menuOpen && sess.ClientContextMenuID == cl.ID {
@@ -543,6 +563,20 @@ func buildChannelMenuActions(st *store.AppStore, ch service.ChannelDTO) []MenuAc
 		{
 			Label:    "查看频道详情",
 			OnSelect: func() { st.InspectChannel(ch.ID) },
+		},
+		{Separator: true},
+		{
+			Label:    "新建子频道…",
+			OnSelect: func() { cp := ch; st.OpenCreateChannelModal(&cp) },
+		},
+		{
+			Label:    "编辑频道…",
+			OnSelect: func() { st.OpenEditChannelModal(ch) },
+		},
+		{
+			Label:    "删除频道…",
+			Disabled: ch.IsDefault,
+			OnSelect: func() { st.OpenDeleteChannelModal(ch) },
 		},
 	}
 }
