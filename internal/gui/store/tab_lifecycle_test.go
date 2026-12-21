@@ -244,16 +244,22 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 		t.Fatalf("expected backend disconnected after DisconnectSessionTab, got (%+v, %v)", resp, err)
 	}
 
-	// Reconnecting from the retained tab succeeds in-place without duplicating tabs
-	// and restores the channel the user occupied before disconnecting.
+	// Reconnecting manually from the retained tab succeeds in-place without duplicating tabs
+	// and enters the server's default channel (1) instead of restoring the previous channel.
 	uiMu.Lock()
 	st.ReconnectSessionTab(sessID)
 	uiMu.Unlock()
 
-	waitUntil("reconnected retained tab in place", func() bool {
+	waitUntil("reconnected retained tab in place on default channel", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 1 &&
-			(prevChID == 0 || st.Session().OwnChannelID == prevChID)
+			st.Session().OwnChannelID == 1
 	})
+	uiMu.Lock()
+	reconnectedChID := st.Session().OwnChannelID
+	uiMu.Unlock()
+	if prevChID != 0 && prevChID != 1 && reconnectedChID == prevChID {
+		t.Fatalf("expected manual reconnect to enter default channel 1 instead of previous channel %d", prevChID)
+	}
 }
 
 func TestFailedConnectDoesNotCreateGhostTab(t *testing.T) {

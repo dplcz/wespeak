@@ -244,6 +244,7 @@ func TestUnifiedErrorCodeMappingAndFloodRetryHint(t *testing.T) {
 	}{
 		{"perm", &protocol.TS3Error{Code: protocol.ErrPermissionsClientInsufficient, Message: "denied"}, ErrCodeTS3PermissionDenied},
 		{"bad_pw", &protocol.TS3Error{Code: protocol.ErrChannelInvalidPassword, Message: "bad pw"}, ErrCodeTS3InvalidPassword},
+		{"bad_privkey", &protocol.TS3Error{Code: protocol.ErrPrivilegeKeyInvalid, Message: "invalid privilege key"}, ErrCodeTS3InvalidPrivilegeKey},
 		{"bad_cid", &protocol.TS3Error{Code: protocol.ErrChannelInvalidId, Message: "no ch"}, ErrCodeNotFound},
 		{"nick_inuse", &protocol.TS3Error{Code: protocol.ErrClientNicknameInuse, Message: "in use"}, ErrCodeAlreadyExists},
 		{"param_size", &protocol.TS3Error{Code: protocol.ErrParameterInvalidSize, Message: "size"}, ErrCodeInvalidArgument},

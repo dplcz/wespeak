@@ -63,15 +63,15 @@ func InspectorPane(c *ui.Context, st *store.AppStore) {
 					renderClientInspector(c, st, p, sess, cl)
 					return
 				}
-				renderServerInspector(c, p, sess)
+				renderServerInspector(c, st, p, sess)
 			case store.InspectChannel:
 				if ch, ok := sess.ChannelsByID[sess.InspectChannelID]; ok {
 					renderChannelInspector(c, st, p, sess, ch)
 					return
 				}
-				renderServerInspector(c, p, sess)
+				renderServerInspector(c, st, p, sess)
 			default:
-				renderServerInspector(c, p, sess)
+				renderServerInspector(c, st, p, sess)
 			}
 		})
 	})
@@ -269,7 +269,7 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 	}
 }
 
-func renderServerInspector(c *ui.Context, p *theme.Palette, sess *store.SessionState) {
+func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	srv := sess.Server
 	name := srv.Name
 	if name == "" {
@@ -305,6 +305,21 @@ func renderServerInspector(c *ui.Context, p *theme.Palette, sess *store.SessionS
 		}
 		kvRow(c, p, "当前延迟", theme.FormatLatency(ping))
 	})
+
+	if sess.State == service.ConnectionStateConnected {
+		if srv.AskForPrivilegekey {
+			inspectorCard(c, p, "权限提示", func() {
+				ui.Text(c, "服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").FontSize(12.5).TextColor(p.TextSecondary)
+				if ui.PrimaryButton(c, "兑换权限密钥").WidthPercent(100).Height(32).Clicked() {
+					st.OpenPrivilegeKeyModal(sess.SessionID, true)
+				}
+			})
+		} else {
+			if ui.Button(c, "兑换权限密钥").WidthPercent(100).Height(32).Clicked() {
+				st.OpenPrivilegeKeyModal(sess.SessionID, false)
+			}
+		}
+	}
 
 	if strings.TrimSpace(srv.WelcomeMessage) != "" {
 		inspectorCard(c, p, "欢迎消息", func() {

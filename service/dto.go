@@ -175,6 +175,13 @@ type ServerSummaryDTO struct {
 	OnlineClients       *uint16 `json:"onlineClients,omitempty"`
 	NeededSecurityLevel *uint8  `json:"neededSecurityLevel,omitempty"`
 	HasPassword         *bool   `json:"hasPassword,omitempty"`
+	AskForPrivilegekey  bool    `json:"askForPrivilegekey,omitempty"`
+}
+
+// UsePrivilegeKeyReq redeems a privilege key (token) on an active server session.
+type UsePrivilegeKeyReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Token     string `json:"token"`
 }
 
 // ServerInfoDTO wraps ServerSummaryDTO with session context.

@@ -494,6 +494,22 @@ func (s *ConnectionService) GetServerInfo(ctx context.Context, req GetServerInfo
 	}, nil
 }
 
+// UsePrivilegeKey redeems a privilege key (token) on the active virtual server session.
+func (s *ConnectionService) UsePrivilegeKey(ctx context.Context, req UsePrivilegeKeyReq) (AckResp, error) {
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		return AckResp{}, invalidArg("token is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.UsePrivilegeKey(ctx, token); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
 // GetStats returns local real-time UDP transport & voice RX statistics merged with optional
 // TTL-guarded server-reported ConnectionClientData / ConnectionServerData.
 func (s *ConnectionService) GetStats(ctx context.Context, req GetConnectionStatsReq) (ConnectionStatsDTO, error) {

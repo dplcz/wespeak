@@ -237,6 +237,12 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	renderAt(1200, 760)
 	st.WhisperModal.Open = false
 
+	st.PrivilegeKeyModal.Open = true
+	st.PrivilegeKeyModal.FromServerHint = true
+	renderAt(1200, 760)
+	st.PrivilegeKeyModal.Open = false
+	st.PrivilegeKeyModal.FromServerHint = false
+
 	// Channel tree filtering
 	sess.ChannelFilter = "lobby"
 	renderAt(1200, 760)

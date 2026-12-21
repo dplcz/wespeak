@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"ts3client/book"
@@ -181,6 +183,22 @@ func (c *Client) PokeClient(ctx context.Context, targetClientID protocol.ClientI
 		ClientId: targetClientID,
 		Message:  message,
 	})
+}
+
+// UsePrivilegeKey redeems a privilege key (token) on the active virtual server.
+// Sends tokenuse first for broad TS3 2.x/3.x compatibility and falls back to
+// privilegekeyuse if the server reports ErrCommandNotFound.
+func (c *Client) UsePrivilegeKey(ctx context.Context, token string) error {
+	key := strings.TrimSpace(token)
+	if key == "" {
+		return fmt.Errorf("client: privilege key is empty")
+	}
+	err := c.SendMessageAndWait(ctx, &protocol.TokenUse{Token: key})
+	var tsErr *protocol.TS3Error
+	if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrCommandNotFound {
+		return c.SendMessageAndWait(ctx, &protocol.PrivilegeKeyUse{Token: key})
+	}
+	return err
 }
 
 // --- Own Client Profile & State ---

@@ -16,6 +16,7 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	quickConnectModal(c, st)
 	bookmarkModal(c, st)
 	channelPasswordModal(c, st)
+	privilegeKeyModal(c, st)
 	profileModal(c, st)
 	pokeModal(c, st)
 	whisperModal(c, st)
@@ -249,6 +250,41 @@ func channelPasswordModal(c *ui.Context, st *store.AppStore) {
 				}
 				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
 					st.JoinChannel(m.ChannelID, m.Password)
+				}
+			})
+		})
+	})
+}
+
+func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.PrivilegeKeyModal
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 380, 12, func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconKey).Size(18, 18).TextColor(p.Accent)
+				ui.Text(c, "兑换权限密钥").FontSize(16).Bold()
+			})
+			hint := "请输入服务器管理员提供的权限密钥以获取对应权限"
+			if m.FromServerHint {
+				hint = "当前服务器提示需要输入权限密钥以完成权限授予"
+			}
+			ui.Text(c, hint).FontSize(13).TextColor(p.TextSecondary)
+			in := ui.TextInput(c, &m.Token).Password().Placeholder("请输入权限密钥").AutoFocus().WidthPercent(100)
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				label := "兑换"
+				if m.Submitting {
+					label = "正在兑换…"
+				}
+				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
+					st.SubmitPrivilegeKeyModal()
 				}
 			})
 		})

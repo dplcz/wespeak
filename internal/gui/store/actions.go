@@ -134,7 +134,7 @@ func (s *AppStore) ConnectQuick() {
 		tok := strings.TrimSpace(s.QuickConnect.DefaultToken)
 		req.DefaultToken = &tok
 	}
-	s.connectAsync(req, true, "", 0, "")
+	s.connectAsync(req, true, "")
 }
 
 // ConnectBookmark starts an async connection using a saved bookmark ID or name.
@@ -145,7 +145,7 @@ func (s *AppStore) ConnectBookmark(idOrName string) {
 		AutoReconnect:    &autoRec,
 	}
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false, "", 0, "")
+	s.connectAsync(req, false, "")
 }
 
 // SelectSessionTab focuses an existing server tab (connected or retained disconnected).
@@ -194,20 +194,10 @@ func (s *AppStore) ReconnectSessionTab(sessionID string) {
 		s.QuickConnectModalOpen = true
 		return
 	}
-	var restoreChannelID uint64
-	var restoreChannelPw string
-	if sess.OwnChannelID != 0 {
-		restoreChannelID = sess.OwnChannelID
-		chPath := fmt.Sprintf("/%d", sess.OwnChannelID)
-		req.DefaultChannel = &chPath
-		if pw, ok := sess.LastChannelPasswords[sess.OwnChannelID]; ok && pw != "" {
-			restoreChannelPw = pw
-			pwCopy := pw
-			req.ChannelPassword = &pwCopy
-		}
-	}
+	// Manual reconnect intentionally enters the server's (or bookmark's) default channel;
+	// restoring the previous channel is reserved for automatic disconnection recovery in client/.
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false, sessionID, restoreChannelID, restoreChannelPw)
+	s.connectAsync(req, false, sessionID)
 }
 
 // DisconnectSessionTab disconnects the specified server tab manually without closing or removing
@@ -347,7 +337,7 @@ func (s *AppStore) findMatchingDisconnectedTab(req service.ConnectReq) string {
 	return ""
 }
 
-func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string, restoreChannelID uint64, restoreChannelPw string) {
+func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string) {
 	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
 	}
@@ -440,23 +430,6 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		resp, err := s.App.Connection.Connect(ctx, req)
-		if err == nil && restoreChannelID != 0 {
-			treeCtx, treeCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			tree, terr := s.App.Channel.GetTree(treeCtx, service.GetChannelTreeReq{SessionID: resp.SessionID})
-			treeCancel()
-			if terr == nil {
-				exists, curChID := findChannelAndOwn(tree.Tree, restoreChannelID, tree.OwnClientID)
-				if exists && curChID != restoreChannelID {
-					joinCtx, joinCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					_, _ = s.App.Channel.Join(joinCtx, service.JoinChannelReq{
-						SessionID: resp.SessionID,
-						ChannelID: restoreChannelID,
-						Password:  restoreChannelPw,
-					})
-					joinCancel()
-				}
-			}
-		}
 		s.DispatchUI(func() {
 			s.DefaultSession.Connecting = false
 			s.DefaultSession.State = service.ConnectionStateDisconnected
@@ -492,17 +465,7 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			s.PendingReplaceTabID = ""
 			// If reconnecting to a server that already has a retained disconnected tab, reuse its tab slot.
 			if replaceTabID != "" && replaceTabID != resp.SessionID {
-				if oldSess, stillOld := s.Sessions[replaceTabID]; stillOld {
-					if oldSess != nil && len(oldSess.LastChannelPasswords) > 0 {
-						if sess.LastChannelPasswords == nil {
-							sess.LastChannelPasswords = make(map[uint64]string, len(oldSess.LastChannelPasswords))
-						}
-						for chID, pw := range oldSess.LastChannelPasswords {
-							if _, exists := sess.LastChannelPasswords[chID]; !exists {
-								sess.LastChannelPasswords[chID] = pw
-							}
-						}
-					}
+				if _, stillOld := s.Sessions[replaceTabID]; stillOld {
 					s.replaceSessionTabID(replaceTabID, resp.SessionID)
 				}
 			}
@@ -669,14 +632,6 @@ func (s *AppStore) JoinChannel(channelID uint64, password string) {
 				s.ChannelPasswordModal.Error = ""
 			}
 			cur.OwnChannelID = channelID
-			if cur.LastChannelPasswords == nil {
-				cur.LastChannelPasswords = make(map[uint64]string)
-			}
-			if password != "" {
-				cur.LastChannelPasswords[channelID] = password
-			} else {
-				delete(cur.LastChannelPasswords, channelID)
-			}
 			s.RefreshVoiceStatus()
 			s.RefreshChannelTree()
 		})
@@ -1043,6 +998,85 @@ func (s *AppStore) OpenPokeModal(cl service.ClientDTO) {
 		ClientID:   cl.ID,
 		ClientName: cl.Name,
 	}
+}
+
+// OpenPrivilegeKeyModal opens the privilege key redemption modal for sessionID (or the active session).
+func (s *AppStore) OpenPrivilegeKeyModal(sessionID string, fromServerHint bool) {
+	targetID := strings.TrimSpace(sessionID)
+	if targetID == "" {
+		targetID = s.ActiveSessionID
+	}
+	if targetID == "" {
+		return
+	}
+	s.PrivilegeKeyModal = PrivilegeKeyModalState{
+		Open:           true,
+		SessionID:      targetID,
+		FromServerHint: fromServerHint,
+	}
+}
+
+// SubmitPrivilegeKeyModal redeems the entered privilege key on the target session.
+func (s *AppStore) SubmitPrivilegeKeyModal() {
+	m := &s.PrivilegeKeyModal
+	if m.Submitting {
+		return
+	}
+	token := strings.TrimSpace(m.Token)
+	if token == "" {
+		m.Error = "请输入权限密钥"
+		return
+	}
+	sessID := m.SessionID
+	if sessID == "" {
+		sessID = s.ActiveSessionID
+	}
+	sess, ok := s.Sessions[sessID]
+	if !ok || sess == nil || sess.State != service.ConnectionStateConnected {
+		m.Error = "当前未连接到服务器"
+		return
+	}
+	m.SessionID = sessID
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Connection.UsePrivilegeKey(ctx, service.UsePrivilegeKeyReq{
+			SessionID: sessID,
+			Token:     token,
+		})
+		s.DispatchUI(func() {
+			if s.IsSessionClosed(sessID) {
+				if s.PrivilegeKeyModal.SessionID == sessID {
+					s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+				}
+				return
+			}
+			sameModal := s.PrivilegeKeyModal.SessionID == sessID
+			if sameModal {
+				s.PrivilegeKeyModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.PrivilegeKeyModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if cur, exists := s.Sessions[sessID]; exists && cur != nil {
+				cur.Server.AskForPrivilegekey = false
+				cur.PrivilegeKeyPrompted = true
+				s.AppendActivity(cur, "server", "已兑换权限密钥")
+			}
+			if sameModal {
+				s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+			}
+			s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
+		})
+	}()
 }
 
 // SendPoke sends a poke alert to clientID.
@@ -2321,29 +2355,6 @@ func (s *AppStore) Shutdown() {
 	}
 	_, _ = s.App.AudioDevice.StopMicTest(context.Background(), service.StopMicTestReq{})
 	_ = SaveGUIPrefs(s.App.ConfigDir(), s.Prefs)
-}
-
-func findChannelAndOwn(nodes []service.ChannelTreeNodeDTO, targetChID uint64, ownClientID uint16) (bool, uint64) {
-	var found bool
-	var ownChID uint64
-	var walk func(list []service.ChannelTreeNodeDTO)
-	walk = func(list []service.ChannelTreeNodeDTO) {
-		for _, node := range list {
-			if node.Channel.ID == targetChID {
-				found = true
-			}
-			for _, cl := range node.Clients {
-				if ownClientID != 0 && cl.ID == ownClientID {
-					ownChID = node.Channel.ID
-				}
-			}
-			if len(node.Children) > 0 {
-				walk(node.Children)
-			}
-		}
-	}
-	walk(nodes)
-	return found, ownChID
 }
 
 func splitHostPort(addr string) (string, uint16) {

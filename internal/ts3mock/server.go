@@ -65,6 +65,11 @@ type Server struct {
 	floodRemaining        int
 	floodExtraMsg         string
 	denyCmd               string
+	askForPrivilegeKey    bool
+	validToken            string
+	rejectTokenUseCmd     bool
+	lastTokenCmd          string
+	lastTokenValue        string
 	connInfoReqCount      int
 	srvConnInfoReqCount   int
 	setConnInfoSeen       int
@@ -197,6 +202,30 @@ func (m *Server) InjectPermissionDenied(cmdName string) {
 	m.mu.Lock()
 	m.denyCmd = cmdName
 	m.mu.Unlock()
+}
+
+// SetAskForPrivilegeKey configures initserver's virtualserver_ask_for_privilegekey flag
+// and an optional expected token value accepted by tokenuse / privilegekeyuse.
+func (m *Server) SetAskForPrivilegeKey(ask bool, validToken string) {
+	m.mu.Lock()
+	m.askForPrivilegeKey = ask
+	m.validToken = validToken
+	m.mu.Unlock()
+}
+
+// SetRejectTokenUseCmd makes tokenuse return ErrCommandNotFound so clients can exercise
+// fallback to privilegekeyuse.
+func (m *Server) SetRejectTokenUseCmd(reject bool) {
+	m.mu.Lock()
+	m.rejectTokenUseCmd = reject
+	m.mu.Unlock()
+}
+
+// LastTokenUsed returns the last token command name and value received by the mock server.
+func (m *Server) LastTokenUsed() (cmdName, token string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastTokenCmd, m.lastTokenValue
 }
 
 func (m *Server) Sessions() int {
@@ -608,8 +637,12 @@ func (m *Server) serve() {
 				m.sendS2CLocked(packet.TypeAck, packet.FlagUnencrypted, m.s2cAckPId, packet.BuildAckPayload(pID), false)
 				m.s2cAckPId++
 
-				initSrv := fmt.Sprintf(`initserver virtualserver_name=Mock\sTS3\s#%d virtualserver_welcomemessage=Welcome virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=32 virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage virtualserver_hostmessage_mode=0 virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=0 virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
-					sessNum, curClientID, command.Escape(curNick))
+				askKey := 0
+				if m.askForPrivilegeKey {
+					askKey = 1
+				}
+				initSrv := fmt.Sprintf(`initserver virtualserver_name=Mock\sTS3\s#%d virtualserver_welcomemessage=Welcome virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=32 virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage virtualserver_hostmessage_mode=0 virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=%d virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
+					sessNum, askKey, curClientID, command.Escape(curNick))
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(initSrv))
 
 				chRows := []string{
@@ -677,6 +710,24 @@ func (m *Server) serve() {
 				}
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(echo))
 				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "tokenuse", "privilegekeyuse":
+				if cmd.Name == "tokenuse" && m.rejectTokenUseCmd {
+					sendAckAndErr(protocol.ErrCommandNotFound, "command not found")
+				} else {
+					tok := cmd.First().GetString("token")
+					m.lastTokenCmd = cmd.Name
+					m.lastTokenValue = tok
+					if tok == "" || tok == "invalid" || (m.validToken != "" && tok != m.validToken) {
+						sendAckAndErr(protocol.ErrPrivilegeKeyInvalid, "invalid privilege key")
+					} else {
+						m.askForPrivilegeKey = false
+						note := fmt.Sprintf(`notifytokenused token=%s clid=%d cldbid=100 cluid=%s`,
+							command.Escape(tok), curClientID, command.Escape(curUID))
+						m.sendS2CCommandLocked(packet.TypeCommand, []byte(note))
+						sendAckAndErr(protocol.ErrOk, "ok")
+					}
+				}
 
 			case "clientpoke":
 				msg := cmd.First().GetString("msg")

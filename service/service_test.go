@@ -240,6 +240,21 @@ func TestSevenServicesEndToEndAndErrorBranches(t *testing.T) {
 		t.Fatalf("expected TS3_FLOODING with 250ms retry hint, got %v", floodErr)
 	}
 
+	// Test online privilege key redemption (empty rejected, invalid mapped, valid accepted).
+	if _, err := app.Connection.UsePrivilegeKey(ctx, UsePrivilegeKeyReq{Token: "   "}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for empty token, got %v", err)
+	}
+	srv.SetAskForPrivilegeKey(true, "SECRET-KEY-42")
+	if _, err := app.Connection.UsePrivilegeKey(ctx, UsePrivilegeKeyReq{Token: "WRONG"}); CodeOf(err) != ErrCodeTS3InvalidPrivilegeKey {
+		t.Fatalf("expected TS3_INVALID_PRIVILEGE_KEY for wrong token, got %v", err)
+	}
+	if _, err := app.Connection.UsePrivilegeKey(ctx, UsePrivilegeKeyReq{Token: "  SECRET-KEY-42  "}); err != nil {
+		t.Fatalf("UsePrivilegeKey valid failed: %v", err)
+	}
+	if cmd, tok := srv.LastTokenUsed(); cmd != "tokenuse" || tok != "SECRET-KEY-42" {
+		t.Fatalf("unexpected token command recorded by mock: cmd=%q tok=%q", cmd, tok)
+	}
+
 	// --- 7. VoiceService, AudioDeviceService hot-switch, and synthetic Opus TX ---
 	if _, err := app.Voice.SetCaptureMode(ctx, SetCaptureModeReq{Mode: CaptureModeContinuous}); err != nil {
 		t.Fatal(err)

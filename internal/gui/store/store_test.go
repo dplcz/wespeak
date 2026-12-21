@@ -248,6 +248,7 @@ func TestFriendlyErrorPlainLanguage(t *testing.T) {
 		want string
 	}{
 		{&service.Error{Code: service.ErrCodeTS3InvalidPassword}, "密码不正确，请重新输入"},
+		{&service.Error{Code: service.ErrCodeTS3InvalidPrivilegeKey}, "权限密钥无效或已被使用"},
 		{&service.Error{Code: service.ErrCodeTS3Flooding, RetryAfterMs: 2500}, "操作过于频繁，请 3 秒后再试"},
 		{&service.Error{Code: service.ErrCodeTS3PermissionDenied}, "没有执行此操作的权限"},
 		{&service.Error{Code: service.ErrCodeAudioUnavailable}, "未检测到可用音频设备"},
@@ -397,4 +398,104 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	waitUntil("reconnect to srv2 succeeds after failed switch", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 2
 	})
+}
+
+func TestPrivilegeKeyAutoPromptAndRedeem(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+	srv.SetAskForPrivilegeKey(true, "GUI-TOKEN-123")
+
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: ts3mock.NewAudioDeviceManager(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	var uiMu sync.Mutex
+	st := NewAppStore(app)
+	defer st.Shutdown()
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	st.Bootstrap()
+
+	bridge := NewEventBridge(st)
+	bridge.Start()
+	defer bridge.Stop()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			uiMu.Lock()
+			ok := cond()
+			uiMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s", desc)
+	}
+
+	uiMu.Lock()
+	st.QuickConnect.Address = srv.Addr()
+	st.QuickConnect.Nickname = "TokenGuiUser"
+	st.QuickConnect.AutoReconnect = false
+	st.ConnectQuick()
+	uiMu.Unlock()
+
+	waitUntil("privilege key modal auto-opens on connect", func() bool {
+		return st.IsConnected() && st.PrivilegeKeyModal.Open && st.PrivilegeKeyModal.FromServerHint && st.Session().Server.AskForPrivilegekey
+	})
+
+	// Empty submit shows inline validation error.
+	uiMu.Lock()
+	st.PrivilegeKeyModal.Token = "   "
+	st.SubmitPrivilegeKeyModal()
+	if st.PrivilegeKeyModal.Error != "请输入权限密钥" {
+		uiMu.Unlock()
+		t.Fatalf("unexpected empty error: %q", st.PrivilegeKeyModal.Error)
+	}
+	// Wrong key shows friendly error and keeps modal open.
+	st.PrivilegeKeyModal.Token = "WRONG"
+	st.SubmitPrivilegeKeyModal()
+	uiMu.Unlock()
+
+	waitUntil("invalid token error displayed", func() bool {
+		return st.PrivilegeKeyModal.Open && !st.PrivilegeKeyModal.Submitting && st.PrivilegeKeyModal.Error == "权限密钥无效或已被使用"
+	})
+
+	// Valid key closes modal, clears token, clears AskForPrivilegekey flag, and shows success toast.
+	uiMu.Lock()
+	st.PrivilegeKeyModal.Token = "GUI-TOKEN-123"
+	st.SubmitPrivilegeKeyModal()
+	uiMu.Unlock()
+
+	waitUntil("valid token redeems and closes modal", func() bool {
+		return !st.PrivilegeKeyModal.Open && st.PrivilegeKeyModal.Token == "" && !st.Session().Server.AskForPrivilegekey
+	})
+
+	// Reconnect EventReady with AskForPrivilegekey=true must not re-open once already prompted for this session.
+	uiMu.Lock()
+	st.ApplyEvent(service.Event{
+		Name:      service.EventReady,
+		SessionID: st.ActiveSessionID,
+		Payload: service.ReadyEvent{
+			SessionID:   st.ActiveSessionID,
+			OwnClientID: st.Session().OwnClientID,
+			Server:      service.ServerSummaryDTO{Name: "Mock", AskForPrivilegekey: true},
+			Reconnected: true,
+		},
+	})
+	reopened := st.PrivilegeKeyModal.Open
+	uiMu.Unlock()
+	if reopened {
+		t.Fatal("expected auto-reconnect EventReady not to re-open already-prompted privilege key modal")
+	}
 }
