@@ -343,6 +343,39 @@ func TestSevenServicesEndToEndAndErrorBranches(t *testing.T) {
 	}
 	srv.InjectPermissionDenied("")
 
+	// --- 8b. Moderation & Channel Administration (FEAT-007 / FEAT-008) ---
+	if _, err := app.Channel.KickClient(ctx, KickClientReq{TargetClientID: 20, Scope: "invalid"}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for invalid kick scope, got %v", err)
+	}
+	if _, err := app.Channel.CreateChannel(ctx, CreateChannelReq{Name: "   "}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for blank channel name, got %v", err)
+	}
+	srv.InjectPermissionDenied("clientkick")
+	if _, err := app.Channel.KickClient(ctx, KickClientReq{TargetClientName: "Alice", Scope: "channel"}); CodeOf(err) != ErrCodeTS3PermissionDenied {
+		t.Fatalf("expected TS3_PERMISSION_DENIED for clientkick, got %v", err)
+	}
+	srv.InjectPermissionDenied("")
+	if _, err := app.Channel.MoveClient(ctx, MoveClientReq{TargetClientName: "Alice", ChannelName: "Music"}); err != nil {
+		t.Fatalf("MoveClient failed: %v", err)
+	}
+	if _, err := app.Channel.SetClientTalkPower(ctx, SetClientTalkPowerReq{TargetClientName: "Alice", Granted: true}); err != nil {
+		t.Fatalf("SetClientTalkPower failed: %v", err)
+	}
+	if _, err := app.Channel.CreateChannel(ctx, CreateChannelReq{Name: "AdminRoom", Codec: "opus_music"}); err != nil {
+		t.Fatalf("CreateChannel failed: %v", err)
+	}
+	newTopic := "Updated topic"
+	if _, err := app.Channel.EditChannel(ctx, EditChannelReq{ChannelID: 2, Topic: &newTopic}); err != nil {
+		t.Fatalf("EditChannel failed: %v", err)
+	}
+	if _, err := app.Channel.DeleteChannel(ctx, DeleteChannelReq{ChannelName: "AdminRoom", Force: true}); err != nil {
+		t.Fatalf("DeleteChannel failed: %v", err)
+	}
+	// Run ban last because mock emits notifyclientleftview and removes Alice from Book.
+	if _, err := app.Channel.BanClient(ctx, BanClientReq{TargetClientName: "Alice", DurationSec: 600, Reason: "test"}); err != nil {
+		t.Fatalf("BanClient failed: %v", err)
+	}
+
 	// --- 9. Save current session as bookmark, Disconnect, and Reconnect on the SAME App ---
 	if _, err := app.Bookmark.SaveCurrentSession(ctx, SaveCurrentSessionBookmarkReq{Name: "SavedOnline"}); err != nil {
 		t.Fatalf("SaveCurrentSession failed: %v", err)

@@ -201,6 +201,200 @@ func (c *Client) UsePrivilegeKey(ctx context.Context, token string) error {
 	return err
 }
 
+// --- Moderation & Channel Administration ---
+
+// KickClientFromChannel kicks targetClientID out of their current channel back to the default channel.
+func (c *Client) KickClientFromChannel(ctx context.Context, targetClientID protocol.ClientId, reason string) error {
+	return c.kickClient(ctx, targetClientID, protocol.ReasonKickChannel, reason)
+}
+
+// KickClientFromServer kicks targetClientID off the virtual server.
+func (c *Client) KickClientFromServer(ctx context.Context, targetClientID protocol.ClientId, reason string) error {
+	return c.kickClient(ctx, targetClientID, protocol.ReasonKickServer, reason)
+}
+
+func (c *Client) kickClient(ctx context.Context, targetClientID protocol.ClientId, scope protocol.Reason, reason string) error {
+	if targetClientID == 0 {
+		return fmt.Errorf("client: target client ID is required")
+	}
+	msg := &protocol.ClientKick{
+		ClientId: targetClientID,
+		Reason:   scope,
+	}
+	if r := strings.TrimSpace(reason); r != "" {
+		msg.ReasonMessage = protocol.Ptr(r)
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// BanClient bans targetClientID from the virtual server. A duration <= 0 creates a permanent ban.
+func (c *Client) BanClient(ctx context.Context, targetClientID protocol.ClientId, durationSec int64, reason string) error {
+	if targetClientID == 0 {
+		return fmt.Errorf("client: target client ID is required")
+	}
+	msg := &protocol.BanClient{
+		ClientId: targetClientID,
+	}
+	if durationSec > 0 {
+		d := protocol.DurationSeconds(durationSec)
+		msg.Time = &d
+	}
+	if r := strings.TrimSpace(reason); r != "" {
+		msg.BanReason = protocol.Ptr(r)
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// MoveClient moves targetClientID to channelID. A non-empty plaintext password is hashed
+// via base64(sha1(password)) as required by clientmove.
+func (c *Client) MoveClient(ctx context.Context, targetClientID protocol.ClientId, channelID protocol.ChannelId, password string) error {
+	if targetClientID == 0 {
+		return fmt.Errorf("client: target client ID is required")
+	}
+	if channelID == 0 {
+		return fmt.Errorf("client: target channel ID is required")
+	}
+	msg := &protocol.ClientMove{
+		ClientId:  targetClientID,
+		ChannelId: channelID,
+	}
+	if password != "" {
+		hashed := crypto.HashPassword(password)
+		msg.ChannelPassword = &hashed
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// SetClientTalkPowerGranted grants or revokes channel talk power (client_is_talker) for targetClientID.
+func (c *Client) SetClientTalkPowerGranted(ctx context.Context, targetClientID protocol.ClientId, granted bool) error {
+	if targetClientID == 0 {
+		return fmt.Errorf("client: target client ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ClientEdit{
+		ClientId:         targetClientID,
+		TalkPowerGranted: protocol.Ptr(granted),
+	})
+}
+
+// ChannelParams describes channel properties for CreateChannel and EditChannel.
+// Per TS3 wire semantics, Password is transmitted as plaintext (the server hashes it);
+// setting Password to an empty string on EditChannel clears the password.
+type ChannelParams struct {
+	ParentID     *protocol.ChannelId
+	Name         *string
+	Topic        *string
+	Description  *string
+	Password     *string
+	Codec        *protocol.Codec
+	CodecQuality *uint8
+	MaxClients   *int32  // < 0 means unlimited; >= 0 means explicit cap
+	ChannelType  *string // "permanent" | "semipermanent" | "temporary"
+}
+
+// CreateChannel creates a top-level or sub-channel using the provided parameters.
+func (c *Client) CreateChannel(ctx context.Context, params ChannelParams) error {
+	if params.Name == nil || strings.TrimSpace(*params.Name) == "" {
+		return fmt.Errorf("client: channel name is required")
+	}
+	msg := &protocol.ChannelCreate{
+		Name:     strings.TrimSpace(*params.Name),
+		ParentId: params.ParentID,
+		Topic:    params.Topic,
+		Description: params.Description,
+		Codec:    params.Codec,
+		CodecQuality: params.CodecQuality,
+	}
+	if params.Password != nil && *params.Password != "" {
+		msg.Password = params.Password
+		msg.HasPassword = protocol.Ptr(true)
+	}
+	if params.MaxClients != nil {
+		if *params.MaxClients < 0 {
+			msg.IsMaxClientsUnlimited = protocol.Ptr(true)
+			msg.MaxClients = protocol.Ptr(int32(-1))
+		} else {
+			msg.IsMaxClientsUnlimited = protocol.Ptr(false)
+			msg.MaxClients = protocol.Ptr(*params.MaxClients)
+		}
+	}
+	if params.ChannelType != nil {
+		perm, semi, err := channelTypeFlags(*params.ChannelType)
+		if err != nil {
+			return err
+		}
+		msg.IsPermanent = protocol.Ptr(perm)
+		msg.IsSemiPermanent = protocol.Ptr(semi)
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// EditChannel updates specified fields on channelID. Only non-nil fields are transmitted.
+func (c *Client) EditChannel(ctx context.Context, channelID protocol.ChannelId, params ChannelParams) error {
+	if channelID == 0 {
+		return fmt.Errorf("client: channel ID is required")
+	}
+	msg := &protocol.ChannelEdit{
+		ChannelId:    channelID,
+		Topic:        params.Topic,
+		Description:  params.Description,
+		Codec:        params.Codec,
+		CodecQuality: params.CodecQuality,
+	}
+	if params.Name != nil {
+		name := strings.TrimSpace(*params.Name)
+		if name == "" {
+			return fmt.Errorf("client: channel name cannot be empty")
+		}
+		msg.Name = protocol.Ptr(name)
+	}
+	if params.Password != nil {
+		msg.Password = params.Password
+		msg.HasPassword = protocol.Ptr(*params.Password != "")
+	}
+	if params.MaxClients != nil {
+		if *params.MaxClients < 0 {
+			msg.IsMaxClientsUnlimited = protocol.Ptr(true)
+			msg.MaxClients = protocol.Ptr(int32(-1))
+		} else {
+			msg.IsMaxClientsUnlimited = protocol.Ptr(false)
+			msg.MaxClients = protocol.Ptr(*params.MaxClients)
+		}
+	}
+	if params.ChannelType != nil {
+		perm, semi, err := channelTypeFlags(*params.ChannelType)
+		if err != nil {
+			return err
+		}
+		msg.IsPermanent = protocol.Ptr(perm)
+		msg.IsSemiPermanent = protocol.Ptr(semi)
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// DeleteChannel deletes channelID. When force is true, clients inside are moved to the default channel.
+func (c *Client) DeleteChannel(ctx context.Context, channelID protocol.ChannelId, force bool) error {
+	if channelID == 0 {
+		return fmt.Errorf("client: channel ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ChannelDelete{
+		ChannelId: channelID,
+		Force:     force,
+	})
+}
+
+func channelTypeFlags(channelType string) (permanent, semiPermanent bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(channelType)) {
+	case "permanent":
+		return true, false, nil
+	case "semipermanent", "semi_permanent", "semi-permanent":
+		return false, true, nil
+	case "temporary":
+		return false, false, nil
+	default:
+		return false, false, fmt.Errorf("client: invalid channel type %q", channelType)
+	}
+}
+
 // --- Own Client Profile & State ---
 
 // SetNickname changes our nickname on the server.

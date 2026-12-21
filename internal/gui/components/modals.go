@@ -17,6 +17,10 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	bookmarkModal(c, st)
 	channelPasswordModal(c, st)
 	privilegeKeyModal(c, st)
+	clientModerationModal(c, st)
+	moveClientModal(c, st)
+	channelEditorModal(c, st)
+	channelDeleteModal(c, st)
 	profileModal(c, st)
 	pokeModal(c, st)
 	whisperModal(c, st)
@@ -285,6 +289,262 @@ func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
 				}
 				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
 					st.SubmitPrivilegeKeyModal()
+				}
+			})
+		})
+	})
+}
+
+func clientModerationModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.ClientModerationModal
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 380, 12, func() {
+			title := "踢出频道"
+			actionLbl := "确认踢出"
+			desc := "将「" + m.ClientName + "」移回默认频道"
+			switch m.Mode {
+			case "kick_server":
+				title = "踢出服务器"
+				desc = "将「" + m.ClientName + "」踢出当前服务器"
+			case "ban":
+				title = "封禁成员"
+				actionLbl = "确认封禁"
+				desc = "限制「" + m.ClientName + "」再次加入当前服务器"
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconShield).Size(18, 18).TextColor(p.Danger)
+				ui.Text(c, title).FontSize(16).Bold()
+			})
+			ui.Text(c, desc).FontSize(13).TextColor(p.TextSecondary)
+			if m.Mode == "ban" {
+				labeledField(c, p, "封禁时长", func() {
+					labels := []string{"10 分钟", "1 小时", "1 天", "7 天", "永久"}
+					values := []int64{600, 3600, 86400, 604800, 0}
+					sel := labels[1]
+					for i, v := range values {
+						if v == m.BanDurationSec {
+							sel = labels[i]
+							break
+						}
+					}
+					if ui.Select(c, &sel, labels).WidthPercent(100).Changed() {
+						for i, l := range labels {
+							if l == sel {
+								m.BanDurationSec = values[i]
+								break
+							}
+						}
+					}
+				})
+			}
+			labeledField(c, p, "原因（可选）", func() {
+				ui.TextInput(c, &m.Reason).Placeholder("填写说明（可留空）").AutoFocus().WidthPercent(100)
+			})
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				if m.Submitting {
+					actionLbl = "正在提交…"
+				}
+				if ui.PrimaryButton(c, actionLbl).Disabled(m.Submitting).Clicked() {
+					st.SubmitModerationModal()
+				}
+			})
+		})
+	})
+}
+
+func moveClientModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.MoveClientModal
+	sess := st.Session()
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 380, 12, func() {
+			ui.Text(c, "移动成员 · "+m.ClientName).FontSize(16).Bold()
+			channels := sess.OrderedChannels()
+			opts := make([]string, 0, len(channels))
+			ids := make([]uint64, 0, len(channels))
+			sel := ""
+			for _, ch := range channels {
+				label := ch.Name
+				if ch.ID == sess.OwnChannelID {
+					label += "（当前频道）"
+				}
+				opts = append(opts, label)
+				ids = append(ids, ch.ID)
+				if ch.ID == m.TargetChannelID {
+					sel = label
+				}
+			}
+			if sel == "" && len(opts) > 0 {
+				sel = opts[0]
+				m.TargetChannelID = ids[0]
+			}
+			labeledField(c, p, "目标频道", func() {
+				if len(opts) == 0 {
+					ui.Text(c, "暂无可用频道").FontSize(12.5).TextColor(p.TextMuted)
+					return
+				}
+				if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+					for i, label := range opts {
+						if label == sel {
+							m.TargetChannelID = ids[i]
+							break
+						}
+					}
+				}
+			})
+			labeledField(c, p, "频道密码（若目标频道加密，可选）", func() {
+				ui.TextInput(c, &m.Password).Password().Placeholder("留空或填写频道密码").WidthPercent(100)
+			})
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				label := "移动"
+				if m.Submitting {
+					label = "正在移动…"
+				}
+				if ui.PrimaryButton(c, label).Disabled(m.Submitting || len(opts) == 0).Clicked() {
+					st.SubmitMoveClientModal()
+				}
+			})
+		})
+	})
+}
+
+func channelEditorModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.ChannelEditorModal
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 430, 12, func() {
+			title := "新建频道"
+			submitLbl := "创建频道"
+			if m.Editing {
+				title = "编辑频道"
+				submitLbl = "保存修改"
+			} else if m.ParentID != 0 {
+				title = "新建子频道"
+			}
+			ui.Text(c, title).FontSize(17).Bold()
+			if !m.Editing && m.ParentName != "" {
+				ui.Text(c, "所属上级频道："+m.ParentName).FontSize(12.5).TextColor(p.TextSecondary)
+			}
+			labeledField(c, p, "频道名称", func() {
+				ui.TextInput(c, &m.Name).Placeholder("例如 开黑大厅").AutoFocus().WidthPercent(100)
+			})
+			labeledField(c, p, "频道话题", func() {
+				ui.TextInput(c, &m.Topic).Placeholder("可选简短说明").WidthPercent(100)
+			})
+			labeledField(c, p, "频道说明", func() {
+				ui.TextInput(c, &m.Description).Placeholder("可选详细说明").WidthPercent(100)
+			})
+			pwHint := "可选，留空表示不设密码"
+			if m.Editing && m.HasPassword {
+				pwHint = "留空保持原密码"
+			}
+			labeledField(c, p, "频道密码", func() {
+				ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100)
+			})
+			if m.Editing && m.HasPassword {
+				ui.Checkbox(c, &m.ClearPassword, "清除现有频道密码")
+			}
+			labeledField(c, p, "频道类型", func() {
+				typeIdx := 0
+				switch m.ChannelType {
+				case "semipermanent":
+					typeIdx = 1
+				case "temporary":
+					typeIdx = 2
+				}
+				if ui.Segmented(c, &typeIdx, "永久", "半永久", "临时").FillEqually().Changed() {
+					switch typeIdx {
+					case 1:
+						m.ChannelType = "semipermanent"
+					case 2:
+						m.ChannelType = "temporary"
+					default:
+						m.ChannelType = "permanent"
+					}
+				}
+			})
+			labeledField(c, p, "声音模式", func() {
+				codecIdx := 0
+				if m.Codec == "opus_music" {
+					codecIdx = 1
+				}
+				if ui.Segmented(c, &codecIdx, "语音通话", "音乐播放").FillEqually().Changed() {
+					if codecIdx == 1 {
+						m.Codec = "opus_music"
+					} else {
+						m.Codec = "opus_voice"
+					}
+				}
+			})
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Row(c).Children(func() {
+					ui.Text(c, "音质等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+					ui.Textf(c, "%.0f / 10", m.Quality).FontSize(12.5).Bold().FontFeatures("tnum")
+				})
+				ui.Slider(c, &m.Quality, 0, 10).WidthPercent(100)
+			})
+			labeledField(c, p, "人数上限", func() {
+				ui.TextInput(c, &m.MaxClientsStr).Placeholder("留空或 -1 表示不限人数").WidthPercent(100)
+			})
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				if m.Submitting {
+					submitLbl = "正在提交…"
+				}
+				if ui.PrimaryButton(c, submitLbl).Disabled(m.Submitting).Clicked() {
+					st.SubmitChannelEditorModal()
+				}
+			})
+		})
+	})
+}
+
+func channelDeleteModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.ChannelDeleteModal
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 370, 12, func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, theme.IconShield).Size(18, 18).TextColor(p.Danger)
+				ui.Text(c, "删除频道").FontSize(16).Bold()
+			})
+			ui.Text(c, "确定删除频道「"+m.ChannelName+"」吗？此操作无法撤销。").FontSize(13).TextColor(p.TextSecondary)
+			ui.Checkbox(c, &m.Force, "强制删除（将频道内成员移回默认频道）")
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				label := "确认删除"
+				if m.Submitting {
+					label = "正在删除…"
+				}
+				if ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() {
+					st.SubmitDeleteChannelModal()
 				}
 			})
 		})

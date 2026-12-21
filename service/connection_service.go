@@ -380,6 +380,7 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 	return ConnectResp{
 		SessionID:    sess.id,
 		State:        connectionStateString(cli.State()),
+		Address:      meta.Address,
 		BookmarkID:   meta.BookmarkID,
 		BookmarkName: meta.BookmarkName,
 		OwnClientID:  uint16(b.OwnClientID()),

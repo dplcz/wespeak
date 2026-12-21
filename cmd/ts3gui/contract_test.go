@@ -243,6 +243,25 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	st.PrivilegeKeyModal.Open = false
 	st.PrivilegeKeyModal.FromServerHint = false
 
+	st.ClientModerationModal = store.ClientModerationModalState{Open: true, Mode: "ban", ClientID: 20, ClientName: "Alice", BanDurationSec: 3600}
+	renderAt(1200, 760)
+	st.ClientModerationModal = store.ClientModerationModalState{}
+
+	st.MoveClientModal = store.MoveClientModalState{Open: true, ClientID: 20, ClientName: "Alice", TargetChannelID: 1}
+	renderAt(1200, 760)
+	st.MoveClientModal = store.MoveClientModalState{}
+
+	st.ChannelEditorModal = store.ChannelEditorModalState{Open: true, Name: "Test", ChannelType: "permanent", Codec: "opus_voice", Quality: 6}
+	renderAt(1200, 760)
+	st.ChannelEditorModal.Editing = true
+	st.ChannelEditorModal.HasPassword = true
+	renderAt(1200, 760)
+	st.ChannelEditorModal = store.ChannelEditorModalState{}
+
+	st.ChannelDeleteModal = store.ChannelDeleteModalState{Open: true, ChannelID: 2, ChannelName: "Lobby"}
+	renderAt(1200, 760)
+	st.ChannelDeleteModal = store.ChannelDeleteModalState{}
+
 	// Channel tree filtering
 	sess.ChannelFilter = "lobby"
 	renderAt(1200, 760)
