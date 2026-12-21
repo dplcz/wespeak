@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 6 — M0~M5 已完成，M6 主体已落地）
+## 2. 当前基线（Milestone 0 ~ Milestone 6 — 已完成并发布 `v0.2.0`）
 
-截至 Milestone 6 主体合入（`45b9ac1`），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的纯 Go 原生桌面客户端 `cmd/ts3gui`、离线试麦（`MicTester`）、本地提示音播放器（`SoundPlayer`）与传输/Jitter 丢包修复。M0~M5 已完成全量离线单测、三平台交叉编译与真实 Linux TS3 `3.13.7` 服务端联调；M6 已配套 AST 契约门禁与无 GPU 渲染回归单测（尚余 `.gitignore` 导致提示音 `.wav` 未入库等少量收尾项）：
+截至 **`v0.2.0`**（PR #10–#15 均已合入 `main`），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的跨端共享界面（`internal/gui/`）、Windows/macOS/Linux 原生桌面端与 Android 客户端（`cmd/ts3android/`，详见 [`ANDROID_INTEGRATION_PLAN.md`](ANDROID_INTEGRATION_PLAN.md)）。Windows、Linux、macOS 与 Android 四端均已实机测试通过；29 个内嵌 `.wav` 提示音及 `.gitignore` 例外规则已完整入库。
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
@@ -56,7 +56,7 @@
 6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
 7. **`github.com/moutend/go-wca v0.3.0` Windows COM 实查避坑**：`v0.3.0` 中 `IMMDeviceEnumerator.GetDevice()` 与 `UnregisterEndpointNotificationCallback()` 返回 `E_NOTIMPL`，`AUDCLNT_E_*` 常量缺少高位 `0x88890000`、`IMMDevice.Activate` 误传 `&ctx`、`IMMDevice.GetId` 在失败分支解引用空指针、`PROPVARIANT.String()` 在空值崩溃且自带 `CoTaskMemFree`；`voice/audio/wasapi_windows.go` 已通过安全 VTable 封装与完整 HRESULT 常量彻底规避。
 8. **`ConnectionInfo` 访客权限差异（M5 实测确认）**：在真实 TS3 `3.13.7` 上，默认访客对自身执行 `getconnectioninfo` 可正常收到 `notifyconnectioninfo`（含服务端视角 C2S 丢包率与 `idle_time`），但无权调用 `serverrequestconnectioninfo`（服务端全局统计）；`ConnectionService.GetStats` 已设计为本地实时 `transport` + `voice RX` 指标必返、服务端客户端/全局统计按需 TTL 刷新并优雅降级（不因权限不足导致整体报错）。
-9. **`cmd/ts3gui` 嵌入式提示音 `.wav` 打包注意（M6 待收尾）**：`cmd/ts3gui/internal/sounds/sounds.go` 通过 `//go:embed assets/*.wav` 嵌入 29 个提示音，但根目录 `.gitignore` 全局忽略了 `*.wav`，导致 `assets/` 未随 `45b9ac1` 提交至远端仓库；新克隆环境直接构建 `cmd/ts3gui` 会触发 embed 匹配失败，后续需补充开源/自制提示音并放行该目录例外规则（或改为运行时可选加载）。
+9. **`internal/gui/sounds` 嵌入式提示音 `.wav` 资源（已解决，`TASK-002`）**：`.gitignore` 已添加 `!internal/gui/sounds/assets/*.wav` 例外规则，29 个提示音资源已随仓库版本控制跟踪（后续体积压缩/按平台裁剪另见 `TASK-007`）。
 
 ---
 
@@ -277,7 +277,7 @@ ts3client/
 
 ---
 
-### Milestone 6：基于 `egoist/mygo` 的纯 Go 原生桌面图形界面（`cmd/ts3gui/` + `service/` 扩展）— 🟡 主体已落地（`45b9ac1`）
+### Milestone 6：基于 `egoist/mygo` 的纯 Go 跨端原生界面（`internal/gui/` + `cmd/ts3gui/` + `cmd/ts3android/`）— ✅ 已完成（`v0.2.0`）
 
 **目标**：以极薄表现层接入 [`github.com/egoist/mygo`](https://github.com/egoist/mygo)（详见 [`docs/M6_GUI_DESIGN.md`](M6_GUI_DESIGN.md)），构建 100% 纯 Go、零 CGO、零 WebView 的现代轻量桌面 TeamSpeak 3 客户端。
 
@@ -295,10 +295,10 @@ ts3client/
   4. **契约门禁与自动化测试**：
      - `cmd/ts3gui/contract_test.go`：AST 静态导入守卫（仅允许依赖 `ts3client/service`）、AST 文案扫描守卫（禁止内部技术黑话泄露至 UI 控件）及基于 `ui.NewTester` 的无 GPU 全页面渲染测试；
      - 配套 `components/stability_test.go`、`store/store_test.go`、`desktop/holdkey_test.go`、`sounds/sounds_test.go`、`service/mic_tester_test.go`、`service/sound_player_test.go`。
-- **M6 待收尾项**
-  - 修复 `.gitignore` 全局忽略 `*.wav` 导致 `cmd/ts3gui/internal/sounds/assets/*.wav` 未提交至仓库的问题（补充开源/自制提示音并添加例外规则，或改为运行时可选加载），确保全新克隆仓库后 `go build ./cmd/ts3gui` 与全量 `go test ./...` 通过。
-  - 在 Mac 真机运行 `TestLiveCoreAudioDuplex`，检查麦克风和输入监控授权、耳返、热插拔及切换应用后的按住说话。Linux 需补充实际桌面的 Wayland 授权、耳机热插拔与 BlueZ 手机播放验证。
-  - CI 覆盖 macOS 离线双声道渲染和应用签名、Linux 两种音频服务的虚拟回环、窗口启动、X11 键鼠事件、隔离的 Wayland 与 BlueZ 总线测试。macOS 目前不提供手机 A2DP 接收功能。
+- **M6 验收与后续跟进**
+  - `*.wav` 提示音资产与 `.gitignore` 例外规则（`!internal/gui/sounds/assets/*.wav`）已入库并随仓库构建验证通过（`TASK-002` 已闭环）。
+  - Windows、Linux、macOS 与 Android 四端均已实机测试通过并随 `v0.2.0` 发布（详见 [`docs/ISSUE_TRACKER.md`](ISSUE_TRACKER.md)）。
+  - 后续工程化演进（macOS Developer ID 签名与公证 `TASK-003`、跨平台 `latest.json` 自更新 `TASK-004`、Android Release Keystore 正式签名与保活指南 `TASK-011`、`mygo v1.0` 迁移 `TASK-006`、`ci.yml` 移除 `continue-on-error: true` `TASK-001`）统一在 [`docs/ISSUE_TRACKER.md`](ISSUE_TRACKER.md) 跟踪。
 
 ---
 
@@ -306,7 +306,7 @@ ts3client/
 
 以下功能不在当前“基本功能”前置阻塞范围内，待 GUI 成型或有明确需求时逐步补齐：
 - **文件与图标传输（TCP FileTransfer，默认端口 30033）**：用户头像、服务器/频道图标本地缓存、频道文件浏览器上传与下载。
-- **服务器管理与权限系统**：频道增删改、踢人/封禁/移动成员、服务器组与频道组编辑、Token 密钥管理、完整权限列表查看与修改。
+- **服务器管理与权限系统**：在线兑换权限密钥（`FEAT-001`）及第一批成员管控/频道增删改（`FEAT-007` / `FEAT-008`）已合入 `v0.2.0`（待真实 TS3 `3.13.7` 回归）；服务器组与频道组编辑、权限密钥生成/列表/删除、服务器信息编辑、封禁列表、投诉与完整权限矩阵保留在 M7。
 - **多服务器标签页**：同时维持多个 `client.Client` 实例与独立语音焦点切换。
 - **高级音频 DSP 与音效包扩展**：回声消除（AEC）、自定义外部提示音包切换（纯 Go RNNoise 降噪已于 M4 完成，内置基础提示音播放已于 M6 提前落地）。
 - **历史协议兼容**：旧版 TS3 `< 3.1` 握手实测验证与 TeaSpeak 等第三方服务端细化适配。

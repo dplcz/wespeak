@@ -4,7 +4,7 @@
 
 **100% 纯 Go 核心 · 桌面端零 CGO · 零 WebView 的现代 TeamSpeak 3 客户端**
 
-完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、手机蓝牙音频接收、本地持久化、交互式 CLI、原生 GPU 桌面端与 Android 客户端（预览版）
+完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、手机蓝牙音频接收、本地持久化、交互式 CLI、原生 GPU 桌面端与 Android 客户端
 
 <p>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/dplcz/wespeak?label=Go&logo=go&color=00ADD8" alt="Go Version"></a>
@@ -22,7 +22,7 @@
 
 ## ✨ 项目简介
 
-**WeSpeak** 是一个从零构建的纯 Go 核心 TeamSpeak 3 客户端。协议栈、Opus 编解码、RNNoise 降噪和基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面均支持 **`CGO_ENABLED=0`** 构建。Windows 使用 WASAPI，macOS 使用 Core Audio，Linux 通过 libpulse 连接 PulseAudio 或 PipeWire 的兼容服务；Android 端（预览版）共享 `internal/gui/` 与全部纯 Go 核心层，并通过 NDK AAudio 驱动（`CGO_ENABLED=1`）及轻量 Kotlin 通话插件提供原生移动体验。
+**WeSpeak** 是一个从零构建的纯 Go 核心 TeamSpeak 3 客户端。协议栈、Opus 编解码、RNNoise 降噪和基于 [`egoist/mygo`](https://github.com/egoist/mygo) 的原生 GPU 桌面界面均支持 **`CGO_ENABLED=0`** 构建。Windows 使用 WASAPI，macOS 使用 Core Audio，Linux 通过 libpulse 连接 PulseAudio 或 PipeWire 的兼容服务；Android 端共享 `internal/gui/` 与全部纯 Go 核心层，并通过 NDK AAudio 驱动（`CGO_ENABLED=1`）及轻量 Kotlin 通话插件提供原生移动体验。
 
 ### 为什么选择 WeSpeak？
 
@@ -39,7 +39,8 @@
 * **完整加密握手**：支持 AES-128-EAX、P-256 身份与 LibTomCrypt DER 编码、Hashcash 安全等级挖矿、ECDSA 证明、TS3 3.1+ ECQV License 证书链校验与 RSA Puzzle 求解。
 * **声明驱动代码生成**：通过 `cmd/tsgen` 生成 16 组枚举、196 个错误码（支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息以及完整的 `book/` 内存状态树增量同步逻辑。
 * **生产级传输层**：支持 QuickLZ 1.5.0 压缩、`Command`/`CommandLow` 双通道 Selective Repeat ARQ、`return_code` 异步请求-响应关联、16-bit `PacketId`/`GenId` 回绕处理、兼容 TS3 `3.13.7` 明文 `Ack`，以及 60s 滑动窗口带宽/Ping 抖动/丢包统计。
-* **高可用客户端 SDK (`client/`)**：自动全频道订阅、断线指数退避重连与重连后状态树/语音/静音状态自动重建、**自动恢复断线前所在频道及会话期间缓存的频道密码哈希**（若原临时频道已删除或无权进入则平滑回退默认频道）、防抖硬件状态上报与 `524` 防洪退避重试。
+* **高可用客户端 SDK (`client/`)**：自动全频道订阅、断线指数退避重连与重连后状态树/语音/静音状态自动重建、**断线自动重连时恢复断线前所在频道及会话期间缓存的频道密码哈希**（手动断开或重启后重新连接进入默认频道；若原临时频道已删除或无权进入则平滑回退默认频道）、防抖硬件状态上报与 `524` 防洪退避重试。
+* **在线权限密钥与基础管理 (`client/` · `service/`)**：支持连接后在线兑换权限密钥（优先 `tokenuse`，遇不支持命令自动回退 `privilegekeyuse`，服务端要求密钥时会话首次自动弹窗），并支持第一批高频成员管控（踢出频道/服务器、临时/永久封禁、移动成员、授予/撤销发言权）与频道增删改。
 
 ### 2. 纯 Go 零 CGO 实时语音引擎与蓝牙接收 (`voice/`)
 * **Opus 全频带编解码**：基于纯 Go `gopus` 封装 `OpusVoice` / `OpusMusic`，支持品质码率映射、In-Band FEC 丢包恢复、Opus PLC 隐藏与防削波软限幅。
@@ -54,13 +55,14 @@
 * **5 大核心视图与共享架构**：界面与状态层已抽离为 `internal/gui/`，供桌面端 `cmd/ts3gui/` 与移动端 `cmd/ts3android/` 共同复用（由 `cmd/ts3gui/contract_test.go` 的 AST 契约门禁统一守护）。桌面端包含工作区（三栏频道树 + 聊天舞台 + 三态上下文详情栏）、书签管理、身份与安全等级挖矿、音频与离线试麦（含手机蓝牙音频接收卡片）、通用设置（含音频设置快捷入口、版本与手动更新卡片）。
 * **流畅的交互细节**：
   * `WeSpeak` 统一品牌标题栏与自绘无边框窗口、深/浅/跟随系统语义主题切换、虚拟化频道树、聊天与频道系统动态分离、`Ctrl+K` 快捷命令面板、绿色语音加密盾牌紧贴服务器名称显示。
-  * 书签收藏支持金色实心五角星高亮与再次点击取消收藏；连接断开后快捷按钮自动切换为重连。
+  * 书签收藏支持金色实心五角星高亮与再次点击取消收藏；已修复重启后星标回退为空心及重名保存报错问题（支持重名自动消歧）；连接断开后快捷按钮自动切换为重连。
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
-  * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；重连原地复用槽位并重置流量计数，自动恢复断线前所在频道，并通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
+  * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；手动重连原地复用槽位、重置流量计数并进入默认频道（断线自动重连仍恢复原频道），并通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
+  * **在线权限密钥与基础管理界面**：内置权限密钥兑换弹窗（密码掩码、`Ctrl+K` 与服务器详情入口），以及成员管控弹窗、频道编辑/删除弹窗与右键/移动端详情卡操作入口。
   * **应用内手动更新（`UpdateService`）**：直连静态 GitHub Releases `latest.json` + Ed25519 `.sig` 验签（防篡改与防降级），绕开 API 限流；自动识别 Windows 系统代理（兼容 Clash / v2rayN 等及 `ProxyOverride` 规则），支持可配置 HTTPS 下载加速镜像前缀与直连自动回退、SHA-256 校验、原地原子替换及 `-wait-pid` 自动重启清理。
   * **桌面集成**：提供系统托盘、全局快捷键、按住说话与密语、29 类提示音。Windows 支持单文件图标打包，macOS 可构建临时签名的 `.app`，Linux 可生成含启动器和图标的 `tar.gz`。
 
-### 4. Android 原生客户端预览 (`cmd/ts3android/` · `internal/androidvoice/`)
+### 4. Android 原生客户端 (`cmd/ts3android/` · `internal/androidvoice/`)
 * **竖屏响应式移动 UI**：基于 `egoist/mygo v0.11.1` 加速路径构建（`minSdk = 26`，主推 `arm64`）。在 Android 或紧凑竖屏视口下自动切换底部导航与移动 Sheet 面板，支持系统返回键优先级、`.ini` 身份经 `SaveCopy`（Android SAF）导出，并自动隐藏桌面专属项（PTT 热键、悄悄话、数据目录迁移与手机蓝牙接收）。
 * **前台保活、音频路由与切网快重连**：通过轻量 Kotlin 插件 `wespeak_android` 注入 `RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS`、`BLUETOOTH_CONNECT` 等动态权限声明与 `WeSpeakCallService` 前台通话服务（常驻通知栏控制、`onTaskRemoved` / `QuickDisconnect` 及时下线防幽灵用户）；集成 `AudioManager` 音频焦点与通信路由（听筒/扬声器/蓝牙）及 `ConnectivityManager.NetworkCallback` 切网快重连探测。
 * **诊断日志与崩溃捕获**：内置轮转文件日志（`logs/app.log` 与 `app.log.1`，单文件 2 MiB、上限 4 MiB）与 Go/Kotlin 崩溃日志保留（`256 KiB` 上限），采集 API 30+ 系统退出原因，支持在设置页一键导出合并 `.log` 报告与清空日志。
@@ -200,7 +202,7 @@ wespeak/
 
 ## 📍 开发进度与路线图
 
-项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md) 分阶段推进，协作问题与需求清单见 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。截至当前 **`v0.2.0-rc.2`**（Pre-release），**Windows 桌面端已正式发布，Linux 实机主流程已验证通过，macOS 与 Android 客户端（Phase A1–A3 及诊断日志）已合入 `main` 并进入真机预发布验收阶段**。
+项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md) 分阶段推进，协作问题与需求清单见 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。截至当前 **`v0.2.0`**（正式版），**Windows、Linux、macOS 与 Android 四端均已实机测试通过并纳入自动发布流水线**。
 
 | 阶段 | 里程碑目标 | 状态 | 交付摘要 |
 | :---: | :--- | :---: | :--- |
@@ -209,7 +211,7 @@ wespeak/
 | **M3** | 本地持久化与身份/书签管理 | ✅ 已完成 | `storage/` 原子落盘、多身份与异步安全等级挖矿、官方 `.ini` 双向互导、书签与用户配置。 |
 | **M4** | 纯 Go 零 CGO 实时语音子系统 | ✅ 已完成 | `gopus` 全频带 Opus、自适应 Jitter、多路混音、纯 Go RNNoise 降噪、Automatic/Manual VAD、Windows WASAPI。 |
 | **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 门面、DTO 契约测试与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
-| **M6** | `mygo` 跨端原生界面与 `v0.2.0-rc.x` 演进 | 🟡 Windows 已发布 / Linux 通过，macOS 与 Android 待真机验收 | `v0.1.x` 已交付 5 大视图、29 类内嵌提示音、内存专项优化（PR #1）、Ed25519 更新器（PR #3）、标签页流量统计/手动断开/防幽灵复活（PR #5）、重连频道恢复（PR #7）与 Windows 蓝牙接收（PR #8）。`v0.2.0-rc.1` 合入 RNNoise 大音量防失真修复（PR #10）、macOS/Linux 原生音频/PTT/BlueZ 与设备打开竞态修复（PR #11）、以及三端 GUI 发布流水线与 BlackHole 回环检查。`v0.2.0-rc.2` 新增收藏金色星标/取消切换、设置页音频入口、断开切换重连与防幽灵标签页加固，并合入 **Android Phase A1–A3 与诊断日志**（PR #12：抽离 `internal/gui/`、`cmd/ts3android/`、AAudio 阻塞驱动、`wespeak_android` 插件前台保活/音频焦点路由/切网快重连、竖屏响应式与返回键/SAF `.ini` 导出、轮转与崩溃 `.log` 导出）。 |
+| **M6** | `mygo` 跨端原生界面与 `v0.2.0` 四端发布 | ✅ 已完成（`v0.2.0`） | `v0.1.x` 交付 5 大视图、29 类内嵌提示音、内存专项优化（PR #1）、Ed25519 更新器（PR #3）、标签页流量统计/手动断开/防幽灵复活（PR #5）、重连频道恢复（PR #7）与 Windows 蓝牙接收（PR #8）。`v0.2.0-rc.1` 合入 RNNoise 大音量防失真修复（PR #10）、macOS/Linux 原生音频/PTT/BlueZ 与设备打开竞态修复（PR #11）。`v0.2.0-rc.2` 合入收藏金色星标、设置页音频入口及 **Android Phase A1–A3 与诊断日志**（PR #12）。`v0.2.0` 进一步合入 PulseAudio 初始化诊断与 Android `desktop` 依赖隔离（PR #13）、在线权限密钥兑换与手动重连进入默认频道（PR #14）、第一批成员管控/频道增删改与书签星标重启持久化修复（PR #15）；四端均已完成实机测试通过。 |
 | **M7** | 高级扩展能力 | ⬜ 规划中 | TCP 文件/头像传输（端口 `30033`）、频道与权限管理、真正的多会话并发连接与语音焦点切换、AEC 回声消除、自定义外部音效包、旧版协议兼容。 |
 
 ### 🖥 平台支持矩阵
@@ -218,37 +220,36 @@ wespeak/
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **协议栈 / 状态树 / 存储** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | 纯 Go 核心，三桌面端 `CGO_ENABLED=0` 交叉编译通过 |
 | **交互式终端 (`cmd/ts3cli`)** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | — | 桌面三端随 Release 发布 |
-| **实时音频采集与播放 (`voice/audio`)** | ✅ WASAPI | ✅ PulseAudio / PipeWire | 🟡 Core Audio | 🟡 AAudio | Linux 主流程已实机通过；macOS 由 CI BlackHole/离线渲染验证，Android 启用硬件 AEC/NS 并默认关闭软件 RNNoise，均待真机确认 |
+| **实时音频采集与播放 (`voice/audio`)** | ✅ WASAPI | ✅ PulseAudio / PipeWire | ✅ Core Audio | ✅ AAudio | 四端均已实机测试通过；Android 启用硬件 AEC/NS 并默认关闭软件 RNNoise |
 | **手机蓝牙音频接收 (`voice/btaudio`)** | ✅ WinRT A2DP Sink | 🟡 依赖 BlueZ 和系统接收端 | 暂不支持 | 不适用 | Linux 由私有 D-Bus 模拟验证，真实媒体播放待补充；无声路由唤醒仅适用于 Windows |
-| **原生客户端界面** | ✅ Windows 单文件 | ✅ GTK 3 (`tar.gz`) | 🟡 `.app`（临时签名） | 🟡 APK（预览） | 四端均由 Release 流水线自动构建（Android 预览版暂使用 debug 签名，Phase A4 待接入正式 Keystore 签名） |
-| **全局按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘和鼠标侧键 | ✅ X11 / 🟡 Wayland 授权快捷键 | 🟡 Quartz | 不适用 | 同时用于密语；Wayland 鼠标侧键仅窗口内可用；Android 端已移除 PTT 热键 |
-| **后台保活与诊断日志** | 系统托盘 | 系统托盘 | 系统托盘 | 🟡 前台服务 + `.log` 导出 | Android 含 `WeSpeakCallService` 通知栏、`QuickDisconnect`、轮转/崩溃日志与退出原因采集（待真机验收） |
+| **原生客户端界面** | ✅ Windows 单文件 | ✅ GTK 3 (`tar.gz`) | ✅ `.app`（临时签名） | ✅ APK（debug 签名） | 四端均由 Release 流水线自动构建并实机验证；正式签名与公证见 `TASK-003` / `TASK-011` |
+| **全局按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘和鼠标侧键 | ✅ X11 / 🟡 Wayland 授权快捷键 | ✅ Quartz | 不适用 | 同时用于密语；Wayland 鼠标侧键仅窗口内可用；Android 端已移除 PTT 热键 |
+| **后台保活与诊断日志** | 系统托盘 | 系统托盘 | 系统托盘 | ✅ 前台服务 + `.log` 导出 | Android 含 `WeSpeakCallService` 通知栏、`QuickDisconnect`、轮转/崩溃日志与退出原因采集 |
 
 ### 📌 当前待验收与待办事项
 
 以下摘录自 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md)：
 
-* **待真机验收（`待测试`）**：
-  * **macOS 原生客户端 (`FEAT-002`)**：验证麦克风/输入监控 TCC 权限弹窗、Metal UI、耳返、设备热插拔与蓝牙耳机切换。
-  * **Android 客户端 (`FEAT-004`)**：真机验证前台服务升级/通知栏控制/划掉后台消幽灵用户、音频焦点/蓝牙 SCO/切网快重连、返回键、`.ini` 与 `.log` 导出及排查偶发崩溃。
-  * **桌面 UI 细节 (`UI-001` / `UI-002`)**：实机确认收藏金色实心五角星视觉效果及设置页音频设置入口跳转与布局。
-  * **CI 稳定性跟进 (`TASK-001`)**：跟进 `v0.2.0-rc.x` 三端预发布构建、`macos-audio` BlackHole 回环与冒烟启动日志，稳定后移除 `ci.yml` 中的 `continue-on-error: true`。
+* **待回归验证（`待测试`）**：
+  * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
+  * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），待真实 TS3 `3.13.7` 服务器回归踢人/封禁/移动/发言权与频道增删改。
+  * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
+  * **CI 稳定性跟进 (`TASK-001`)**：观察 `v0.2.0` 四端发布构建与 `macos-audio` BlackHole 回环/冒烟日志，稳定后移除 `ci.yml` 中的 `continue-on-error: true`。
 * **近期计划（`未完成`）**：
-  * **Linux 回环测试稳定性 (`BUG-001`)**：优化 `TestPulseLoopback` 偶发初始化超时（增加阶段/状态码日志、放宽超时及 CI `pactl info` 就绪检查）。
-  * **在线兑换权限密钥 (`FEAT-001`)**：接入 `tokenuse` / `privilegekeyuse` 与服务端请求密钥弹窗提示。
-  * **签名与跨平台更新 (`TASK-003` / `TASK-004` / Android Phase A4)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Release Keystore 正式签名（及可选纳入 `latest.json`）。
+  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
+  * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
-  * **体积与编译边界优化 (`TASK-007` ~ `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），收紧 `cmd/ts3android` 对 `internal/gui/desktop` 及辅助测试文件的编译边界；整理 `docs/DEVELOPMENT_PLAN.md` 过时提示音待办（`TASK-002`）。
-* **远期规划（`已搁置`）**：M7 扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
+  * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
+* **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
 
 ---
 
 ## ⚡ 快速开始
 
 ### 直接下载预编译版本
-* 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 预览包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
-* macOS 临时签名包首次打开若遇拦截提示，请测试者执行：`xattr -cr /Applications/WeSpeak.app`。
-* Android 预览版 APK 当前使用 debug 密钥签名（Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
+* 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
+* macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
+* Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）
@@ -301,13 +302,13 @@ open dist/WeSpeak.app
 
 后台按住说话与密语使用 Quartz。请在「系统设置 → 隐私与安全性 → 输入监控」里允许 WeSpeak。未授权时，仍可在窗口中使用能识别的键。字母按键按美式键盘物理位置映射。手机蓝牙接收尚未接入 macOS，支持的设备可在系统中使用 [隔空播放](https://support.apple.com/zh-cn/guide/mac-help/mchld7e543a0/mac)。
 
-### Android 本地打包（预览）
+### Android 本地打包
 
 Android 客户端（`minSdk = 26`，主推 `arm64`）基于 `egoist/mygo v0.11.1` 构建，需要 JDK 17、Android SDK 36 与 Android NDK。脚本会自动按需安装 `mygo` CLI 并以 `CGO_ENABLED=1` 编译 AAudio 驱动及 `libmygoapp.so`，同时合并 `internal/androidvoice/` Kotlin 通话插件：
 
 ```bash
 # 默认构建 arm64，也可传入 arm 或 amd64；可选注入 VERSION
-VERSION=v0.2.0-rc.2 sh scripts/build-android.sh arm64
+VERSION=v0.2.0 sh scripts/build-android.sh arm64
 # 产物输出于 cmd/ts3android/dist/android/*.apk
 ```
 
@@ -323,7 +324,7 @@ VERSION=v0.2.0-rc.2 sh scripts/build-android.sh arm64
 .\scripts\build-windows.ps1
 
 # 指定版本标签（如正式/预发布构建，同时写入 exe 资源版本与应用内更新版本号）
-.\scripts\build-windows.ps1 -Arch amd64 -Version v0.2.0-rc.2 -Output "dist\WeSpeak.exe"
+.\scripts\build-windows.ps1 -Arch amd64 -Version v0.2.0 -Output "dist\WeSpeak.exe"
 ```
 
 > 打包产物在独立双击启动时会自动调用 `FreeConsole()` 脱离控制台窗口，同时保留命令行启动时的终端日志输出，避免未签名 `-H=windowsgui` 可执行文件触发杀毒软件误报。
@@ -404,6 +405,9 @@ WeSpeak 的桌面端、Android 端与终端客户端均采用零依赖本地 JSO
 | `/mode <vad\|ptt\|continuous>` · `/vad` · `/ptt` | 切换发送模式、调整自动/手动 VAD 或控制按住说话 |
 | `/vol` · `/whisper` | 调节主音量/单用户音量或配置密语路由 |
 | `/sub [cid\|all]` · `/unsub [cid\|all]` | 订阅或取消订阅频道动态 |
+| `/token` · `/privilegekey <key>` | 在当前服务器在线兑换权限密钥 |
+| `/kickch` · `/kick` · `/ban` · `/move` · `/grant` | 成员管控：踢出频道/服务器、封禁、移动成员、授予或撤销发言权 |
+| `/mkch` · `/editch` · `/delch` | 频道管理：创建频道/子频道、编辑频道属性、删除频道（可选 `force`） |
 | `/quit` | 优雅断开服务器连接并退出 |
 
 ---

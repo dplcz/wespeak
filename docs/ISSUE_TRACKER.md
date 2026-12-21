@@ -71,9 +71,10 @@
 
 | ID | 模块 | 优先级 | 事项描述 | 影响平台 | 分支 | Commit | 状态 | 负责人/备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
-| BUG-001 | `voice/audio` | `P2` | `linux-core-test` 的 `TestPulseLoopback` 偶发 `PulseAudio initialization timed out`（`pulse_devices_linux.go` 硬编码 3s 超时，且未区分 context/operation/stream 阶段与状态码；CI 启动 `pulseaudio` 后未等待 `pactl info` 就绪） | `Linux` / `CI` | `-` | `-` | `未完成` | 重跑 CI 可通过（2026-12-20）；建议给 `await()` 增加阶段与状态日志、适当放宽超时并在 CI 增加就绪检查 |
+| BUG-001 | `voice/audio` | `P2` | `linux-core-test` 的 `TestPulseLoopback` 偶发 `PulseAudio initialization timed out`（`pulse_devices_linux.go` 硬编码 3s 超时，且未区分 context/operation/stream 阶段与状态码；CI 启动 `pulseaudio` 后未等待 `pactl info` 就绪） | `Linux` / `CI` | `fix/pulse-timeout-and-desktop-boundary` → `main` | `0d61752` (PR #13)<br>`4d62285` (merge) | `已完成` | 初始化超时放宽至 8s，新增 `pulseStateLabel` / `awaitPulseState` 分阶段诊断与 `TestPulseAwaitDiagnostics`，CI 增加 `pactl info` 就绪等待（50×0.2s）；PR #13/#14 的 `linux-core-test` 均已通过 |
 | BUG-002 | `voice/pipeline` | `P1` | RNNoise 降噪下大音量麦克风突变会导致过度下压与失真 | `全平台` | `fix/rnnoise-loud-mic-ducking-distortion` → `main` | `9759174` (PR #10) | `已完成` | 通过净空缩放、温和下压上限、快速释放与单次软限幅修复，已随 `v0.2.0-rc.1` 打包 |
 | BUG-003 | `voice` / `service` | `P1` | 取消试麦或切换设备后，迟到完成的旧设备打开请求可能泄露音频流 | `全平台` | `feat/macos-linux-audio-ptt` → `main` | `ba90e6a` (PR #11)<br>`c370c1d` (merge) | `已完成` | 已补充竞态测试并合入 `main` |
+| BUG-004 | `internal/gui/store` / `service` | `P2` | 退出重启后已收藏服务器书签星标显示为空心五角星，再次点击报“名称已存在” | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `待测试` | `ConnectResp`/`ReadyEvent` 透传 `Address`/`BookmarkID`/`BookmarkName`，新增 `normalizeHostPort`（保留 `defaultPort`）与 `uniqueBookmarkName` 重名消歧；已过单测，待实机重启回归（若域名与 IP 别名切换仍不一致可后续持久化 `ServerUID`） |
 
 ---
 
@@ -81,14 +82,14 @@
 
 | ID | 模块 | 优先级 | 事项描述 | 影响平台 | 分支 | Commit | 状态 | 负责人/备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
-| FEAT-001 | `client` / `service` / `cmd/ts3gui` / `cmd/ts3cli` | `P2` | 支持已连接后在线兑换权限密钥（接入 `tokenuse` / `privilegekeyuse` 与 `virtualserver_ask_for_privilegekey` 自动弹窗提示） | `全平台` | `-` | `-` | `未完成` | 当前已支持连接时通过 `client_default_token` 携带密钥；协议结构与 `book.AskForPrivilegekey` 已就绪，仅缺上层接线与 UI |
-| FEAT-002 | `voice/audio` / `cmd/ts3gui` | `P1` | 原生 macOS 音频后端（Core Audio + Audio Queue）、Quartz 全局按住说话与临时签名 `.app` 构建 | `macOS` | `feat/macos-linux-audio-ptt` → `main` | `352fd40`<br>`5da37ed`<br>`c370c1d` (PR #11)<br>`71f6dca` (`v0.2.0-rc.1`) | `待测试` | 已通过 CI 离线渲染与签名校验；缺真机验证麦克风/输入监控 TCC 弹窗、Metal UI、耳返、设备热插拔与蓝牙耳机切换 |
-| FEAT-003 | `voice/audio` / `voice/btaudio` / `cmd/ts3gui` | `P1` | 原生 Linux 音频后端（PulseAudio/PipeWire）、X11/Wayland Portal 按住说话与 BlueZ 手机蓝牙音频接收 | `Linux` | `feat/macos-linux-audio-ptt` → `main` | `74ad2b8`<br>`25af3bd`<br>`71c2f79`<br>`c370c1d` (PR #11) | `已完成` | Linux 实机主流程已测试通过；实体手机蓝牙 A2DP 播放与各发行版 Wayland 弹窗表现可按需补充记录 |
-| FEAT-004 | `cmd/ts3android` / `internal/gui` / `internal/androidvoice` / `voice/audio` | `P2` | Android 平台接入（基于 `egoist/mygo v0.11.1` 加速路径）：已完成 Phase A1（抽离 `internal/gui/`、零插件 `cmd/ts3android/`、竖屏响应式与底部 Sheet、断开/重连切换）、Phase A2（AAudio 阻塞驱动与默认关闭 RNNoise、Kotlin `wespeak_android` 动态权限、`WeSpeakCallService` 前台保活 + `onTaskRemoved`/`QuickDisconnect`、`AudioManager` 焦点/路由与 `NetworkCallback` 快重连）、Phase A3（强制 `PhoneMode`、返回键优先级、`.ini` 经 `SaveCopy` 导出、移除 PTT/悄悄话/数据目录迁移等桌面项）及诊断日志/崩溃捕获与 `.log` 导出 | `Android` | `feat/android-phase-a1` | `0b02052`<br>`c8d4894` (A1)<br>`9b0aaaf` (竖屏布局)<br>`ae8cf50` (重连切换)<br>`2704009` (A2-1 AAudio)<br>`e6c572c` (A2-2 权限)<br>`d4a368d` (A2-3 前台保活)<br>`28f1bca` (A2-4 路由/重连)<br>`24c9982` (A3)<br>`b9f8892` (诊断日志)<br>`38eaa2e` / `72ba063` (测试稳定) | `待测试` | 方案见 [ANDROID_INTEGRATION_PLAN.md](ANDROID_INTEGRATION_PLAN.md)；CI `#36–#39` 已全绿，`#40` 安卓 APK 通过（Linux 偶发竞态已在 `72ba063` 修复），最新 `#42`（`b9f8892`）7/7 全绿（APK 13.2 MB）；待真机验收 FGS 升级/通知栏操作/划掉后台消幽灵用户、音频焦点/蓝牙 SCO/切网快重连、返回键、`.ini` 与 `.log` 导出并排查偶发崩溃；可选跟进：移动快捷面板输出路由切换 UI、顶层 Tab 调整、`DisconnectSessionTab` 迟到回调竞态；与 `TASK-006` 解耦 |
+| FEAT-001 | `client` / `service` / `cmd/ts3gui` / `cmd/ts3cli` | `P2` | 支持已连接后在线兑换权限密钥（接入 `tokenuse` / `privilegekeyuse` 与 `virtualserver_ask_for_privilegekey` 自动弹窗提示） | `全平台` | `feat/tokenuse` → `main` | `9d54894` (PR #14)<br>`7bfaffa` (merge) | `待测试` | 已合入 `main`（支持 `tokenuse` 回退 `privilegekeyuse`、会话首次自动弹窗、详情栏与 `Ctrl+K` 入口、CLI `/token`，同提交修复手动重连进入默认频道）；单测与模拟测试通过，待真实 TS3 `3.13.7` 验收 |
+| FEAT-002 | `voice/audio` / `cmd/ts3gui` | `P1` | 原生 macOS 音频后端（Core Audio + Audio Queue）、Quartz 全局按住说话与临时签名 `.app` 构建 | `macOS` | `feat/macos-linux-audio-ptt` → `main` | `352fd40`<br>`5da37ed`<br>`c370c1d` (PR #11)<br>`71f6dca` (`v0.2.0-rc.1`) | `已完成` | 2026-12-22 确认 macOS 实机测试通过（临时签名包，Developer ID 签名与公证见 `TASK-003`） |
+| FEAT-003 | `voice/audio` / `voice/btaudio` / `cmd/ts3gui` | `P1` | 原生 Linux 音频后端（PulseAudio/PipeWire）、X11/Wayland Portal 按住说话与 BlueZ 手机蓝牙音频接收 | `Linux` | `feat/macos-linux-audio-ptt` → `main` | `74ad2b8`<br>`25af3bd`<br>`71c2f79`<br>`c370c1d` (PR #11) | `已完成` | 2026-12-22 再次确认 Linux 实机测试通过；实体手机蓝牙 A2DP 播放与各发行版 Wayland 弹窗表现可按需补充记录 |
+| FEAT-004 | `cmd/ts3android` / `internal/gui` / `internal/androidvoice` / `voice/audio` | `P2` | Android 平台接入（基于 `egoist/mygo v0.11.1` 加速路径）：已完成 Phase A1（抽离 `internal/gui/`、零插件 `cmd/ts3android/`、竖屏响应式与底部 Sheet、断开/重连切换）、Phase A2（AAudio 阻塞驱动与默认关闭 RNNoise、Kotlin `wespeak_android` 动态权限、`WeSpeakCallService` 前台保活 + `onTaskRemoved`/`QuickDisconnect`、`AudioManager` 焦点/路由与 `NetworkCallback` 快重连）、Phase A3（强制 `PhoneMode`、返回键优先级、`.ini` 经 `SaveCopy` 导出、移除 PTT/悄悄话/数据目录迁移等桌面项）及诊断日志/崩溃捕获与 `.log` 导出 | `Android` | `feat/android-phase-a1` → `main` | `0b02052`<br>`c8d4894` (A1)<br>`9b0aaaf` (竖屏布局)<br>`ae8cf50` (重连切换)<br>`2704009` (A2-1 AAudio)<br>`e6c572c` (A2-2 权限)<br>`d4a368d` (A2-3 前台保活)<br>`28f1bca` (A2-4 路由/重连)<br>`24c9982` (A3)<br>`b9f8892` (诊断日志)<br>`38eaa2e` / `72ba063` (测试稳定)<br>`3a48ef5` (PR #12)<br>`8f7a9a2` (`v0.2.0-rc.2`) | `已完成` | 方案见 [ANDROID_INTEGRATION_PLAN.md](ANDROID_INTEGRATION_PLAN.md)；已合入 `main` 并纳入 `release.yml` 构建 Android `arm64` APK；2026-12-22 确认安卓实机测试通过（正式 Keystore 签名与多机型保活指南见 `TASK-011`，与 `TASK-006` 解耦） |
 | FEAT-005 | `protocol` / `service` / `cmd/ts3gui` | `P3` | M7 远期扩展：TCP 文件与头像传输（端口 `30033`）、频道与权限管理 UI、多会话并发与语音焦点切换、AEC 回声消除、外部音效包 | `全平台` | `-` | `-` | `已搁置` | 规划详见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)，按实际需求拆分为独立 `FEAT` 条目后再启动 |
 | FEAT-006 | `internal/gui` / `cmd/ts3android` / `internal/androidvoice` / `service` | `P2` | 桌面端实现身份标识二维码展示功能，手机端支持扫描二维码快速导入身份 | `全平台` | `-` | `-` | `未完成` | 可复用现有 `.ini` 身份导入与校验逻辑；桌面端展示含私钥信息的二维码时建议默认遮蔽/手动展开并附安全提示，Android 端需补充 `CAMERA` 运行时权限与扫码能力 |
-| FEAT-007 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 高频成员管控：支持踢出频道、踢出服务器（可选原因）、临时/永久封禁、移动成员到指定频道（含拉到我所在频道）、授予/撤销频道发言权 | `全平台` | `feat/admin-basic` | `-` | `进行中` | 由 `FEAT-005` 第一批拆分；服务端无权时统一提示「没有执行此操作的权限」，危险操作走弹窗确认 |
-| FEAT-008 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 频道基础管理：支持创建频道/子频道、编辑频道（名称/话题/描述/密码/音质模式/人数上限/类型）、删除频道（含强制删除选项与确认弹窗） | `全平台` | `feat/admin-basic` | `-` | `进行中` | 由 `FEAT-005` 第一批拆分；`channelcreate`/`channeledit` 按 TS3 协议传明文密码，由服务端哈希 |
+| FEAT-007 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 高频成员管控：支持踢出频道、踢出服务器（可选原因）、临时/永久封禁、移动成员到指定频道（含拉到我所在频道）、授予/撤销频道发言权 | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `待测试` | 由 `FEAT-005` 第一批拆分，已合入 `main` 并通过离线单测与模拟测试；待真实 TS3 `3.13.7` 服务器回归验收（服务端无权时统一提示「没有执行此操作的权限」） |
+| FEAT-008 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 频道基础管理：支持创建频道/子频道、编辑频道（名称/话题/描述/密码/音质模式/人数上限/类型）、删除频道（含强制删除选项与确认弹窗） | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `待测试` | 由 `FEAT-005` 第一批拆分，已合入 `main` 并通过离线单测与模拟测试；`channelcreate`/`channeledit` 按 TS3 协议传明文密码，待真实 TS3 `3.13.7` 服务器回归验收 |
 
 ---
 
@@ -96,16 +97,17 @@
 
 | ID | 模块 | 优先级 | 事项描述 | 影响平台 | 分支 | Commit | 状态 | 负责人/备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
-| TASK-001 | `ci` / `release` | `P1` | 跟进 `v0.2.0-rc.1` Pre-release 三端构建与 `macos-audio` BlackHole 虚拟回环、冒烟启动日志；确认稳定后移除 `ci.yml` 中两处 `continue-on-error: true` | `macOS` / `CI` | `main` | `71f6dca` (`v0.2.0-rc.1`) | `待测试` | macOS 临时签名包首次打开提示测试者执行 `xattr -cr /Applications/WeSpeak.app` |
-| TASK-002 | `docs` | `P3` | 清理 `docs/DEVELOPMENT_PLAN.md` 中过时的 `*.wav` 被 `.gitignore` 忽略待办说明（29 个提示音与例外规则已入库） | `文档` | `-` | `-` | `未完成` | 核实位置：`docs/DEVELOPMENT_PLAN.md` M6 待收尾项 |
+| TASK-001 | `ci` / `release` | `P1` | 跟进 `v0.2.0-rc.x` / `v0.2.0` 四端构建与 `macos-audio` BlackHole 虚拟回环、冒烟启动日志；确认稳定后移除 `ci.yml` 中两处 `continue-on-error: true` | `macOS` / `CI` | `main` | `71f6dca` (`v0.2.0-rc.1`)<br>`8f7a9a2` (`v0.2.0-rc.2`) | `待测试` | macOS 实机已于 2026-12-22 验证通过，待观察 `v0.2.0` 发布 CI 稳定后移除 `ci.yml` 中两处 `continue-on-error: true`；临时签名包首次打开提示用户执行 `xattr -cr /Applications/WeSpeak.app` |
+| TASK-002 | `docs` | `P3` | 清理 `docs/DEVELOPMENT_PLAN.md` 中过时的 `*.wav` 被 `.gitignore` 忽略待办说明（29 个提示音与例外规则已入库） | `文档` | `main` | `v0.2.0` 文档同步 | `已完成` | `.gitignore` 已配置 `!internal/gui/sounds/assets/*.wav` 且 29 个音频资源已入库，已同步清理 `docs/DEVELOPMENT_PLAN.md` |
 | TASK-003 | `scripts` / `release` | `P2` | 评估并接入 macOS Developer ID 代码签名与 Apple 公证流程，消除 Gatekeeper 拦截提示 | `macOS` | `-` | `-` | `未完成` | 当前 `scripts/build-macos.sh` 仅做本地临时签名（`codesign --sign -`）；需 Apple Developer 账号与 CI Secrets |
 | TASK-004 | `service` / `scripts` | `P2` | 扩展应用内更新清单 `latest.json` 与自更新适配至 macOS / Linux（当前仅收录 `windows-amd64`） | `macOS` / `Linux` | `-` | `-` | `未完成` | 需同步调整 `scripts/release_manifest.go` 与 `service/update_service.go` |
-| TASK-005 | `ci` / `release` | `P1` | 新增 macOS `TestCoreAudioLoopback`（BlackHole）、`.app` Artifact 上传、可选 `VERSION` 注入及三端 GUI 自动发布流水线 | `CI` / `全平台` | `main` | `71f6dca` | `已完成` | 所有 CI 任务已通过，已推送 `v0.2.0-rc.1` 触发预发布构建 |
+| TASK-005 | `ci` / `release` | `P1` | 新增 macOS `TestCoreAudioLoopback`（BlackHole）、`.app` Artifact 上传、可选 `VERSION` 注入及多端 GUI 自动发布流水线 | `CI` / `全平台` | `main` | `71f6dca`<br>`8f7a9a2` (`v0.2.0-rc.2`) | `已完成` | 所有 CI 任务已通过，`v0.2.0-rc.2`（`8f7a9a2`）起已由三端进一步扩展为四端（含 Android `arm64` APK）自动发布 |
 | TASK-006 | `cmd/ts3gui` / `internal/gui` / `ci` | `P2` | `egoist/mygo` 框架大版本迁移（`v0.11.1` → `v1.0.0-beta.14+` / `v1.0`）：从立即模式 `*ui.Context` + `win.Invalidate()` 重构至 Retained 树 + `ui.Signal` + `style` 属性，同步将 Linux 构建/CI 升级至 GTK 4 + Vulkan 并启用 `-tags mygo_nowebview` | `全平台` / `CI` | `-` | `-` | `未完成` | 与 `FEAT-004` Phase A1 加速路径解耦，独立分支实施：`mygo migrate-ui -write` 批量改写 + 手工处理根视图 `Revision` Signal、焦点/热键捕获、双向绑定控件与 `Tester` 测试；完成后可为 Android 解锁 `mygo.PresentSheet`、`VelocityTracker`/TalkBack 修复及 `android.gradle.mirror` |
 | TASK-007 | `internal/gui/sounds` | `P2` | 压缩或按平台裁剪内嵌提示音资源：`sounds.go` 通过 `//go:embed assets/*.wav` 无条件打包全部 29 个未压缩 WAV（约 `4055.9 KB`），各平台均完整打入且含 Android 未用到的音效（如 `whisper_notify.wav`） | `全平台` | `-` | `-` | `未完成` | 方案：评估有损/无损压缩（或降采样单声道）并按 build tag 排除平台无用音效，减少桌面二进制与 Android APK 体积 |
-| TASK-008 | `internal/gui/views` / `internal/gui/desktop` | `P2` | 收紧 `cmd/ts3android` 编译边界，移除对 `internal/gui/desktop` 的无条件依赖：当前 `views/app_view.go` 仅因 `KeyNameFromUIKey` / `UIKeyFromName`（且只在 `runtime.GOOS != "android"` 分支执行）import 了 `desktop`，导致 `tray.go`、`shortcuts.go`、`icon.go` 等参与 Android 编译 | `Android` / `全平台` | `-` | `-` | `未完成` | 方案：将桌面按键录制/轮询逻辑拆至 `//go:build !android` 文件，或将纯键名映射函数迁出 `desktop`；已核查 `desktop` 无 `func init()`，链接器可消除未引用符号，但收紧后边界更干净 |
+| TASK-008 | `internal/gui/views` / `internal/gui/desktop` | `P2` | 收紧 `cmd/ts3android` 编译边界，移除对 `internal/gui/desktop` 的无条件依赖：当前 `views/app_view.go` 仅因 `KeyNameFromUIKey` / `UIKeyFromName`（且只在 `runtime.GOOS != "android"` 分支执行）import 了 `desktop`，导致 `tray.go`、`shortcuts.go`、`icon.go` 等参与 Android 编译 | `Android` / `全平台` | `fix/pulse-timeout-and-desktop-boundary` → `main` | `0d61752` (PR #13)<br>`4d62285` (merge) | `已完成` | 已拆分 `hold_keys_desktop.go`（`!android`）与 `hold_keys_android.go`（`android`），新增 `TestAndroidDoesNotImportDesktopPackage` 及 CI `android-build` 传递依赖门禁，PR #13/#14 的 Android CI 均已通过 |
 | TASK-009 | `voice/btaudio` / `voice/audio` | `P3` | 清理跨平台无 build tag 的辅助/测试文件边界：`voice/btaudio/fake.go` 随 `service` 被无条件编入 macOS/Android，`voice/audio/aaudio_conv.go` 在桌面端也会编译（用于主机离线单测） | `全平台` | `-` | `-` | `未完成` | 方案：评估将 `fake.go` 迁至 `internal/ts3mock` 或限制为测试可见范围，并将仅 Android 使用的辅助逻辑按需隔离；已核查两包均无 `func init()`，基本不影响最终产物体积 |
 | TASK-010 | `voice/pipeline` | `P3` | 条件编译剥离 Android 端 `rnnoise-go/model` 权重模型，进一步减小 APK 体积 | `Android` | `-` | `-` | `已搁置` | 前置条件：确认 Android 端彻底放弃软件降噪可选开关、仅使用系统硬件 AEC/NS 后再启用 build tag 裁剪；当前仍保留可选开关 |
+| TASK-011 | `cmd/ts3android` / `scripts` / `docs` | `P2` | Android Phase A4 收尾：配置 Release Keystore 正式签名 Secrets、纳入 `scripts/release_manifest.go` 并补充多机型后台保活设置指南 | `Android` / `CI` / `文档` | `-` | `-` | `未完成` | 由 [ANDROID_INTEGRATION_PLAN.md](ANDROID_INTEGRATION_PLAN.md) Phase A4 拆出；切换正式 Keystore 后旧 debug 签名包需卸载重装 |
 
 ---
 
@@ -113,8 +115,8 @@
 
 | ID | 模块 | 优先级 | 事项描述 | 影响平台 | 分支 | Commit | 状态 | 负责人/备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
-| UI-001 | `cmd/ts3gui` | `P2` | 点击收藏后，空心五角星变为金色实心五角星 | `全平台` | `main` | `efcbd4a` | `待测试` | 已通过单测与无头渲染测试，待实机确认视觉效果 |
-| UI-002 | `cmd/ts3gui` | `P2` | 在设置中添加一个音频设置的入口 | `全平台` | `main` | `efcbd4a` | `待测试` | 已通过单测与无头渲染测试，待实机确认跳转与布局 |
+| UI-001 | `cmd/ts3gui` | `P2` | 点击收藏后，空心五角星变为金色实心五角星 | `全平台` | `main` | `efcbd4a` | `已完成` | 2026-12-22 实机确认通过（重启持久化修复另见 `BUG-004`） |
+| UI-002 | `cmd/ts3gui` | `P2` | 在设置中添加一个音频设置的入口 | `全平台` | `main` | `efcbd4a` | `已完成` | 2026-12-22 实机确认通过 |
 
 ---
 
@@ -125,3 +127,4 @@
 | 归档版本 | 归档日期 | 涵盖条目 ID | 备注 |
 | :--- | :--- | :--- | :--- |
 | `v0.1.2` | `2026-12` | M1–M5 及 PR #1–#9 | 历史详情见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) 与 Git 提交历史 |
+| `v0.2.0` | `2026-12-22` | `BUG-001`–`003`、`FEAT-002`–`004`、`TASK-002`、`TASK-005`、`TASK-008`、`UI-001`、`UI-002` | 四端（Windows/Linux/macOS/Android）正式版发布；`FEAT-001`、`FEAT-007`、`FEAT-008`、`BUG-004` 已合入 `main`（PR #14–#15）待真实 TS3 `3.13.7` 回归，`TASK-001` 待观察 CI 稳定后移除 `continue-on-error: true` |

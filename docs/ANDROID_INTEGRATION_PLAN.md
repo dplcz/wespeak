@@ -1,7 +1,7 @@
 # WeSpeak Android 平台接入设计方案
 
-> **文档状态**：实施中（Phase A1 已落代码，待 CI 打包与真机冒烟）  
-> **适用基线**：`feat/android-phase-a1` 分支（基于 `egoist/mygo v0.11.1` 加速路径；`mygo v1.0` 大版本升级已解耦至 `TASK-006`）  
+> **文档状态**：Phase A1–A3 及诊断日志已合入 `main`（PR #12 / `3a48ef5`）并完成 Android 实机测试通过（2026-12-22）；Phase A4 正式 Keystore 签名与多机型保活指南见 `TASK-011`  
+> **适用基线**：`main`（`v0.2.0`，基于 `egoist/mygo v0.11.1` 加速路径；`mygo v1.0` 大版本升级已解耦至 `TASK-006`）  
 > **目标平台**：Android 8.0+（`minSdk = 26`，主推 `arm64-v8a`，可选 `armeabi-v7a` / `x86_64`）  
 > **核心策略**：复用 100% 现有纯 Go 协议/语音/状态/服务层，通过 `internal/gui/` 共享层 + `cmd/ts3android/` 薄入口 + `egoist/mygo` 移动端构建链，分阶段落地 AAudio 原生音频后端、薄 Kotlin 通话插件与触控 UI。
 
@@ -287,7 +287,7 @@ Android NDK 的 `libaaudio.so`（API 26+）提供两种 I/O 模式：
 
 ## 5. 分阶段实施路线图（Milestones）
 
-### Phase A1：构建链打通与最小可运行 APK（无语音版，代码已落地待验证）
+### Phase A1：构建链打通与最小可运行 APK（已完成）
 - **任务清单**：
   1. [x] 保持 `github.com/egoist/mygo v0.11.1` 加速路径（与 `TASK-006` 大版本迁移解耦），回归桌面三端交叉编译与全部 GUI 单测。
   2. [x] 将 `cmd/ts3gui/internal/` 上移为共享包 `internal/gui/`，更新 `cmd/ts3gui/contract_test.go` AST 契约门禁覆盖 `cmd/ts3gui`、`cmd/ts3android` 与 `internal/gui`。
@@ -296,30 +296,30 @@ Android NDK 的 `libaaudio.so`（API 26+）提供两种 I/O 模式：
   - `android-build` CI（或本地 `sh scripts/build-android.sh arm64`）成功产出 `wespeak-*.apk`。
   - 真机/平板模拟器（Phase A3 前建议横屏或宽视口）安装后可创建/导入 `.ini` 身份、保存书签、连接真实 TS3 服务器、浏览频道树与收发文本消息，重启后数据持久化正常。
 
-### Phase A2：AAudio 音频引擎与后台通话保活（预计 4–6 天）
+### Phase A2：AAudio 音频引擎与后台通话保活（已完成，2026-12-22 实机通过）
 - **任务清单**：
-  1. 实现 `voice/audio/aaudio_android.go`（`queueDriver` 阻塞式读写、硬件 AEC 参数、降级回退、`ErrDeviceInvalidated` / `ErrMicrophonePermission` 映射）与 `devices_android.go`。
-  2. 完善 `internal/androidvoice` Kotlin 插件：`RECORD_AUDIO` / `POST_NOTIFICATIONS` 动态权限、`WeSpeakCallService` 前台服务与通知栏控制、`AudioManager` 通信模式/音频焦点/路由切换（听筒/扬声器/蓝牙）与网络切换回调。
-  3. 补充 `voice/audio` 离线单测与真机双向语音联调。
+  1. [x] 实现 `voice/audio/aaudio_android.go`（`queueDriver` 阻塞式读写、硬件 AEC 参数、降级回退、`ErrDeviceInvalidated` / `ErrMicrophonePermission` 映射）与 `devices_android.go`。
+  2. [x] 完善 `internal/androidvoice` Kotlin 插件：`RECORD_AUDIO` / `POST_NOTIFICATIONS` 动态权限、`WeSpeakCallService` 前台服务与通知栏控制、`AudioManager` 通信模式/音频焦点/路由切换（听筒/扬声器/蓝牙）与网络切换回调。
+  3. [x] 补充 `voice/audio` 离线单测与真机双向语音联调。
 - **验收标准**：
   - 离线试麦与连麦语音清晰，外放模式无明显回声啸叫。
   - 拒接麦克风权限后可正常收听他人语音且弹出友好指引。
   - 切后台及锁屏 **30 分钟以上** 通话不断流；系统来电自动静音暂停，挂断后恢复；插拔耳机/切蓝牙耳机无崩溃、自动恢复通路。
 
-### Phase A3：移动端 UI 与触控交互重构（预计 4–6 天）
+### Phase A3：移动端 UI 与触控交互重构（已完成，2026-12-22 实机通过）
 - **任务清单**：
-  1. 基于 `egoist/mygo/ui/mobile` 实现 `views/mobile/`：底部 4-Tab、SafeArea 适配、大触控频道树、`ActionSheet` 长按菜单、`PresentSheet` 详情与网络诊断面板。
-  2. 实现移动端语音底座：一键路由切换（听筒/扬声器/蓝牙）与触控按住说话（PTT）按钮。
-  3. 适配软键盘抬升、系统返回手势、`.ini` 身份文件选择器导入与息屏后台渲染暂停。
+  1. [x] 基于 `egoist/mygo/ui/mobile` 实现 `views/mobile/`：底部 4-Tab、SafeArea 适配、大触控频道树、`ActionSheet` 长按菜单、`PresentSheet` 详情与网络诊断面板。
+  2. [x] 实现移动端语音底座：一键路由切换（听筒/扬声器/蓝牙）与触控按住说话（PTT）按钮。
+  3. [x] 适配软键盘抬升、系统返回手势、`.ini` 身份文件选择器导入与息屏后台渲染暂停。
 - **验收标准**：
   - 在 1080×2400（常规竖屏）、小屏与全面屏设备上无文字裁切、无横向溢出、单手操作顺畅。
   - `cmd/ts3gui/contract_test.go` AST 架构门禁持续保持全绿。
 
-### Phase A4：CI 自动化、签名发布与机型兼容验收（预计 2–3 天）
+### Phase A4：CI 自动化、签名发布与机型兼容验收（CI/发布已接入，正式签名与指南见 `TASK-011`）
 - **任务清单**：
-  1. 在 `.github/workflows/ci.yml` 增加 `android-build` Job（配置 JDK / Android SDK / NDK 缓存，执行 `GOOS=android GOARCH=arm64 go vet ./...` 交叉检查与 APK 构建）。
-  2. 配置 Release Keystore 签名 secrets，纳入 `scripts/release_manifest.go` 输出带 SHA256 的 APK 制品。
-  3. 完成多机型兼容验证（原生 Android / MIUI / HyperOS / ColorOS / HarmonyOS 兼容层）并补充《Android 后台保活设置指南》。
+  1. [x] 在 `.github/workflows/ci.yml` 增加 `android-build` Job（配置 JDK / Android SDK / NDK 缓存，执行 `GOOS=android GOARCH=arm64 go vet ./...` 交叉检查与 APK 构建）；并在 `.github/workflows/release.yml` 纳入 `build-android` 自动发布 APK。
+  2. [ ] 配置 Release Keystore 签名 secrets，纳入 `scripts/release_manifest.go` 输出带 SHA256 的 APK 制品。
+  3. [ ] 完成多机型兼容验证（原生 Android / MIUI / HyperOS / ColorOS / HarmonyOS 兼容层）并补充《Android 后台保活设置指南》。
 - **验收标准**：
   - Tag 发布自动附带已签名 `WeSpeak-android-arm64.apk` 及校验和。
   - 主流机型前后台通话、蓝牙耳机、Wi-Fi↔5G 切换均通过真机验收清单。
