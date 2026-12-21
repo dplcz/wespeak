@@ -36,6 +36,7 @@ var (
 	IconChannel   = strokeIcon(`<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>`)
 	IconShield    = strokeIcon(`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>`)
 	IconLock      = strokeIcon(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`)
+	IconKey       = strokeIcon(`<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M16 7l3 3M18 5l2 2"/>`)
 	IconMusic     = strokeIcon(`<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`)
 	IconHand      = strokeIcon(`<path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10V5a2 2 0 0 0-4 0v9"/><path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-1.5-2.6a2 2 0 0 1 3-2.5L6 14"/>`)
 	IconCheck     = strokeIcon(`<path d="M20 6 9 17l-5-5"/>`)

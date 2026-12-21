@@ -115,8 +115,8 @@ type SessionState struct {
 	OwnClientID          uint16
 	OwnChannelID         uint64
 	JoiningChannelID     uint64
-	LastChannelPasswords map[uint64]string // memory-only cache for manual reconnect into locked channels
-	Revision         uint64
+	PrivilegeKeyPrompted bool
+	Revision             uint64
 	ReadyAt          time.Time
 
 	Server        service.ServerSummaryDTO
@@ -200,7 +200,6 @@ func NewSessionState() *SessionState {
 		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
 		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
 		Talkers:              make(map[uint16]TalkerState),
-		LastChannelPasswords: make(map[uint64]string),
 		TreeCollapsed:      make(map[uint64]bool),
 		TreeSelectedRow:    -1,
 		FilterSelectedRow:  -1,
@@ -257,6 +256,16 @@ type ChannelPasswordModalState struct {
 	Password    string
 	Error       string
 	Submitting  bool
+}
+
+// PrivilegeKeyModalState redeems a privilege key (token) on an active server session.
+type PrivilegeKeyModalState struct {
+	Open           bool
+	SessionID      string
+	Token          string
+	Error          string
+	Submitting     bool
+	FromServerHint bool
 }
 
 // ProfileModalState edits own nickname, description, and away status.
@@ -400,6 +409,7 @@ type AppStore struct {
 	QuickConnectModalOpen bool
 	BookmarkModal         BookmarkModalState
 	ChannelPasswordModal  ChannelPasswordModalState
+	PrivilegeKeyModal     PrivilegeKeyModalState
 	ProfileModal          ProfileModalState
 	PokeModal             PokeModalState
 	WhisperModal          WhisperModalState

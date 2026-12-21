@@ -332,6 +332,10 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		} else {
 			s.AppendActivity(sess, "server", "已连接到 "+p.Server.Name)
 		}
+		if p.Server.AskForPrivilegekey && !sess.PrivilegeKeyPrompted {
+			sess.PrivilegeKeyPrompted = true
+			s.OpenPrivilegeKeyModal(p.SessionID, true)
+		}
 		s.RefreshVoiceStatus()
 		s.RefreshDevices()
 		s.startStatsPolling(p.SessionID)

@@ -18,6 +18,7 @@ const helpText = `Commands:
   /server <message>                  Send message to server chat
   /pm <clid|nick> <message>          Send private message to a client
   /poke <clid|nick> <message>        Poke a client
+  /token, /privilegekey <key>        Redeem a privilege key on the current server
   /nick <newName>                    Change your nickname
   /away [message]                    Set away status with optional message
   /back                              Clear away status
@@ -341,6 +342,15 @@ func executeLineWithState(ctx context.Context, app *service.App, state *replStat
 		}
 		_, err = app.Chat.PokeClient(ctx, req)
 		return false, "", err
+
+	case "/token", "/privilegekey":
+		if rest == "" {
+			return false, "", fmt.Errorf("usage: /token <privilegeKey>")
+		}
+		if _, err := app.Connection.UsePrivilegeKey(ctx, service.UsePrivilegeKeyReq{Token: rest}); err != nil {
+			return false, "", err
+		}
+		return false, "Privilege key redeemed.", nil
 
 	case "/nick":
 		if rest == "" {

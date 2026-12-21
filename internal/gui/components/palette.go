@@ -47,6 +47,7 @@ func buildPaletteItems(st *store.AppStore) []command.Item {
 			command.Item{ID: "act:away", Title: "切换离开状态", Detail: "在线 / 离开", Keywords: "away 离开 状态"},
 			command.Item{ID: "act:suball", Title: "显示全部频道成员", Detail: "展开所有频道的在线人数", Keywords: "subscribe all 显示 全部 成员"},
 			command.Item{ID: "act:bookmark_cur", Title: "收藏当前服务器", Detail: "保存到服务器书签", Keywords: "bookmark save 收藏 书签"},
+			command.Item{ID: "act:token", Title: "兑换权限密钥", Detail: "使用管理员提供的权限密钥", Keywords: "token privilege key 权限 密钥 兑换"},
 			command.Item{ID: "act:disconnect", Title: "断开当前服务器", Detail: sess.Server.Name, Keywords: "disconnect 断开 退出 服务器"},
 		)
 
@@ -136,6 +137,8 @@ func executePaletteCommand(st *store.AppStore, id string) {
 		st.SubscribeAllChannels()
 	case id == "act:bookmark_cur":
 		st.SaveCurrentServerAsBookmark()
+	case id == "act:token":
+		st.OpenPrivilegeKeyModal(sess.SessionID, false)
 	case id == "act:disconnect":
 		st.Disconnect()
 

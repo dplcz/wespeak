@@ -27,7 +27,8 @@ const (
 	ErrCodeSessionMismatch      ErrorCode = "SESSION_MISMATCH"
 	ErrCodeTS3PermissionDenied  ErrorCode = "TS3_PERMISSION_DENIED"
 	ErrCodeTS3Flooding          ErrorCode = "TS3_FLOODING"
-	ErrCodeTS3InvalidPassword   ErrorCode = "TS3_INVALID_PASSWORD"
+	ErrCodeTS3InvalidPassword     ErrorCode = "TS3_INVALID_PASSWORD"
+	ErrCodeTS3InvalidPrivilegeKey ErrorCode = "TS3_INVALID_PRIVILEGE_KEY"
 	ErrCodeTS3Error             ErrorCode = "TS3_ERROR"
 	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
 	ErrCodeMicrophonePermission ErrorCode = "MICROPHONE_PERMISSION"
@@ -177,6 +178,8 @@ func classifyTS3ErrorCode(code protocol.ErrorCode) ErrorCode {
 		return ErrCodeTS3Flooding
 	case protocol.ErrServerInvalidPassword, protocol.ErrChannelInvalidPassword, protocol.ErrClientInvalidPassword:
 		return ErrCodeTS3InvalidPassword
+	case protocol.ErrPrivilegeKeyInvalid:
+		return ErrCodeTS3InvalidPrivilegeKey
 	case protocol.ErrChannelInvalidId, protocol.ErrClientInvalidId, protocol.ErrDatabaseEmptyResult:
 		return ErrCodeNotFound
 	case protocol.ErrChannelNameInuse, protocol.ErrClientNicknameInuse, protocol.ErrDatabaseDuplicateEntry:

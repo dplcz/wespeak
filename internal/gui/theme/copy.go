@@ -22,6 +22,8 @@ func FriendlyError(err error) string {
 		switch se.Code {
 		case service.ErrCodeTS3InvalidPassword:
 			return "密码不正确，请重新输入"
+		case service.ErrCodeTS3InvalidPrivilegeKey:
+			return "权限密钥无效或已被使用"
 		case service.ErrCodeTS3Flooding:
 			if se.RetryAfterMs > 0 {
 				sec := int(math.Ceil(float64(se.RetryAfterMs) / 1000.0))

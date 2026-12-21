@@ -303,6 +303,9 @@ func TestREPLAllOnlineCommandsViaService(t *testing.T) {
 	exec("/server server broadcast")
 	exec("/pm Alice private hi")
 	exec("/poke Alice wake up")
+	if out := exec("/token ADMIN-TOKEN-OK"); !strings.Contains(out, "Privilege key redeemed") {
+		t.Fatalf("unexpected /token output: %q", out)
+	}
 	exec("/nick ReplHero2")
 	exec("/away grabbing coffee")
 	exec("/back")

@@ -304,6 +304,7 @@ func toServerSummaryDTO(srv book.Server, channelCount, visibleClientCount int, p
 		ChannelCount:        channelCount,
 		VisibleClientCount:  visibleClientCount,
 		PingMs:              durationToMsFloat(pingRTT),
+		AskForPrivilegekey:  srv.AskForPrivilegekey,
 	}
 	if srv.OptionalData != nil {
 		up := srv.OptionalData.Uptime.Milliseconds()

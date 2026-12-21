@@ -392,6 +392,9 @@ func renderEvent(ev service.Event, app *service.App, state *replState, out *cliO
 		if e.Server.WelcomeMessage != "" {
 			fmt.Fprintf(&b, "  Welcome    : %s\n", e.Server.WelcomeMessage)
 		}
+		if e.Server.AskForPrivilegekey {
+			fmt.Fprintf(&b, "  Note       : Server is asking for a privilege key; run /token <key> to redeem one.\n")
+		}
 		if vs, err := app.Voice.GetStatus(context.Background(), service.GetVoiceStatusReq{}); err == nil {
 			inName := "off"
 			if vs.InputHardware {
