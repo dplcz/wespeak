@@ -258,7 +258,7 @@ jobs:
           GOARCH: arm64
         run: |
           host_bin="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
-          CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/...
+          CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/... ./internal/androidvoice/...
       - name: Build Android APK (mygo v0.11.1)
         run: sh scripts/build-android.sh arm64
       - name: Upload Android APK artifact

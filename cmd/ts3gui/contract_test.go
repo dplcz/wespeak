@@ -52,6 +52,11 @@ func TestGUIConsumesOnlyServicePackage(t *testing.T) {
 				if impPath == "ts3client/service" || strings.HasPrefix(impPath, "ts3client/internal/gui/") {
 					continue
 				}
+				// Android entrypoint may import its native Kotlin plugin bridge (internal/androidvoice);
+				// desktop entrypoint and shared internal/gui remain strictly isolated to service/.
+				if root == "../ts3android" && impPath == "ts3client/internal/androidvoice" {
+					continue
+				}
 				t.Errorf("%s directly imports forbidden internal layer %q (must consume ts3client/service)", path, impPath)
 			}
 			return nil

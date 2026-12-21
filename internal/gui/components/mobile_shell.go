@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -32,10 +33,12 @@ func MobileTopBar(c *ui.Context, st *store.AppStore) {
 				st.Navigate(ret)
 			})
 			ui.Text(c, "音频设置").FontSize(16).Bold().TextColor(p.Text).Grow(1).SingleLine()
-			mobileIconButton(c, p, "mob-audio-refresh", theme.IconRefresh, "刷新设备", false, func() {
-				st.RefreshDevices()
-				st.RefreshBluetoothAudio()
-			})
+			if runtime.GOOS != "android" {
+				mobileIconButton(c, p, "mob-audio-refresh", theme.IconRefresh, "刷新设备", false, func() {
+					st.RefreshDevices()
+					st.RefreshBluetoothAudio()
+				})
+			}
 			return
 		}
 

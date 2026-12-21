@@ -38,7 +38,7 @@ func FriendlyError(err error) string {
 		case service.ErrCodeMicrophonePermission:
 			switch runtime.GOOS {
 			case "android":
-				return "请在系统应用权限中允许 WeSpeak 使用麦克风，然后重试"
+				return "当前仅可收听语音；请在系统应用权限中允许 WeSpeak 使用麦克风后重试"
 			case "linux":
 				return "请在系统声音设置中检查麦克风，并允许应用录音后重试"
 			default:

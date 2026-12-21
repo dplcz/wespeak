@@ -1,0 +1,13 @@
+{
+  "mobile": {
+    "id": "wespeak_android",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WeSpeakAndroidPlugin",
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS"
+      ]
+    }
+  }
+}

@@ -47,6 +47,7 @@ func main() {
 			st.NotifyDesktop = nil
 			st.OpenFileDialog = nil
 			st.OpenExternalURL = nil
+			clearAndroidBridge()
 			st.Shutdown()
 			bridge.Stop()
 			_ = svcApp.Close()
@@ -145,6 +146,7 @@ func main() {
 			})
 		})
 
+		installAndroidBridge()
 		bridge.Start()
 	})
 

@@ -43,31 +43,33 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 				})
 			}
 
-			// Card 1: Devices
-			settingsCard(c, p, "声音设备", func() {
-				cols := 2
-				if st.PhoneMode {
-					cols = 1
-				}
-				ui.Grid(c).Columns(cols).Gap(12).Children(func() {
-					// Microphone dropdown
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Text(c, "麦克风").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
-						inOpts, inSelected, idByLabel := buildDeviceSelectOptions(st.CaptureDevices, st.Settings.Audio.InputDevice)
-						if ui.Select(c, &inSelected, inOpts).WidthPercent(100).Changed() {
-							st.SetInputDevice(idByLabel[inSelected])
-						}
-					})
-					// Speaker / Headphones dropdown
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Text(c, "扬声器与耳机").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
-						outOpts, outSelected, idByLabel := buildDeviceSelectOptions(st.PlaybackDevices, st.Settings.Audio.OutputDevice)
-						if ui.Select(c, &outSelected, outOpts).WidthPercent(100).Changed() {
-							st.SetOutputDevice(idByLabel[outSelected])
-						}
+			// Card 1: Devices (desktop only; Android routes audio via system communication mode)
+			if runtime.GOOS != "android" {
+				settingsCard(c, p, "声音设备", func() {
+					cols := 2
+					if st.PhoneMode {
+						cols = 1
+					}
+					ui.Grid(c).Columns(cols).Gap(12).Children(func() {
+						// Microphone dropdown
+						ui.Column(c).Gap(6).Children(func() {
+							ui.Text(c, "麦克风").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
+							inOpts, inSelected, idByLabel := buildDeviceSelectOptions(st.CaptureDevices, st.Settings.Audio.InputDevice)
+							if ui.Select(c, &inSelected, inOpts).WidthPercent(100).Changed() {
+								st.SetInputDevice(idByLabel[inSelected])
+							}
+						})
+						// Speaker / Headphones dropdown
+						ui.Column(c).Gap(6).Children(func() {
+							ui.Text(c, "扬声器与耳机").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
+							outOpts, outSelected, idByLabel := buildDeviceSelectOptions(st.PlaybackDevices, st.Settings.Audio.OutputDevice)
+							if ui.Select(c, &outSelected, outOpts).WidthPercent(100).Changed() {
+								st.SetOutputDevice(idByLabel[outSelected])
+							}
+						})
 					})
 				})
-			})
+			}
 
 			// Card 2: Microphone Test (works offline & online)
 			settingsCard(c, p, "麦克风测试", func() {
