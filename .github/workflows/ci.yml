@@ -251,6 +251,14 @@ jobs:
             "$sdkmgr" "build-tools;36.0.0"
           fi
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Check Android AAudio CGO package (android/arm64)
+        env:
+          CGO_ENABLED: "1"
+          GOOS: android
+          GOARCH: arm64
+        run: |
+          host_bin="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
+          CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/...
       - name: Build Android APK (mygo v0.11.1)
         run: sh scripts/build-android.sh arm64
       - name: Upload Android APK artifact

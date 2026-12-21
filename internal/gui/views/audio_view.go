@@ -237,6 +237,9 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 						service.NoiseSuppressionHigh,
 					}
 					tierIdx := 2
+					if runtime.GOOS == "android" {
+						tierIdx = 0
+					}
 					for i, t := range tiers {
 						if vs.NoiseSuppression == t {
 							tierIdx = i
@@ -244,6 +247,9 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					}
 					if ui.Segmented(c, &tierIdx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
 						st.SetNoiseSuppression(tiers[tierIdx])
+					}
+					if runtime.GOOS == "android" {
+						ui.Text(c, "默认优先使用系统通话降噪以节省电量；嘈杂环境可按需开启软件降噪").FontSize(12).TextColor(p.TextMuted)
 					}
 				})
 
