@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -90,7 +91,11 @@ func TestBluetoothAudioStoreActionsAndEventBridge(t *testing.T) {
 	uiMu.Unlock()
 
 	waitUntil("auto-wake config updated to false", func() bool {
-		return !st.BluetoothAudio.Config.AutoWakeRoute
+		if st.BluetoothAudio.Config.AutoWakeRoute {
+			return false
+		}
+		dto, err := app.BluetoothAudio.GetStatus(context.Background(), service.GetBluetoothAudioStatusReq{})
+		return err == nil && !dto.Config.AutoWakeRoute
 	})
 
 	// 5. ApplyEvent handles EventBluetoothAudioStateChanged and marks tray dirty.
