@@ -28,8 +28,8 @@ jobs:
           cache: true
       - name: Check native bindings without requesting microphone access
         run: |
-          go vet ./voice/... ./cmd/ts3gui/...
-          go test -count=1 -v ./voice/... ./cmd/ts3gui/...
+          go vet ./voice/... ./cmd/ts3gui/... ./internal/gui/...
+          go test -count=1 -v ./voice/... ./cmd/ts3gui/... ./internal/gui/...
           go test -c -tags=live -o "$RUNNER_TEMP/audio.test" ./voice/audio
       - name: Build CLI and verify local app signing
         run: |
@@ -118,10 +118,10 @@ jobs:
           cache: true
 
       - name: Run go vet (non-GUI packages)
-        run: go vet ./internal/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/ts3login/... ./cmd/tsgen/...
+        run: go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/ts3login/... ./cmd/tsgen/...
 
       - name: Run offline core tests (non-GUI packages)
-        run: go test -count=1 ./internal/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
+        run: go test -count=1 ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
 
       - name: Verify 48 kHz stereo playback and capture on a virtual audio device
         run: |
@@ -153,17 +153,17 @@ jobs:
             dbus-x11 dbus-daemon pipewire pipewire-pulse wireplumber pulseaudio-utils desktop-file-utils
       - name: Build GUI and run headless tests
         run: |
-          go vet ./cmd/ts3gui/...
+          go vet ./cmd/ts3gui/... ./internal/gui/...
           sh scripts/build-linux.sh
           tar -xzf dist/WeSpeak-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           desktop-file-validate "$RUNNER_TEMP/share/applications/WeSpeak.desktop"
-          xvfb-run -a go test -count=1 ./cmd/ts3gui/...
+          xvfb-run -a go test -count=1 ./cmd/ts3gui/... ./internal/gui/...
       - name: Verify key and mouse press and release on a virtual display
-        run: xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 WESPEAK_X11_TEST=1 go test -count=1 -v -timeout=30s ./cmd/ts3gui/internal/desktop -run '^TestX11HoldKeys$'
+        run: xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 WESPEAK_X11_TEST=1 go test -count=1 -v -timeout=30s ./internal/gui/desktop -run '^TestX11HoldKeys$'
       - name: Check Bluetooth profiles on an isolated D-Bus
         run: WESPEAK_TEST_BLUEZ=1 go test -v -count=1 -run '^TestBlueZPrivateBus$' ./voice/btaudio
       - name: Verify Wayland shortcut permissions and transitions with a test portal
-        run: dbus-run-session -- env WESPEAK_PORTAL_TEST=1 go test -count=1 -v -timeout=45s ./cmd/ts3gui/internal/desktop -run '^TestWaylandPortal$'
+        run: dbus-run-session -- env WESPEAK_PORTAL_TEST=1 go test -count=1 -v -timeout=45s ./internal/gui/desktop -run '^TestWaylandPortal$'
       - name: Verify PipeWire loopback and launch the GUI
         run: xvfb-run -a dbus-run-session -- bash scripts/test-linux-desktop.sh
 
@@ -200,3 +200,70 @@ jobs:
 
       - name: Build tsgen
         run: go build -trimpath -o /dev/null ./cmd/tsgen
+
+  android-build:
+    name: Build APK (Android arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('cmd/ts3android/mygo.json', 'go.mod') }}
+          restore-keys: gradle-android-
+      - name: Check pure-Go core packages for android/arm64
+        env:
+          CGO_ENABLED: "0"
+          GOOS: android
+          GOARCH: arm64
+        run: go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/...
+      - name: Ensure Android SDK 36 and NDK are available
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk" ]; then
+            echo "ANDROID_HOME is not set on runner" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          sdkmgr="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmgr" --licenses >/dev/null || true
+          ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$ndk" ]; then
+            "$sdkmgr" "ndk;28.2.13676358"
+            ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ ! -d "$sdk/platforms/android-36" ]; then
+            "$sdkmgr" "platforms;android-36"
+          fi
+          if [ ! -d "$sdk/build-tools/36.0.0" ]; then
+            "$sdkmgr" "build-tools;36.0.0"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Check Android AAudio CGO package (android/arm64)
+        env:
+          CGO_ENABLED: "1"
+          GOOS: android
+          GOARCH: arm64
+        run: |
+          host_bin="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
+          CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/... ./internal/androidvoice/...
+      - name: Build Android APK (mygo v0.11.1)
+        run: sh scripts/build-android.sh arm64
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeSpeak-android-arm64
+          path: cmd/ts3android/dist/android/*.apk
+          retention-days: 14

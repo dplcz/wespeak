@@ -223,6 +223,10 @@ func (m *Server) VoiceRxCount() int {
 	return len(m.rxVoices)
 }
 
+func (m *Server) DisconnectSeen() bool {
+	return m.disconnectSeen.Load()
+}
+
 func (m *Server) VoiceRxSnapshot() []VoiceRx {
 	m.mu.Lock()
 	defer m.mu.Unlock()

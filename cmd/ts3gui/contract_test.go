@@ -16,50 +16,57 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"ts3client/cmd/ts3gui/internal/store"
-	"ts3client/cmd/ts3gui/internal/theme"
-	"ts3client/cmd/ts3gui/internal/views"
+	"ts3client/internal/gui/store"
+	"ts3client/internal/gui/theme"
+	"ts3client/internal/gui/views"
 	"ts3client/internal/ts3mock"
 	"ts3client/service"
 )
 
 // TestGUIConsumesOnlyServicePackage enforces the M5/M6 architectural boundary via AST:
-// production files anywhere under cmd/ts3gui may ONLY import ts3client/service and
-// ts3client/cmd/ts3gui/... from this module — never client/, book/, protocol/, storage/,
-// transport/, voice/, or internal/.
+// production files anywhere under cmd/ts3gui, cmd/ts3android, and internal/gui may ONLY
+// import ts3client/service and ts3client/internal/gui/... from this module — never client/,
+// book/, protocol/, storage/, transport/, voice/, or other internal/ packages.
 func TestGUIConsumesOnlyServicePackage(t *testing.T) {
 	fset := token.NewFileSet()
 	fileCount := 0
 
-	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, root := range []string{".", "../ts3android", "../../internal/gui"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			fileCount++
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			for _, imp := range f.Imports {
+				impPath := strings.Trim(imp.Path.Value, `"`)
+				if !strings.HasPrefix(impPath, "ts3client/") {
+					continue
+				}
+				if impPath == "ts3client/service" || strings.HasPrefix(impPath, "ts3client/internal/gui/") {
+					continue
+				}
+				// Android entrypoint may import its native Kotlin plugin bridge (internal/androidvoice);
+				// desktop entrypoint and shared internal/gui remain strictly isolated to service/.
+				if root == "../ts3android" && impPath == "ts3client/internal/androidvoice" {
+					continue
+				}
+				t.Errorf("%s directly imports forbidden internal layer %q (must consume ts3client/service)", path, impPath)
+			}
 			return nil
-		}
-		fileCount++
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		})
 		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
+			t.Fatal(err)
 		}
-		for _, imp := range f.Imports {
-			impPath := strings.Trim(imp.Path.Value, `"`)
-			if !strings.HasPrefix(impPath, "ts3client/") {
-				continue
-			}
-			if impPath == "ts3client/service" || strings.HasPrefix(impPath, "ts3client/cmd/ts3gui/") {
-				continue
-			}
-			t.Errorf("%s directly imports forbidden internal layer %q (must consume ts3client/service)", path, impPath)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if fileCount < 10 {
-		t.Fatalf("expected >= 10 production Go files under cmd/ts3gui, got %d", fileCount)
+		t.Fatalf("expected >= 10 production Go files across GUI entrypoints and internal/gui, got %d", fileCount)
 	}
 }
 
@@ -85,7 +92,7 @@ func TestNoTechnicalJargonInUserFacingUI(t *testing.T) {
 	}
 
 	fset := token.NewFileSet()
-	for _, root := range []string{"internal/components", "internal/views"} {
+	for _, root := range []string{"../../internal/gui/components", "../../internal/gui/views"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -338,7 +345,7 @@ func TestNoUnorderedMapIterationInUIViews(t *testing.T) {
 	}
 
 	fset := token.NewFileSet()
-	for _, root := range []string{"internal/components", "internal/views"} {
+	for _, root := range []string{"../../internal/gui/components", "../../internal/gui/views"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err

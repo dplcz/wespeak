@@ -1,0 +1,22 @@
+{
+  "mobile": {
+    "id": "wespeak_android",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WeSpeakAndroidPlugin",
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "WAKE_LOCK",
+        "BLUETOOTH_CONNECT"
+      ],
+      "application": [
+        "        <service android:name=\"dev.mygo.WeSpeakCallService\" android:exported=\"false\" android:stopWithTask=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback\" />",
+        "        <receiver android:name=\"dev.mygo.WeSpeakCallActionReceiver\" android:exported=\"false\" />"
+      ]
+    }
+  }
+}

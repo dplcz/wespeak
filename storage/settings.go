@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -91,6 +92,15 @@ type Settings struct {
 	DefaultMinSecurityLevel int                    `json:"default_min_security_level"`
 }
 
+// defaultNoiseSuppression prefers Android's hardware AEC/NS from VOICE_COMMUNICATION
+// by default to avoid unnecessary CPU load and heating on mobile devices.
+func defaultNoiseSuppression() NoiseSuppressionLevel {
+	if runtime.GOOS == "android" {
+		return NoiseSuppressionOff
+	}
+	return NoiseSuppressionMedium
+}
+
 // DefaultSettings returns a fresh Settings populated with recommended defaults.
 func DefaultSettings() Settings {
 	return Settings{
@@ -101,7 +111,7 @@ func DefaultSettings() Settings {
 			VADSensitivity:   0.5,
 			VADThresholdDB:   -45.0,
 			VADHangoverMs:    500,
-			NoiseSuppression: NoiseSuppressionMedium,
+			NoiseSuppression: defaultNoiseSuppression(),
 			InputGainDB:      0.0,
 			SpeechDSPEnabled: false,
 			MasterVolume:     1.0,
@@ -167,7 +177,7 @@ func (s *Settings) Validate() error {
 	}
 	s.Audio.NoiseSuppression = NoiseSuppressionLevel(strings.ToLower(strings.TrimSpace(string(s.Audio.NoiseSuppression))))
 	if s.Audio.NoiseSuppression == "" {
-		s.Audio.NoiseSuppression = NoiseSuppressionMedium
+		s.Audio.NoiseSuppression = defaultNoiseSuppression()
 	}
 	switch s.Audio.NoiseSuppression {
 	case NoiseSuppressionOff, NoiseSuppressionLow, NoiseSuppressionMedium, NoiseSuppressionHigh:

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"ts3client/cmd/ts3gui/internal/desktop"
+	"ts3client/internal/gui/desktop"
 )
 
 func main() {
