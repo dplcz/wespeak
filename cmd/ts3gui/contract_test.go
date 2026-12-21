@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"image/png"
@@ -67,6 +68,48 @@ func TestGUIConsumesOnlyServicePackage(t *testing.T) {
 	}
 	if fileCount < 10 {
 		t.Fatalf("expected >= 10 production Go files across GUI entrypoints and internal/gui, got %d", fileCount)
+	}
+}
+
+// TestAndroidDoesNotImportDesktopPackage ensures Android-matched production files under
+// cmd/ts3android and shared internal/gui never import internal/gui/desktop.
+func TestAndroidDoesNotImportDesktopPackage(t *testing.T) {
+	ctx := build.Default
+	ctx.GOOS = "android"
+	ctx.GOARCH = "arm64"
+	ctx.CgoEnabled = false
+
+	fset := token.NewFileSet()
+	for _, root := range []string{"../ts3android", "../../internal/gui"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			match, err := ctx.MatchFile(filepath.Dir(path), d.Name())
+			if err != nil {
+				return err
+			}
+			if !match {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			for _, imp := range f.Imports {
+				impPath := strings.Trim(imp.Path.Value, `"`)
+				if impPath == "ts3client/internal/gui/desktop" || strings.HasPrefix(impPath, "ts3client/internal/gui/desktop/") {
+					t.Errorf("%s matches android/arm64 build but imports desktop package %q", path, impPath)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,68 @@ func TestPulseNeverDefaultsToSpeakerMonitor(t *testing.T) {
 		}
 		if requested == id && (len(q.devices) != 1 || q.devices[0].ID != id) {
 			t.Fatal("explicit loopback lookup failed")
+		}
+	}
+}
+
+func TestPulseAwaitDiagnostics(t *testing.T) {
+	// Ready transition succeeds immediately.
+	if err := awaitPulseState(
+		"context", "context", 50*time.Millisecond,
+		func() int32 { return pulseContextReady }, pulseContextReady,
+		func() error { t.Fatal("poll should not run when already ready"); return nil },
+		func() string { return ", err=OK" },
+	); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Failure state reports stage, state names, and diagnostic suffix.
+	err := awaitPulseState(
+		"capture stream", "stream", 50*time.Millisecond,
+		func() int32 { return 3 }, pulseStreamReady,
+		func() error { return nil },
+		func() string { return ", ctx=READY(4), err=Access denied" },
+	)
+	if err == nil {
+		t.Fatal("expected stream failure error")
+	}
+	for _, want := range []string{"capture stream", "FAILED(3)", "READY(2)", "ctx=READY(4)", "Access denied"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
+	}
+
+	// Timeout reports stage, elapsed time, stalled state, and diagnostic suffix.
+	err = awaitPulseState(
+		"server info", "operation", 10*time.Millisecond,
+		func() int32 { return 0 }, 1,
+		func() error { time.Sleep(5 * time.Millisecond); return nil },
+		func() string { return ", ctx=READY(4), err=OK" },
+	)
+	if err == nil {
+		t.Fatal("expected operation timeout error")
+	}
+	for _, want := range []string{"server info", "timed out after", "RUNNING(0)", "DONE(1)", "ctx=READY(4)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
+	}
+
+	// Poll failure wraps underlying error with stage and current state.
+	sentinel := errors.New("connection lost")
+	stateVal := int32(1)
+	err = awaitPulseState(
+		"context", "context", 50*time.Millisecond,
+		func() int32 { return stateVal }, pulseContextReady,
+		func() error { stateVal = 5; return sentinel },
+		func() string { return ", err=Connection terminated" },
+	)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected wrapped sentinel error, got %v", err)
+	}
+	for _, want := range []string{"context", "FAILED(5)", "READY(4)", "Connection terminated"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
 		}
 	}
 }

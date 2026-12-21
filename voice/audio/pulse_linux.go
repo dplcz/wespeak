@@ -95,7 +95,7 @@ func (q *pulseQueue) open(cfg StreamConfig, d DeviceInfo, samples int) error {
 	if result < 0 {
 		err = q.failure("open " + d.Kind.String())
 	} else {
-		err = q.await(pa.streamState, q.stream, pulseStreamReady)
+		err = q.await(d.Kind.String()+" stream", "stream", pa.streamState, q.stream, pulseStreamReady)
 	}
 	const paErrAccess = 1
 	if err != nil && d.Kind == DeviceKindCapture && pa.contextErrno(q.ctx) == paErrAccess {

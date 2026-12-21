@@ -52,7 +52,10 @@ type pulseClient struct {
 	loop, ctx uintptr
 }
 
-const pulseContextReady = 4
+const (
+	pulseContextReady = 4
+	pulseInitTimeout  = 8 * time.Second
+)
 
 func connectPulse() (*pulseClient, error) {
 	if err := loadPulse(); err != nil {
@@ -74,7 +77,7 @@ func connectPulse() (*pulseClient, error) {
 		c.close()
 		return nil, err
 	}
-	if err := c.await(pa.contextState, c.ctx, pulseContextReady); err != nil {
+	if err := c.await("context", "context", pa.contextState, c.ctx, pulseContextReady); err != nil {
 		c.close()
 		return nil, err
 	}
@@ -105,34 +108,100 @@ func (c *pulseClient) poll() error {
 	return nil
 }
 
-// Context, stream and operation states all progress from a lower initial
-// value to the desired state, or a larger failure/cancellation value.
-func (c *pulseClient) await(state func(uintptr) int32, handle uintptr, want int32) error {
-	deadline := time.Now().Add(3 * time.Second)
+func pulseStateLabel(stateKind string, state int32) string {
+	switch stateKind {
+	case "context":
+		switch state {
+		case 0:
+			return "UNCONNECTED(0)"
+		case 1:
+			return "CONNECTING(1)"
+		case 2:
+			return "AUTHORIZING(2)"
+		case 3:
+			return "SETTING_NAME(3)"
+		case 4:
+			return "READY(4)"
+		case 5:
+			return "FAILED(5)"
+		case 6:
+			return "TERMINATED(6)"
+		}
+	case "operation":
+		switch state {
+		case 0:
+			return "RUNNING(0)"
+		case 1:
+			return "DONE(1)"
+		case 2:
+			return "CANCELLED(2)"
+		}
+	case "stream":
+		switch state {
+		case 0:
+			return "UNCONNECTED(0)"
+		case 1:
+			return "CREATING(1)"
+		case 2:
+			return "READY(2)"
+		case 3:
+			return "FAILED(3)"
+		case 4:
+			return "TERMINATED(4)"
+		}
+	}
+	return fmt.Sprintf("UNKNOWN(%d)", state)
+}
+
+func awaitPulseState(stage, stateKind string, timeout time.Duration, state func() int32, want int32, poll func() error, diag func() string) error {
+	start := time.Now()
+	deadline := start.Add(timeout)
 	for {
-		got := state(handle)
+		got := state()
 		if got == want {
 			return nil
 		}
 		if got > want {
-			return c.failure("initialization")
+			return fmt.Errorf("voice/audio: PulseAudio %s failed (state=%s, want=%s%s)", stage, pulseStateLabel(stateKind, got), pulseStateLabel(stateKind, want), diag())
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("voice/audio: PulseAudio initialization timed out")
+			return fmt.Errorf("voice/audio: PulseAudio %s timed out after %s (state=%s, want=%s%s)", stage, time.Since(start).Round(time.Millisecond), pulseStateLabel(stateKind, got), pulseStateLabel(stateKind, want), diag())
 		}
-		if err := c.poll(); err != nil {
-			return err
+		if err := poll(); err != nil {
+			return fmt.Errorf("voice/audio: PulseAudio %s failed while waiting (state=%s, want=%s%s): %w", stage, pulseStateLabel(stateKind, state()), pulseStateLabel(stateKind, want), diag(), err)
 		}
 	}
 }
 
-func (c *pulseClient) query(op uintptr) error {
+func (c *pulseClient) stateDiag(stateKind string) string {
+	errMsg := pa.strerror(pa.contextErrno(c.ctx))
+	if stateKind == "context" {
+		return fmt.Sprintf(", err=%s", errMsg)
+	}
+	return fmt.Sprintf(", ctx=%s, err=%s", pulseStateLabel("context", pa.contextState(c.ctx)), errMsg)
+}
+
+// Context, stream and operation states all progress from a lower initial
+// value to the desired state, or a larger failure/cancellation value.
+func (c *pulseClient) await(stage, stateKind string, state func(uintptr) int32, handle uintptr, want int32) error {
+	return awaitPulseState(
+		stage,
+		stateKind,
+		pulseInitTimeout,
+		func() int32 { return state(handle) },
+		want,
+		c.poll,
+		func() string { return c.stateDiag(stateKind) },
+	)
+}
+
+func (c *pulseClient) query(stage string, op uintptr) error {
 	if op == 0 {
-		return c.failure("device query")
+		return c.failure(stage + " query")
 	}
 	defer pa.opUnref(op)
 	const operationDone = 1
-	return c.await(pa.opState, op, operationDone)
+	return c.await(stage, "operation", pa.opState, op, operationDone)
 }
 
 // Only dispatch invokes these callbacks, synchronously. Key by the native
@@ -201,17 +270,17 @@ func (c *pulseClient) devices(kind DeviceKind, requested string) ([]DeviceInfo, 
 	q := &pulseQuery{kind: kind, explicitID: strings.TrimSpace(requested)}
 	pulseQueries.Store(c.ctx, q)
 	defer pulseQueries.Delete(c.ctx)
-	if err := c.query(pa.serverInfo(c.ctx, pa.serverCallback, 0)); err != nil {
+	if err := c.query("server info", pa.serverInfo(c.ctx, pa.serverCallback, 0)); err != nil {
 		return nil, err
 	}
 	if q.failed {
 		return nil, c.failure("server info")
 	}
-	list := pa.sinks
+	listStage, list := "sink list", pa.sinks
 	if kind == DeviceKindCapture {
-		list = pa.sources
+		listStage, list = "source list", pa.sources
 	}
-	if err := c.query(list(c.ctx, pa.deviceCallback, 0)); err != nil {
+	if err := c.query(listStage, list(c.ctx, pa.deviceCallback, 0)); err != nil {
 		return nil, err
 	}
 	if q.failed {
