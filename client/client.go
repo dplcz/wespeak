@@ -389,6 +389,17 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 // Disconnect gracefully sends clientdisconnect, stops any active reconnect loop,
 // emits DisconnectedEvent(Voluntary=true), and closes the Client permanently.
 func (c *Client) Disconnect(reasonMsg string) error {
+	return c.disconnect(reasonMsg, false)
+}
+
+// QuickDisconnect detaches voice TX immediately, sends clientdisconnect with a
+// short ACK timeout before waiting for audio hardware teardown, and closes the
+// Client permanently. Intended for urgent OS task-removal shutdown paths.
+func (c *Client) QuickDisconnect(reasonMsg string) error {
+	return c.disconnect(reasonMsg, true)
+}
+
+func (c *Client) disconnect(reasonMsg string, fast bool) error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -405,15 +416,28 @@ func (c *Client) Disconnect(reasonMsg string) error {
 
 	c.failAllNotifyWaiters()
 
-	// Flush any active speech EOS and stop audio hardware before sending clientdisconnect.
-	if c.voice != nil {
-		c.voice.DetachSession(true)
-		_ = c.voice.Close()
-	}
-
 	var err error
-	if tr != nil {
-		err = tr.Disconnect(reasonMsg)
+	if fast {
+		// Detach TX immediately without blocking on audio hardware shutdown so
+		// clientdisconnect leaves the device before the OS reaps the process.
+		if c.voice != nil {
+			c.voice.DetachSession(false)
+		}
+		if tr != nil {
+			err = tr.DisconnectFast(reasonMsg, 200*time.Millisecond)
+		}
+		if c.voice != nil {
+			_ = c.voice.Close()
+		}
+	} else {
+		// Flush any active speech EOS and stop audio hardware before sending clientdisconnect.
+		if c.voice != nil {
+			c.voice.DetachSession(true)
+			_ = c.voice.Close()
+		}
+		if tr != nil {
+			err = tr.Disconnect(reasonMsg)
+		}
 	}
 	c.wg.Wait()
 

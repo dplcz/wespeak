@@ -4,6 +4,7 @@ package androidvoice
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -32,9 +33,23 @@ type permissionResult struct {
 	Status  string `json:"status"`
 }
 
-type bridge struct {
-	permMu sync.Mutex
+// CallServiceState describes the persistent Android call notification and
+// whether microphone foreground-service type should be active.
+type CallServiceState struct {
+	Title     string `json:"title"`
+	Text      string `json:"text"`
+	Muted     bool   `json:"muted"`
+	MicActive bool   `json:"micActive"`
 }
+
+type callActionPayload struct {
+	Action string `json:"action"`
+}
+
+type bridge struct{}
+
+// Serialize concurrent runtime permission prompts: Android cancels overlapping dialogs.
+var permMu sync.Mutex
 
 // Install registers the Android Kotlin plugin bridge with voice/audio so
 // OpenCapture checks/requests RECORD_AUDIO before opening AAudio input streams.
@@ -64,6 +79,9 @@ func CheckPermissions(ctx context.Context) (PermissionStatus, error) {
 
 // EnsureMicPermission checks RECORD_AUDIO and prompts the user when missing.
 func EnsureMicPermission(ctx context.Context) (bool, string, error) {
+	permMu.Lock()
+	defer permMu.Unlock()
+
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), permissionTimeout)
@@ -78,6 +96,9 @@ func EnsureMicPermission(ctx context.Context) (bool, string, error) {
 
 // EnsureNotificationPermission checks POST_NOTIFICATIONS (API 33+) and prompts when missing.
 func EnsureNotificationPermission(ctx context.Context) (bool, string, error) {
+	permMu.Lock()
+	defer permMu.Unlock()
+
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), permissionTimeout)
@@ -88,6 +109,51 @@ func EnsureNotificationPermission(ctx context.Context) (bool, string, error) {
 		return false, "", err
 	}
 	return res.Granted, res.Status, nil
+}
+
+// StartCallService starts or updates the Android ongoing voice-call foreground service.
+func StartCallService(ctx context.Context, st CallServiceState) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	return mygo.Native(pluginID).Call(ctx, "startCallService", st, nil)
+}
+
+// UpdateCallService updates the ongoing call notification and dynamic foregroundServiceType.
+func UpdateCallService(ctx context.Context, st CallServiceState) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	return mygo.Native(pluginID).Call(ctx, "updateCallService", st, nil)
+}
+
+// StopCallService stops the ongoing call foreground service and removes its notification.
+func StopCallService(ctx context.Context) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	return mygo.Native(pluginID).Call(ctx, "stopCallService", nil, nil)
+}
+
+// OnCallAction subscribes to notification and task-removal actions ("toggleMute",
+// "disconnect", "taskRemoved"). Call the returned function to unsubscribe.
+func OnCallAction(fn func(action string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return mygo.Native(pluginID).On("callAction", func(data []byte) {
+		var p callActionPayload
+		if err := json.Unmarshal(data, &p); err != nil || p.Action == "" {
+			return
+		}
+		fn(p.Action)
+	})
 }
 
 // OpenAppSettings opens Android's application details page so the user can
@@ -107,10 +173,6 @@ func (b *bridge) HasMicPermission() bool {
 }
 
 func (b *bridge) RequestMicPermission() (bool, error) {
-	// Serialize concurrent prompts: Android cancels overlapping requestPermissions dialogs.
-	b.permMu.Lock()
-	defer b.permMu.Unlock()
-
 	granted, status, err := EnsureMicPermission(nil)
 	if err != nil {
 		return false, err

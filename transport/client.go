@@ -439,6 +439,19 @@ func (c *Client) SendTextMessage(targetMode int, targetClientID uint16, msg stri
 // Disconnect gracefully sends clientdisconnect, waits briefly for server UDP Ack
 // (with ARQ retransmit fallback), and closes the UDP connection.
 func (c *Client) Disconnect(reasonMsg string) error {
+	return c.disconnect(reasonMsg, 600*time.Millisecond, 150*time.Millisecond)
+}
+
+// DisconnectFast sends clientdisconnect and waits at most ackTimeout for server
+// UDP Ack before closing the socket, minimizing exit latency for OS task removal.
+func (c *Client) DisconnectFast(reasonMsg string, ackTimeout time.Duration) error {
+	if ackTimeout <= 0 {
+		ackTimeout = 200 * time.Millisecond
+	}
+	return c.disconnect(reasonMsg, ackTimeout, 40*time.Millisecond)
+}
+
+func (c *Client) disconnect(reasonMsg string, ackTimeout, sendFailSleep time.Duration) error {
 	c.mu.Lock()
 	alreadyClosed := c.closed
 	wasConnected := c.connected
@@ -452,9 +465,9 @@ func (c *Client) Disconnect(reasonMsg string) error {
 			m.ReasonMessage = protocol.Ptr(reasonMsg)
 		}
 		if keys, err := c.sendMessageTracked(m); err == nil && len(keys) > 0 {
-			c.waitPendingAcked(keys, 600*time.Millisecond)
+			c.waitPendingAcked(keys, ackTimeout)
 		} else {
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(sendFailSleep)
 		}
 	}
 	return c.Close()

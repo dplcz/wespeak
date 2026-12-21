@@ -43,6 +43,7 @@ func main() {
 	cleanup := func() {
 		closeOnce.Do(func() {
 			st.Dispatch = nil
+			st.OnTrayDirty = nil
 			st.OnThemeDirty = nil
 			st.NotifyDesktop = nil
 			st.OpenFileDialog = nil
@@ -146,7 +147,7 @@ func main() {
 			})
 		})
 
-		installAndroidBridge()
+		installAndroidBridge(st, svcApp)
 		bridge.Start()
 	})
 

@@ -14,8 +14,9 @@ import org.json.JSONObject
  * Native Android bridge for WeSpeak (Phase A2).
  *
  * Batch 2 covers runtime RECORD_AUDIO / POST_NOTIFICATIONS permission checks
- * and opening the system app-details screen. Later batches extend this plugin
- * with WeSpeakCallService, AudioManager routing/focus, and NetworkCallback.
+ * and opening the system app-details screen. Batch 3 adds WeSpeakCallService
+ * lifecycle control. Batch 4 extends this plugin with AudioManager routing/focus
+ * and NetworkCallback.
  */
 class WeSpeakAndroidPlugin : MyGoPlugin {
     private val prefs
@@ -138,6 +139,26 @@ class WeSpeakAndroidPlugin : MyGoPlugin {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 (PluginHost.activity ?: ctx).startActivity(intent)
+                reply.success(null)
+            }
+
+            "startCallService", "updateCallService" -> {
+                val title = args.optString("title", "WeSpeak")
+                val text = args.optString("text", "语音通话中")
+                val muted = args.optBoolean("muted", false)
+                val micActive = args.optBoolean("micActive", false)
+                try {
+                    WeSpeakCallService.startOrUpdate(PluginHost.context, title, text, muted, micActive)
+                    reply.success(null)
+                } catch (e: IllegalStateException) {
+                    reply.failure(PluginFailure("ForegroundDenied", e.message ?: "cannot start foreground service"))
+                } catch (e: SecurityException) {
+                    reply.failure(PluginFailure("SecurityError", e.message ?: "foreground service permission denied"))
+                }
+            }
+
+            "stopCallService" -> {
+                WeSpeakCallService.stop(PluginHost.context)
                 reply.success(null)
             }
 

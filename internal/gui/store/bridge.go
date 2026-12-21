@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -746,7 +747,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 				Description: "正在自动恢复默认音频设备",
 				Type:        "warning",
 			})
-		} else if p.Device.Name != "" {
+		} else if p.Device.Name != "" && runtime.GOOS != "android" {
 			kindLabel := "麦克风"
 			if p.Kind == service.AudioDeviceKindPlayback {
 				kindLabel = "扬声器与耳机"
