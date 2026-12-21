@@ -200,15 +200,14 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 			st.Session().BytesSentTotal > 0 && st.Session().BytesRecvTotal > 0
 	})
 
-	// Ensure we test moving to a different channel before manual disconnect.
+	// Ensure we test moving to a different permanent channel before manual disconnect
+	// (avoiding temporary Session1Only channel 99, which disappears on reconnect).
 	var targetChID uint64
 	uiMu.Lock()
-	for id := range st.Session().ChannelsByID {
-		if id != st.Session().OwnChannelID && id != 0 {
-			ch := st.Session().ChannelsByID[id]
-			if !ch.HasPassword {
+	for id, ch := range st.Session().ChannelsByID {
+		if id != st.Session().OwnChannelID && id != 0 && !ch.HasPassword && ch.ChannelType == "permanent" {
+			if targetChID == 0 || id < targetChID {
 				targetChID = id
-				break
 			}
 		}
 	}
