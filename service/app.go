@@ -302,6 +302,18 @@ func (a *App) QuickDisconnect(reason string) error {
 	return mapError(firstErr)
 }
 
+// NotifyNetworkChanged triggers immediate reconnection for the active session
+// when the OS reports a primary network switch (e.g. Wi-Fi to cellular).
+func (a *App) NotifyNetworkChanged() {
+	a.sessMu.Lock()
+	sess := a.session
+	a.sessMu.Unlock()
+	if sess == nil {
+		return
+	}
+	sess.cli.TriggerNetworkReconnect()
+}
+
 // SendSyntheticVoiceFrame injects a 20ms float32 PCM frame through the active session's voice
 // TX pipeline (non-bound helper for headless automation and live verification tests).
 func (a *App) SendSyntheticVoiceFrame(pcm []float32, channels int) error {

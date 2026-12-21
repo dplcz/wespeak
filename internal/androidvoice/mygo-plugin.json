@@ -10,7 +10,8 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_MICROPHONE",
         "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-        "WAKE_LOCK"
+        "WAKE_LOCK",
+        "BLUETOOTH_CONNECT"
       ],
       "application": [
         "        <service android:name=\"dev.mygo.WeSpeakCallService\" android:exported=\"false\" android:stopWithTask=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback\" />",

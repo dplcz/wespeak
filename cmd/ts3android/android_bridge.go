@@ -14,6 +14,8 @@ import (
 	"ts3client/service"
 )
 
+const networkReconnectDebounce = 400 * time.Millisecond
+
 type callSyncCmd struct {
 	active bool
 	state  androidvoice.CallServiceState
@@ -35,7 +37,16 @@ type androidCallController struct {
 	doneCh chan struct{}
 
 	notifAsked atomic.Bool
-	unsub      func()
+	unsubs     []func()
+
+	focusMu          sync.Mutex
+	focusPaused      bool
+	focusSessID      string
+	savedInputMuted  bool
+	savedOutputMuted bool
+
+	netMu    sync.Mutex
+	netTimer *time.Timer
 }
 
 var activeCallCtrl *androidCallController
@@ -53,7 +64,12 @@ func installAndroidBridge(st *store.AppStore, svcApp *service.App) {
 	}
 	activeCallCtrl = ctrl
 
-	ctrl.unsub = androidvoice.OnCallAction(ctrl.handleAction)
+	ctrl.unsubs = append(ctrl.unsubs,
+		androidvoice.OnCallAction(ctrl.handleAction),
+		androidvoice.OnAudioFocus(ctrl.handleAudioFocus),
+		androidvoice.OnRoutesChanged(ctrl.handleRoutesChanged),
+		androidvoice.OnNetworkChanged(ctrl.handleNetworkChanged),
+	)
 	st.OnTrayDirty = func() {
 		ctrl.syncFromStore()
 	}
@@ -118,6 +134,7 @@ func (c *androidCallController) run() {
 			c.mu.Unlock()
 
 			if !cmd.active {
+				c.resetFocusState()
 				if prevActive {
 					if err := androidvoice.StopCallService(nil); err != nil {
 						log.Printf("ts3android: stop call service failed: %v", err)
@@ -169,7 +186,111 @@ func (c *androidCallController) handleAction(action string) {
 	}
 }
 
+func (c *androidCallController) handleAudioFocus(state string) {
+	go func() {
+		c.focusMu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		vs, err := c.svcApp.Voice.GetStatus(ctx, service.GetVoiceStatusReq{})
+		if err != nil || vs.SessionID == "" {
+			c.focusPaused = false
+			c.focusSessID = ""
+			c.focusMu.Unlock()
+			return
+		}
+
+		changed := false
+		switch state {
+		case "paused":
+			if !c.focusPaused {
+				c.focusPaused = true
+				c.focusSessID = vs.SessionID
+				c.savedInputMuted = vs.InputMuted
+				c.savedOutputMuted = vs.OutputMuted
+			}
+			t := true
+			if !vs.OutputMuted {
+				_, _ = c.svcApp.Voice.SetOutputMuted(ctx, service.SetMuteReq{SessionID: vs.SessionID, Muted: &t})
+				changed = true
+			}
+			if !vs.InputMuted {
+				_, _ = c.svcApp.Voice.SetInputMuted(ctx, service.SetMuteReq{SessionID: vs.SessionID, Muted: &t})
+				changed = true
+			}
+		case "gained":
+			if !c.focusPaused {
+				c.focusMu.Unlock()
+				return
+			}
+			sameSess := vs.SessionID == c.focusSessID
+			savedIn := c.savedInputMuted
+			savedOut := c.savedOutputMuted
+			c.focusPaused = false
+			c.focusSessID = ""
+			if sameSess {
+				if vs.OutputMuted != savedOut {
+					_, _ = c.svcApp.Voice.SetOutputMuted(ctx, service.SetMuteReq{SessionID: vs.SessionID, Muted: &savedOut})
+					changed = true
+				}
+				if vs.InputMuted != savedIn {
+					_, _ = c.svcApp.Voice.SetInputMuted(ctx, service.SetMuteReq{SessionID: vs.SessionID, Muted: &savedIn})
+					changed = true
+				}
+			}
+		}
+		c.focusMu.Unlock()
+
+		if changed {
+			c.st.DispatchUI(func() {
+				c.st.RefreshVoiceStatus()
+			})
+		}
+	}()
+}
+
+func (c *androidCallController) resetFocusState() {
+	c.focusMu.Lock()
+	c.focusPaused = false
+	c.focusSessID = ""
+	c.focusMu.Unlock()
+}
+
+func (c *androidCallController) handleRoutesChanged() {
+	c.st.DispatchUI(func() {
+		c.st.RefreshDevices()
+	})
+}
+
+func (c *androidCallController) handleNetworkChanged(transport string, available bool) {
+	if !available {
+		return
+	}
+	c.mu.Lock()
+	stopped := c.stopped || c.taskClosing
+	c.mu.Unlock()
+	if stopped {
+		return
+	}
+	c.netMu.Lock()
+	if c.netTimer != nil {
+		c.netTimer.Stop()
+	}
+	c.netTimer = time.AfterFunc(networkReconnectDebounce, func() {
+		c.mu.Lock()
+		stopped := c.stopped || c.taskClosing
+		c.mu.Unlock()
+		if stopped {
+			return
+		}
+		log.Printf("ts3android: network switched (%s), triggering fast reconnect", transport)
+		c.svcApp.NotifyNetworkChanged()
+	})
+	c.netMu.Unlock()
+}
+
 func (c *androidCallController) handleTaskRemoved() {
+	c.resetFocusState()
 	c.mu.Lock()
 	if c.taskClosing {
 		c.mu.Unlock()
@@ -196,10 +317,12 @@ func (c *androidCallController) handleTaskRemoved() {
 }
 
 func (c *androidCallController) stop() {
-	if c.unsub != nil {
-		c.unsub()
-		c.unsub = nil
+	for _, unsub := range c.unsubs {
+		if unsub != nil {
+			unsub()
+		}
 	}
+	c.unsubs = nil
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -210,6 +333,14 @@ func (c *androidCallController) stop() {
 	c.lastActive = false
 	c.hasDesired = false
 	c.mu.Unlock()
+
+	c.netMu.Lock()
+	if c.netTimer != nil {
+		c.netTimer.Stop()
+		c.netTimer = nil
+	}
+	c.netMu.Unlock()
+	c.resetFocusState()
 
 	close(c.wakeCh)
 	<-c.doneCh

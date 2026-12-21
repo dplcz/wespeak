@@ -150,6 +150,8 @@ class WeSpeakCallService : Service() {
             cancelPendingStop()
             activeInstance = null
             running = false
+            WeSpeakNetworkMonitor.stop()
+            WeSpeakAudioController.stopCallAudio(this)
         }
         releaseWakeLock()
         super.onDestroy()
@@ -161,6 +163,8 @@ class WeSpeakCallService : Service() {
         if (promoteForeground(notification, micActive)) {
             running = true
             acquireWakeLock()
+            WeSpeakAudioController.startCallAudio(this)
+            WeSpeakNetworkMonitor.start(this)
         } else {
             stopServiceNow()
         }
@@ -202,6 +206,8 @@ class WeSpeakCallService : Service() {
         cancelPendingStop()
         stoppedSelf = true
         running = false
+        WeSpeakNetworkMonitor.stop()
+        WeSpeakAudioController.stopCallAudio(this)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

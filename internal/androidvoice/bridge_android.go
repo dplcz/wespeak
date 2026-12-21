@@ -46,6 +46,33 @@ type callActionPayload struct {
 	Action string `json:"action"`
 }
 
+type routeDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsDefault bool   `json:"isDefault"`
+}
+
+type routesPayload struct {
+	Routes []routeDTO `json:"routes"`
+}
+
+type setRouteReq struct {
+	RouteID string `json:"routeId"`
+}
+
+type setRouteResp struct {
+	OK bool `json:"ok"`
+}
+
+type audioFocusPayload struct {
+	State string `json:"state"`
+}
+
+type networkChangedPayload struct {
+	Transport string `json:"transport"`
+	Available bool   `json:"available"`
+}
+
 type bridge struct{}
 
 // Serialize concurrent runtime permission prompts: Android cancels overlapping dialogs.
@@ -156,6 +183,96 @@ func OnCallAction(fn func(action string)) func() {
 	})
 }
 
+// ListRoutes queries available Android communication output routes.
+func ListRoutes(ctx context.Context) ([]audio.DeviceInfo, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+	}
+	var out routesPayload
+	if err := mygo.Native(pluginID).Call(ctx, "listRoutes", nil, &out); err != nil {
+		return nil, err
+	}
+	return mapRouteDTOs(out.Routes), nil
+}
+
+// SetRoute switches Android communication output routing ("default", "earpiece",
+// "speaker", "wired", "usb", "bluetooth", or exact route ID). Switching to
+// Bluetooth on API 31+ prompts BLUETOOTH_CONNECT on demand if missing.
+func SetRoute(ctx context.Context, routeID string) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), permissionTimeout)
+		defer cancel()
+	}
+	var out setRouteResp
+	if err := mygo.Native(pluginID).Call(ctx, "setRoute", setRouteReq{RouteID: routeID}, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("android route switch to %q rejected", routeID)
+	}
+	return nil
+}
+
+// OnAudioFocus subscribes to Android AudioFocus changes ("paused" | "gained").
+func OnAudioFocus(fn func(state string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return mygo.Native(pluginID).On("audioFocus", func(data []byte) {
+		var p audioFocusPayload
+		if err := json.Unmarshal(data, &p); err != nil || p.State == "" {
+			return
+		}
+		fn(p.State)
+	})
+}
+
+// OnRoutesChanged subscribes to audio route hotplug and SCO state updates.
+func OnRoutesChanged(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return mygo.Native(pluginID).On("routesChanged", func([]byte) {
+		fn()
+	})
+}
+
+// OnNetworkChanged subscribes to Android default-network transitions.
+func OnNetworkChanged(fn func(transport string, available bool)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return mygo.Native(pluginID).On("networkChanged", func(data []byte) {
+		var p networkChangedPayload
+		if err := json.Unmarshal(data, &p); err != nil {
+			return
+		}
+		fn(p.Transport, p.Available)
+	})
+}
+
+func mapRouteDTOs(in []routeDTO) []audio.DeviceInfo {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]audio.DeviceInfo, 0, len(in))
+	for _, r := range in {
+		if r.ID == "" {
+			continue
+		}
+		out = append(out, audio.DeviceInfo{
+			ID:        r.ID,
+			Name:      r.Name,
+			Kind:      audio.DeviceKindPlayback,
+			IsDefault: r.IsDefault,
+		})
+	}
+	return out
+}
+
 // OpenAppSettings opens Android's application details page so the user can
 // re-enable permanently denied permissions manually.
 func OpenAppSettings(ctx context.Context) error {
@@ -187,11 +304,9 @@ func (b *bridge) RequestMicPermission() (bool, error) {
 }
 
 func (b *bridge) ListRoutes() ([]audio.DeviceInfo, error) {
-	// AudioManager communication routes land in Phase A2 batch 4.
-	return nil, nil
+	return ListRoutes(nil)
 }
 
-func (b *bridge) SetRoute(audio.DeviceKind, string) error {
-	// AudioManager communication routing lands in Phase A2 batch 4.
-	return nil
+func (b *bridge) SetRoute(_ audio.DeviceKind, routeID string) error {
+	return SetRoute(nil, routeID)
 }

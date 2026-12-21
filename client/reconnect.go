@@ -2,10 +2,40 @@ package client
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"ts3client/protocol"
 )
+
+var errNetworkChanged = errors.New("ts3client: network changed")
+
+// TriggerNetworkReconnect forces an immediate reconnect when the OS reports a
+// primary network transition (e.g. Wi-Fi to cellular). No-op when closed,
+// voluntarily disconnected, auto-reconnect disabled, or idle/disconnected.
+func (c *Client) TriggerNetworkReconnect() {
+	c.mu.Lock()
+	if c.closed || c.voluntaryDisc || !c.cfg.Reconnect.isEnabled() {
+		c.mu.Unlock()
+		return
+	}
+	if c.reconnecting {
+		select {
+		case c.reconnectNowCh <- struct{}{}:
+		default:
+		}
+		c.mu.Unlock()
+		return
+	}
+	if c.state != StateConnected || c.tr == nil {
+		c.mu.Unlock()
+		return
+	}
+	gen := c.sessionGen
+	c.mu.Unlock()
+
+	go c.handleTransportLost(gen, protocol.ReasonLostConnection, "network changed", "", nil, errNetworkChanged)
+}
 
 func (c *Client) shouldReconnect(reason protocol.Reason) bool {
 	if !c.cfg.Reconnect.isEnabled() {
@@ -128,11 +158,18 @@ func (c *Client) reconnectLoop(initialErr error) {
 			Err:       lastErr,
 		})
 
-		timer := time.NewTimer(delay)
+		waitDelay := delay
+		if errors.Is(initialErr, errNetworkChanged) && attempt == 1 {
+			waitDelay = 0
+		}
+		timer := time.NewTimer(waitDelay)
 		select {
 		case <-c.stopCh:
 			timer.Stop()
 			return
+		case <-c.reconnectNowCh:
+			timer.Stop()
+			delay = c.cfg.Reconnect.InitialBackoff
 		case <-timer.C:
 		}
 

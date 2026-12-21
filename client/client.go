@@ -64,8 +64,9 @@ type Client struct {
 	notifyClosed  bool
 	notifyWaiters map[notifyKey][]chan struct{}
 
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	stopCh         chan struct{}
+	reconnectNowCh chan struct{}
+	wg             sync.WaitGroup
 }
 
 // New constructs a new disconnected Client. Callers may Subscribe() before calling Connect(ctx)
@@ -84,6 +85,7 @@ func New(cfg Config) (*Client, error) {
 		channelPasswords: make(map[protocol.ChannelId]string),
 		notifyWaiters:    make(map[notifyKey][]chan struct{}),
 		stopCh:           make(chan struct{}),
+		reconnectNowCh:   make(chan struct{}, 1),
 	}
 	c.voice = c.newVoiceEngine()
 	return c, nil

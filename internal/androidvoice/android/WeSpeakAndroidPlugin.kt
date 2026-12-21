@@ -15,8 +15,8 @@ import org.json.JSONObject
  *
  * Batch 2 covers runtime RECORD_AUDIO / POST_NOTIFICATIONS permission checks
  * and opening the system app-details screen. Batch 3 adds WeSpeakCallService
- * lifecycle control. Batch 4 extends this plugin with AudioManager routing/focus
- * and NetworkCallback.
+ * lifecycle control. Batch 4 adds AudioManager communication mode/focus/routing
+ * and ConnectivityManager.NetworkCallback notifications.
  */
 class WeSpeakAndroidPlugin : MyGoPlugin {
     private val prefs
@@ -160,6 +160,36 @@ class WeSpeakAndroidPlugin : MyGoPlugin {
             "stopCallService" -> {
                 WeSpeakCallService.stop(PluginHost.context)
                 reply.success(null)
+            }
+
+            "listRoutes" -> {
+                reply.success(
+                    JSONObject().put("routes", WeSpeakAudioController.listRoutes(PluginHost.context))
+                )
+            }
+
+            "setRoute" -> {
+                val routeId = args.optString("routeId", "")
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    routeId.lowercase().startsWith("bluetooth") &&
+                    !WeSpeakAudioController.hasBluetoothConnectPermission(PluginHost.context)
+                ) {
+                    if (PluginHost.activity == null) {
+                        reply.failure(PluginFailure("MissingPermission", "BLUETOOTH_CONNECT required"))
+                        return
+                    }
+                    PluginHost.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) { granted ->
+                        if (!granted) {
+                            reply.failure(PluginFailure("MissingPermission", "BLUETOOTH_CONNECT denied"))
+                            return@requestPermissions
+                        }
+                        val ok = WeSpeakAudioController.setRoute(PluginHost.context, routeId)
+                        reply.success(JSONObject().put("ok", ok))
+                    }
+                    return
+                }
+                val ok = WeSpeakAudioController.setRoute(PluginHost.context, routeId)
+                reply.success(JSONObject().put("ok", ok))
             }
 
             else -> reply.failure(PluginFailure("NoMethod", method))
