@@ -22,23 +22,34 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	vs := st.Voice
 
-	ui.Scroll(c).Fill().Background(p.Base).Padding(22, 28).Gap(16).Children(func() {
-		ui.Column(c).MaxWidth(860).Gap(16).Children(func() {
-			// Page heading
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
-					ui.Text(c, "音频设置").FontSize(22).Bold().TextColor(p.Text)
-					ui.Text(c, "选择麦克风与扬声器、测试收音效果并调整通话声音").FontSize(13).TextColor(p.TextMuted)
+	padY, padX, gap := float32(22), float32(28), float32(16)
+	if st.PhoneMode {
+		padY, padX, gap = 14, 14, 12
+	}
+
+	ui.Scroll(c).Fill().MinHeight(0).Background(p.Base).Padding(padY, padX).Gap(gap).Children(func() {
+		ui.Column(c).MaxWidth(860).WidthPercent(100).Gap(gap).Children(func() {
+			// Page heading (MobileTopBar already shows title + refresh on phone)
+			if !st.PhoneMode {
+				ui.Row(c).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(2).Grow(1).Children(func() {
+						ui.Text(c, "音频设置").FontSize(22).Bold().TextColor(p.Text)
+						ui.Text(c, "选择麦克风与扬声器、测试收音效果并调整通话声音").FontSize(13).TextColor(p.TextMuted)
+					})
+					if ui.Button(c, "刷新设备").Clicked() {
+						st.RefreshDevices()
+						st.RefreshBluetoothAudio()
+					}
 				})
-				if ui.Button(c, "刷新设备").Clicked() {
-					st.RefreshDevices()
-					st.RefreshBluetoothAudio()
-				}
-			})
+			}
 
 			// Card 1: Devices
 			settingsCard(c, p, "声音设备", func() {
-				ui.Grid(c).Columns(2).Gap(14).Children(func() {
+				cols := 2
+				if st.PhoneMode {
+					cols = 1
+				}
+				ui.Grid(c).Columns(cols).Gap(12).Children(func() {
 					// Microphone dropdown
 					ui.Column(c).Gap(6).Children(func() {
 						ui.Text(c, "麦克风").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
@@ -60,7 +71,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 
 			// Card 2: Microphone Test (works offline & online)
 			settingsCard(c, p, "麦克风测试", func() {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				renderMicTestHint := func() {
 					if st.IsConnected() && vs.Running {
 						ui.Text(c, "通话中已实时显示麦克风音量").FontSize(12.5).TextColor(p.TextMuted).Grow(1)
 					} else if st.MicTest.Running {
@@ -68,27 +79,44 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					} else {
 						ui.Text(c, "点击开始试麦即可测试收音与降噪效果").FontSize(12.5).TextColor(p.TextMuted).Grow(1)
 					}
-
-					if !st.IsConnected() || !vs.Running {
-						loop := st.MicTestLoopback
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							if ui.Switch(c, &loop).Label("监听自己声音").Changed() {
-								st.ToggleMicTestLoopback(loop)
-							}
-							ui.Text(c, "监听自己声音").FontSize(12.5).TextColor(p.TextSecondary)
-						})
-
-						if st.MicTest.Running {
-							if ui.Button(c, "停止试麦").Height(32).Clicked() {
-								st.StopMicTest()
-							}
-						} else {
-							if ui.PrimaryButton(c, "开始试麦").Height(32).Clicked() {
-								st.StartMicTest()
-							}
+				}
+				renderMicTestActions := func() {
+					if st.IsConnected() && vs.Running {
+						return
+					}
+					loop := st.MicTestLoopback
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if ui.Switch(c, &loop).Label("监听自己声音").Changed() {
+							st.ToggleMicTestLoopback(loop)
+						}
+						ui.Text(c, "监听自己声音").FontSize(12.5).TextColor(p.TextSecondary)
+					})
+					if st.PhoneMode {
+						ui.Spacer(c)
+					}
+					if st.MicTest.Running {
+						if ui.Button(c, "停止试麦").Height(32).Clicked() {
+							st.StopMicTest()
+						}
+					} else {
+						if ui.PrimaryButton(c, "开始试麦").Height(32).Clicked() {
+							st.StartMicTest()
 						}
 					}
-				})
+				}
+				if st.PhoneMode {
+					ui.Column(c).Gap(10).Children(func() {
+						renderMicTestHint()
+						if !st.IsConnected() || !vs.Running {
+							ui.Row(c).Gap(10).AlignItems(ui.Center).Children(renderMicTestActions)
+						}
+					})
+				} else {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						renderMicTestHint()
+						renderMicTestActions()
+					})
+				}
 
 				components.MicMeter(c, st)
 			})
@@ -96,7 +124,13 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 			// Card 3: Capture Mode (4-way plain-language selector + contextual parameters)
 			settingsCard(c, p, "开麦方式", func() {
 				modeIdx := currentCaptureIndex(vs.CaptureMode, vs.VADMode)
-				if ui.Segmented(c, &modeIdx, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually().Changed() {
+				var modeSeg ui.Element
+				if st.PhoneMode {
+					modeSeg = ui.Segmented(c, &modeIdx, "自动识别", "手动阈值", "按键说话", "持续开麦").FillEqually()
+				} else {
+					modeSeg = ui.Segmented(c, &modeIdx, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually()
+				}
+				if modeSeg.Changed() {
 					switch modeIdx {
 					case 0:
 						st.SetCaptureAndVADMode(service.CaptureModeVAD, service.VADModeAuto)
@@ -143,41 +177,45 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					hangoverRow(c, st, p, vs.VADHangoverMs)
 
 				case 2:
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "按键说话快捷键").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-						if ui.Button(c, "CapsLock").Height(30).Tooltip("设为大小写切换键").Clicked() {
-							st.CancelHotkeyRecording()
-							st.SetHotkey("ptt", "CapsLock")
-						}
-						if ui.Button(c, "侧键4").Height(30).Tooltip("设为鼠标前侧键").Clicked() {
-							st.CancelHotkeyRecording()
-							st.SetHotkey("ptt", "Mouse4")
-						}
-						if ui.Button(c, "侧键5").Height(30).Tooltip("设为鼠标后侧键").Clicked() {
-							st.CancelHotkeyRecording()
-							st.SetHotkey("ptt", "Mouse5")
-						}
-						pttKey := st.Settings.Hotkeys.PushToTalk
-						if pttKey == "" {
-							pttKey = "未设置"
-						}
-						if st.RecordingHotkey == "ptt" {
-							if ui.PrimaryButton(c, "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
+					if runtime.GOOS == "android" {
+						ui.Text(c, "已切换为按键说话模式，进入语音频道后可按住通话控制区按钮发言。").FontSize(12.5).TextColor(p.TextMuted)
+					} else {
+						ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "按键说话快捷键").FontSize(13).TextColor(p.TextSecondary).Grow(1)
+							if ui.Button(c, "CapsLock").Height(30).Tooltip("设为大小写切换键").Clicked() {
 								st.CancelHotkeyRecording()
+								st.SetHotkey("ptt", "CapsLock")
 							}
-						} else {
-							if ui.Button(c, pttKey).MinWidth(108).Height(30).Clicked() {
-								st.BeginHotkeyRecording("ptt")
-							}
-						}
-						if st.Settings.Hotkeys.PushToTalk != "" {
-							if ui.Button(c, "清除").Height(30).Clicked() {
+							if ui.Button(c, "侧键4").Height(30).Tooltip("设为鼠标前侧键").Clicked() {
 								st.CancelHotkeyRecording()
-								st.SetHotkey("ptt", "")
+								st.SetHotkey("ptt", "Mouse4")
 							}
-						}
-					})
-					ui.Text(c, holdKeyHint(st, false)).FontSize(12).TextColor(p.TextMuted)
+							if ui.Button(c, "侧键5").Height(30).Tooltip("设为鼠标后侧键").Clicked() {
+								st.CancelHotkeyRecording()
+								st.SetHotkey("ptt", "Mouse5")
+							}
+							pttKey := st.Settings.Hotkeys.PushToTalk
+							if pttKey == "" {
+								pttKey = "未设置"
+							}
+							if st.RecordingHotkey == "ptt" {
+								if ui.PrimaryButton(c, "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
+									st.CancelHotkeyRecording()
+								}
+							} else {
+								if ui.Button(c, pttKey).MinWidth(108).Height(30).Clicked() {
+									st.BeginHotkeyRecording("ptt")
+								}
+							}
+							if st.Settings.Hotkeys.PushToTalk != "" {
+								if ui.Button(c, "清除").Height(30).Clicked() {
+									st.CancelHotkeyRecording()
+									st.SetHotkey("ptt", "")
+								}
+							}
+						})
+						ui.Text(c, holdKeyHint(st, false)).FontSize(12).TextColor(p.TextMuted)
+					}
 
 				case 3:
 					ui.Text(c, "麦克风将保持持续开启，可随时在左下角点击闭麦").FontSize(12.5).TextColor(p.TextMuted)
@@ -262,39 +300,47 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 
 			// Card 5: Whisper strip
 			settingsCard(c, p, "悄悄话（密语）", func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Gap(2).Grow(1).Children(func() {
+				ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 						ui.Text(c, "发送对象："+describeWhisperTarget(st)).FontSize(13).TextColor(p.Text)
-						hk := st.Settings.Hotkeys.Whisper
-						if hk == "" {
-							hk = "未设置快捷键"
-						} else {
-							hk = "按住 " + hk + " 发送"
+						if runtime.GOOS != "android" {
+							hk := st.Settings.Hotkeys.Whisper
+							if hk == "" {
+								hk = "未设置快捷键"
+							} else {
+								hk = "按住 " + hk + " 发送"
+							}
+							ui.Text(c, hk).FontSize(12).TextColor(p.TextMuted)
 						}
-						ui.Text(c, hk).FontSize(12).TextColor(p.TextMuted)
 					})
-					if st.RecordingHotkey == "whisper" {
-						if ui.PrimaryButton(c, "请按下按键…").Height(30).Clicked() {
-							st.CancelHotkeyRecording()
+					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+						if runtime.GOOS != "android" {
+							if st.RecordingHotkey == "whisper" {
+								if ui.PrimaryButton(c, "请按下按键…").Height(30).Clicked() {
+									st.CancelHotkeyRecording()
+								}
+							} else {
+								if ui.Button(c, "设置快捷键").Height(30).Clicked() {
+									st.BeginHotkeyRecording("whisper")
+								}
+							}
 						}
-					} else {
-						if ui.Button(c, "设置快捷键").Height(30).Clicked() {
-							st.BeginHotkeyRecording("whisper")
+						if ui.Button(c, "选择对象").Height(30).Clicked() {
+							st.WhisperModal.Open = true
 						}
-					}
-					if ui.Button(c, "选择对象").Height(30).Clicked() {
-						st.WhisperModal.Open = true
-					}
-					if vs.WhisperTarget != nil {
-						if ui.Button(c, "清除").Height(30).Clicked() {
-							st.ClearWhisper()
+						if vs.WhisperTarget != nil {
+							if ui.Button(c, "清除").Height(30).Clicked() {
+								st.ClearWhisper()
+							}
 						}
-					}
+					})
 				})
 			})
 
-			// Card 6: Phone Bluetooth Audio Receiver
-			renderBluetoothAudioCard(c, st, p)
+			// Card 6: Phone Bluetooth Audio Receiver (desktop-only feature)
+			if runtime.GOOS != "android" {
+				renderBluetoothAudioCard(c, st, p)
+			}
 		})
 	})
 }

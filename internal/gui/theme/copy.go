@@ -36,10 +36,14 @@ func FriendlyError(err error) string {
 		case service.ErrCodeAudioUnavailable:
 			return "未检测到可用音频设备"
 		case service.ErrCodeMicrophonePermission:
-			if runtime.GOOS == "linux" {
+			switch runtime.GOOS {
+			case "android":
+				return "请在系统应用权限中允许 WeSpeak 使用麦克风，然后重试"
+			case "linux":
 				return "请在系统声音设置中检查麦克风，并允许应用录音后重试"
+			default:
+				return "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试"
 			}
-			return "请在系统设置的“隐私与安全性”中允许麦克风访问，然后重试"
 		case service.ErrCodeBluetoothUnavailable:
 			return "手机蓝牙音频当前不可用，请确认系统支持且手机蓝牙已开启并在附近"
 		case service.ErrCodeNotConnected:

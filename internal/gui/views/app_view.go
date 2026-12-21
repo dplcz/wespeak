@@ -12,16 +12,20 @@ import (
 	"ts3client/internal/gui/store"
 )
 
-const compactBreakpoint = 1120
+const (
+	phoneBreakpoint   = 640
+	compactBreakpoint = 1120
+)
 
 // AppView is the root view callback rendered by mygo on every UI frame.
 func AppView(c *ui.Context, st *store.AppStore) {
-	// 1. Apply Calm Studio Dark/Light theme and responsive breakpoint
+	// 1. Apply Calm Studio Dark/Light theme and responsive breakpoints
 	p := st.PaletteTokens()
 	c.SetTheme(p.UI)
 	c.SetMenuPresentation(ui.PopoverMenus)
 
 	w, _ := c.Size()
+	st.PhoneMode = w > 0 && w < phoneBreakpoint
 	st.CompactMode = w > 0 && w < compactBreakpoint
 	st.WindowActive = c.WindowActive()
 	st.SetWindowVisible(!c.WindowHidden())
@@ -47,31 +51,48 @@ func AppView(c *ui.Context, st *store.AppStore) {
 	pollFocusedHoldKeys(c, st)
 	handleWindowKeys(c, st)
 
-	// 4. Compose L0 TitleBar + (L1 NavRail | L2 Active Page) + L3 Overlays
-	ui.Column(c).Fill().Background(p.Base).Children(func() {
-		components.TitleBar(c, st)
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			components.NavRail(c, st)
-			ui.Box(c).Grow(1).MinWidth(0).Fill().Children(func() {
-				switch st.ActivePage {
-				case store.PageBookmarks:
-					BookmarksView(c, st)
-				case store.PageIdentities:
-					IdentitiesView(c, st)
-				case store.PageAudio:
-					AudioView(c, st)
-				case store.PageSettings:
-					SettingsView(c, st)
-				default:
-					WorkspaceView(c, st)
-				}
+	// 4. Compose responsive shell:
+	//    - Phone (< 640dp): MobileTopBar + Full-Width Active Page + MobileBottomNav + Mobile Bottom Sheets
+	//    - Tablet / Desktop (>= 640dp): L0 TitleBar + (L1 NavRail | L2 Active Page)
+	if st.PhoneMode {
+		ui.Column(c).Fill().Background(p.Base).Children(func() {
+			components.MobileTopBar(c, st)
+			ui.Box(c).Grow(1).MinHeight(0).MinWidth(0).Fill().Children(func() {
+				renderActivePage(c, st)
+			})
+			components.MobileBottomNav(c, st)
+		})
+		components.MobileOverlays(c, st)
+	} else {
+		ui.Column(c).Fill().Background(p.Base).Children(func() {
+			components.TitleBar(c, st)
+			ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+				components.NavRail(c, st)
+				ui.Box(c).Grow(1).MinWidth(0).Fill().Children(func() {
+					renderActivePage(c, st)
+				})
 			})
 		})
-	})
+	}
 
-	// 5. L3 Modals, Alerts, and Ctrl+K Command Palette
+	// 5. L3 Modals, Alerts, and Quick Command Palette
 	components.Modals(c, st)
 	components.CommandPalette(c, st)
+}
+
+func renderActivePage(c *ui.Context, st *store.AppStore) {
+	switch st.ActivePage {
+	case store.PageBookmarks:
+		BookmarksView(c, st)
+	case store.PageIdentities:
+		IdentitiesView(c, st)
+	case store.PageAudio:
+		AudioView(c, st)
+	case store.PageSettings:
+		SettingsView(c, st)
+	default:
+		WorkspaceView(c, st)
+	}
 }
 
 func handleWindowKeys(c *ui.Context, st *store.AppStore) {
@@ -89,6 +110,28 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 			return
 		}
 		return
+	}
+
+	// Phone back navigation (Android Back / Escape when no modal or sheet is open)
+	if st.PhoneMode && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+		switch {
+		case st.ActivePage == store.PageAudio:
+			ret := st.MobileAudioReturnPage
+			if ret == "" || ret == store.PageAudio {
+				ret = store.PageSettings
+			}
+			st.Navigate(ret)
+			return
+		case st.ActivePage == store.PageIdentities && st.MobileIdentityEditing:
+			st.MobileIdentityEditing = false
+			return
+		case st.ActivePage == store.PageWorkspace && st.MobileWorkspaceTab == store.MobileTabChat && (st.IsSessionActive() || st.HasSelectedSession()):
+			st.MobileWorkspaceTab = store.MobileTabChannels
+			return
+		case st.ActivePage != store.PageWorkspace:
+			st.Navigate(store.PageWorkspace)
+			return
+		}
 	}
 
 	// Ctrl+K / Cmd+K opens quick command palette

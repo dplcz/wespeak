@@ -26,7 +26,7 @@ func Modals(c *ui.Context, st *store.AppStore) {
 func quickConnectModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	ui.Modal(c, &st.QuickConnectModalOpen, func() {
-		ui.Column(c).Width(420).Gap(14).Children(func() {
+		modalBody(c, st, 420, 14, func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "快速连接服务器").FontSize(17).Bold().Grow(1)
 				if ui.ButtonBase(c).Size(28, 28).Radius(6).Center().Cursor(ui.CursorPointer).
@@ -129,14 +129,18 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.BookmarkModal
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(450).Gap(12).Children(func() {
+		cols := 2
+		if st.PhoneMode {
+			cols = 1
+		}
+		modalBody(c, st, 450, 12, func() {
 			title := "新建书签"
 			if m.EditingID != "" {
 				title = "编辑书签"
 			}
 			ui.Text(c, title).FontSize(17).Bold()
 
-			ui.Grid(c).Columns(2).Gap(10).Children(func() {
+			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
 				labeledField(c, p, "书签名称", func() {
 					ui.TextInput(c, &m.Name).Placeholder("例如 好友开黑房").WidthPercent(100)
 				})
@@ -189,7 +193,7 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 			if m.HasDefaultToken {
 				tokHint = "已设置密钥，留空保持不变"
 			}
-			ui.Grid(c).Columns(2).Gap(10).Children(func() {
+			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
 				labeledField(c, p, "服务器密码", func() {
 					ui.TextInput(c, &m.ServerPassword).Password().Placeholder(srvPwHint).WidthPercent(100)
 				})
@@ -225,7 +229,7 @@ func channelPasswordModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelPasswordModal
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(360).Gap(12).Children(func() {
+		modalBody(c, st, 360, 12, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconLock).Size(18, 18).TextColor(p.Away)
 				ui.Text(c, "输入频道密码").FontSize(16).Bold()
@@ -255,7 +259,7 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ProfileModal
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(400).Gap(12).Children(func() {
+		modalBody(c, st, 400, 12, func() {
 			ui.Text(c, "个人资料与状态").FontSize(17).Bold()
 			labeledField(c, p, "昵称", func() {
 				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
@@ -291,7 +295,7 @@ func pokeModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.PokeModal
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(360).Gap(12).Children(func() {
+		modalBody(c, st, 360, 12, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconPoke).Size(18, 18).TextColor(p.Whisper)
 				ui.Text(c, "戳一戳 "+m.ClientName).FontSize(16).Bold()
@@ -317,7 +321,7 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 	sess := st.Session()
 
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(460).Gap(12).Children(func() {
+		modalBody(c, st, 460, 12, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconWhisper).Size(18, 18).TextColor(p.Whisper)
 				ui.Text(c, "选择悄悄话对象").FontSize(17).Bold()
@@ -468,12 +472,14 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 			if m.Error != "" {
 				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			ui.Row(c).Wrap().Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "清除设置").Clicked() {
 					st.ClearWhisper()
 					m.Open = false
 				}
-				ui.Spacer(c)
+				if !st.PhoneMode {
+					ui.Spacer(c)
+				}
 				if ui.Button(c, "取消").Clicked() {
 					m.Open = false
 				}
@@ -489,7 +495,7 @@ func identityCreateModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.IdentityCreateModal
 	ui.Modal(c, &m.Open, func() {
-		ui.Column(c).Width(390).Gap(12).Children(func() {
+		modalBody(c, st, 390, 12, func() {
 			ui.Text(c, "新建身份").FontSize(17).Bold()
 			labeledField(c, p, "身份名称", func() {
 				ui.TextInput(c, &m.Name).Placeholder("例如 常用账号").WidthPercent(100)
@@ -542,6 +548,23 @@ func deleteConfirmAlert(c *ui.Context, st *store.AppStore) {
 		d.OnOK = nil
 		fn()
 	}
+}
+
+func modalBody(c *ui.Context, st *store.AppStore, desktopWidth, gap float32, body func()) {
+	if !st.PhoneMode {
+		ui.Column(c).Width(desktopWidth).Gap(gap).Children(body)
+		return
+	}
+	winW, winH := c.Size()
+	w := desktopWidth
+	if winW > 0 {
+		w = min(desktopWidth, max(float32(240), winW-64))
+	}
+	maxH := float32(520)
+	if winH > 0 {
+		maxH = max(float32(220), winH-96)
+	}
+	ui.Scroll(c).Width(w).MaxHeight(maxH).MinHeight(0).Gap(gap).Children(body)
 }
 
 func labeledField(c *ui.Context, p *theme.Palette, label string, field func()) {

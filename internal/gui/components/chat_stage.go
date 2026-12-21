@@ -68,18 +68,26 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 		chName = ch.Name
 	}
 
-	ui.Row(c).Height(52).Shrink(0).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+	topH := float32(52)
+	padX := float32(14)
+	if st.PhoneMode {
+		topH = 44
+		padX = 12
+	}
+	ui.Row(c).Height(topH).Shrink(0).Padding(0, padX).Gap(10).AlignItems(ui.Center).
 		Background(p.Base).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 		// Channel name, topic, encryption pill
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 			ui.Icon(c, theme.IconChannel).Size(17, 17).TextColor(p.TextMuted).Shrink(0)
 			ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, chName).FontSize(15).Bold().TextColor(p.Text).SingleLine()
+					ui.Text(c, chName).FontSize(15).Bold().TextColor(p.Text).SingleLine().MinWidth(0)
 					if hasCh && ch.VoiceEncrypted {
 						ui.Row(c).Gap(4).Padding(2, 7).Radius(999).Background(p.EncryptedSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
 							ui.Icon(c, theme.IconShield).Size(11, 11).TextColor(p.Encrypted)
-							ui.Text(c, "语音已加密").FontSize(11).FontWeight(500).TextColor(p.Encrypted).SingleLine()
+							if !st.PhoneMode {
+								ui.Text(c, "语音已加密").FontSize(11).FontWeight(500).TextColor(p.Encrypted).SingleLine()
+							}
 						})
 					}
 				})
@@ -98,6 +106,11 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 			if ui.Button(c, lbl).Height(28).Clicked() {
 				st.ToggleTalkPower()
 			}
+		}
+
+		// In PhoneMode, latency pill and inspector toggle live in MobileTopBar.
+		if st.PhoneMode {
+			return
 		}
 
 		// Live latency pill -> Network Status Popover
@@ -157,62 +170,73 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 }
 
 func chatTabBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
-	ui.Row(c).Height(38).Shrink(0).Padding(0, 12).Gap(4).AlignItems(ui.Center).
+	padX := float32(12)
+	if st.PhoneMode {
+		padX = 8
+	}
+	ui.Row(c).Height(38).Shrink(0).Padding(0, padX).Gap(6).AlignItems(ui.Center).
 		Background(p.Base).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 		var closeTabID string
-		for _, tab := range sess.ChatTabs {
-			active := !sess.ShowActivityFeed && sess.ActiveChatTabID == tab.ID
-			btn := ui.Row(c.Key("tab-"+tab.ID)).Height(28).Padding(0, 10).Gap(6).Radius(7).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer)
-			fg := p.TextMuted
-			if active {
-				btn.Background(p.Surface).Border(1, p.Border)
-				fg = p.Text
-			} else if btn.Hovered() {
-				btn.Background(p.Hover)
-				fg = p.TextSecondary
+		renderTabs := func() {
+			for _, tab := range sess.ChatTabs {
+				active := !sess.ShowActivityFeed && sess.ActiveChatTabID == tab.ID
+				btn := ui.Row(c.Key("tab-"+tab.ID)).Height(28).Padding(0, 10).Gap(6).Radius(7).
+					AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer)
+				fg := p.TextMuted
+				if active {
+					btn.Background(p.Surface).Border(1, p.Border)
+					fg = p.Text
+				} else if btn.Hovered() {
+					btn.Background(p.Hover)
+					fg = p.TextSecondary
+				}
+				if btn.Clicked() {
+					sess.SelectChatTab(tab.ID)
+				}
+				btn.Children(func() {
+					title := tab.Title
+					if tab.Kind == service.ChatTargetClient {
+						title = "@ " + title
+					}
+					ui.Text(c, title).FontSize(12.5).FontWeight(chooseWeight(active, 600, 400)).TextColor(fg).SingleLine()
+					if tab.Unread > 0 {
+						badge := fmt.Sprintf("%d", tab.Unread)
+						if tab.Unread > 99 {
+							badge = "99+"
+						}
+						ui.Text(c, badge).FontSize(10).Bold().TextColor(ui.RGB(255, 255, 255)).
+							Padding(1, 5).Radius(999).Background(p.Danger).SingleLine()
+					}
+					if tab.Closable {
+						xBtn := ui.ButtonBase(c).Size(16, 16).Radius(4).Center().Cursor(ui.CursorPointer).Label("关闭标签")
+						if xBtn.Hovered() {
+							xBtn.Background(p.Hover)
+						}
+						xBtn.Children(func() {
+							ui.Icon(c, theme.IconClose).Size(10, 10).TextColor(p.TextMuted)
+						})
+						if xBtn.Clicked() {
+							closeTabID = tab.ID
+						}
+					}
+				})
 			}
-			if btn.Clicked() {
-				sess.SelectChatTab(tab.ID)
-			}
-			btn.Children(func() {
-				title := tab.Title
-				if tab.Kind == service.ChatTargetClient {
-					title = "@ " + title
-				}
-				ui.Text(c, title).FontSize(12.5).FontWeight(chooseWeight(active, 600, 400)).TextColor(fg).SingleLine()
-				if tab.Unread > 0 {
-					badge := fmt.Sprintf("%d", tab.Unread)
-					if tab.Unread > 99 {
-						badge = "99+"
-					}
-					ui.Text(c, badge).FontSize(10).Bold().TextColor(ui.RGB(255, 255, 255)).
-						Padding(1, 5).Radius(999).Background(p.Danger).SingleLine()
-				}
-				if tab.Closable {
-					xBtn := ui.ButtonBase(c).Size(16, 16).Radius(4).Center().Cursor(ui.CursorPointer).Label("关闭标签")
-					if xBtn.Hovered() {
-						xBtn.Background(p.Hover)
-					}
-					xBtn.Children(func() {
-						ui.Icon(c, theme.IconClose).Size(10, 10).TextColor(p.TextMuted)
-					})
-					if xBtn.Clicked() {
-						closeTabID = tab.ID
-					}
-				}
-			})
+		}
+
+		if st.PhoneMode {
+			ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(renderTabs)
+		} else {
+			renderTabs()
+			ui.Spacer(c)
 		}
 		if closeTabID != "" {
 			sess.CloseChatTab(closeTabID)
 		}
 
-		ui.Spacer(c)
-
 		// Independent Channel Activity toggle
 		actActive := sess.ShowActivityFeed
-		actBtn := ui.ButtonBase(c.Key("tab-activity")).Height(28).Padding(0, 10).Gap(5).Radius(7).
-			Cursor(ui.CursorPointer).Label("频道动态")
+		actBtn := ui.ButtonBase(c.Key("tab-activity")).Height(28).Padding(0, 8).Gap(5).Radius(7).
+			Shrink(0).Cursor(ui.CursorPointer).Label("频道动态")
 		fg := p.TextMuted
 		if actActive {
 			actBtn.Background(p.AccentSoft)
@@ -223,7 +247,11 @@ func chatTabBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store
 		}
 		actBtn.Children(func() {
 			ui.Icon(c, theme.IconActivity).Size(13, 13).TextColor(fg)
-			ui.Text(c, "频道动态").FontSize(12).FontWeight(chooseWeight(actActive, 600, 400)).TextColor(fg).SingleLine()
+			actLabel := "频道动态"
+			if st.PhoneMode {
+				actLabel = "动态"
+			}
+			ui.Text(c, actLabel).FontSize(12).FontWeight(chooseWeight(actActive, 600, 400)).TextColor(fg).SingleLine()
 		})
 		if actBtn.Clicked() {
 			sess.ShowActivityFeed = !sess.ShowActivityFeed
@@ -358,7 +386,11 @@ func renderComposer(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *s
 	if tab == nil {
 		return
 	}
-	ui.Column(c).Shrink(0).Padding(8, 14, 12, 14).Gap(6).
+	padX := float32(14)
+	if st.PhoneMode {
+		padX = 10
+	}
+	ui.Column(c).Shrink(0).Padding(8, padX, 10, padX).Gap(6).
 		BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
 		// Typing indicator on PM tabs
 		if tab.Kind == service.ChatTargetClient && tab.PeerClientID != 0 {
@@ -369,26 +401,45 @@ func renderComposer(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *s
 
 		targetBadge := "发送到 当前频道"
 		placeholder := "输入消息，按 Enter 发送…"
+		if st.PhoneMode {
+			placeholder = "发送到当前频道…"
+		}
 		switch tab.Kind {
 		case service.ChatTargetServer:
 			targetBadge = "发送到 全部服务器"
 			placeholder = "向服务器所有成员发送消息…"
+			if st.PhoneMode {
+				placeholder = "发送到服务器…"
+			}
 		case service.ChatTargetClient:
 			targetBadge = "私聊 " + tab.PeerName
 			placeholder = "向 " + tab.PeerName + " 发送私聊消息…"
+			if st.PhoneMode {
+				placeholder = "私聊 " + tab.PeerName + "…"
+			}
 		}
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, targetBadge).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).
-				Padding(4, 8).Radius(6).Background(p.Surface).Border(1, p.Border).SingleLine().Shrink(0)
+			if !st.PhoneMode {
+				ui.Text(c, targetBadge).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).
+					Padding(4, 8).Radius(6).Background(p.Surface).Border(1, p.Border).SingleLine().Shrink(0)
+			}
 
-			in := ui.TextInput(c.Key("chat-in-"+tab.ID), &tab.Draft).Placeholder(placeholder).Grow(1)
+			in := ui.TextInput(c.Key("chat-in-"+tab.ID), &tab.Draft).Placeholder(placeholder).Grow(1).MinWidth(0)
 			canSend := strings.TrimSpace(tab.Draft) != "" && st.IsConnected()
 			if in.Submitted() && canSend {
 				st.SendActiveChatMessage()
 			}
+			btnH := float32(32)
+			if st.PhoneMode {
+				btnH = 36
+			}
 			if tab.Kind == service.ChatTargetClient && tab.PeerClientID != 0 {
-				if ui.Button(c, "戳一戳").Disabled(!st.IsConnected()).Height(32).Clicked() {
+				pokeLbl := "戳一戳"
+				if st.PhoneMode {
+					pokeLbl = "戳"
+				}
+				if ui.Button(c, pokeLbl).Disabled(!st.IsConnected()).Height(btnH).Clicked() {
 					if cl, ok := sess.ClientsByID[tab.PeerClientID]; ok {
 						st.OpenPokeModal(cl)
 					} else {
@@ -396,7 +447,7 @@ func renderComposer(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *s
 					}
 				}
 			}
-			if ui.PrimaryButton(c, "发送").Disabled(!canSend).Height(32).Clicked() {
+			if ui.PrimaryButton(c, "发送").Disabled(!canSend).Height(btnH).Clicked() {
 				st.SendActiveChatMessage()
 			}
 		})

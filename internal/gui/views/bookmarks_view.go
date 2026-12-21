@@ -14,39 +14,56 @@ import (
 // create/edit/delete, and quick bookmarking of the currently connected server.
 func BookmarksView(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
+	padY, padX, gap := float32(22), float32(28), float32(16)
+	if st.PhoneMode {
+		padY, padX, gap = 14, 14, 12
+	}
 
-	ui.Column(c).Fill().Padding(22, 28).Gap(16).Background(p.Base).Children(func() {
-		// Page header & toolbar
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Grow(1).Children(func() {
-				ui.Text(c, "服务器书签").FontSize(22).Bold().TextColor(p.Text)
-				ui.Text(c, "保存常用服务器，点击卡片即可快速连接").FontSize(13).TextColor(p.TextMuted)
+	ui.Column(c).Fill().MinHeight(0).Padding(padY, padX).Gap(gap).Background(p.Base).Children(func() {
+		// Page header & toolbar (MobileTopBar already shows title and '+' on phone)
+		if !st.PhoneMode {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+					ui.Text(c, "服务器书签").FontSize(22).Bold().TextColor(p.Text)
+					ui.Text(c, "保存常用服务器，点击卡片即可快速连接").FontSize(13).TextColor(p.TextMuted)
+				})
+				if st.IsConnected() {
+					if ui.Button(c, "收藏当前服务器").Clicked() {
+						st.SaveCurrentServerAsBookmark()
+					}
+				}
+				if ui.PrimaryButton(c, "新建书签").Clicked() {
+					st.OpenNewBookmarkModal()
+				}
 			})
-			if st.IsConnected() {
-				if ui.Button(c, "收藏当前服务器").Clicked() {
+		} else if st.IsConnected() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "收藏当前服务器").Grow(1).Height(34).Clicked() {
 					st.SaveCurrentServerAsBookmark()
 				}
-			}
-			if ui.PrimaryButton(c, "新建书签").Clicked() {
-				st.OpenNewBookmarkModal()
-			}
-		})
+			})
+		}
 
 		// Filter bar
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.SearchField(c, &st.BookmarkFilter).Placeholder("按名称、地址或备注筛选书签…").Width(320)
-			ui.Spacer(c)
-			ui.Textf(c, "共 %d 个书签", len(st.Bookmarks)).FontSize(12.5).TextColor(p.TextMuted)
+			if st.PhoneMode {
+				ui.SearchField(c, &st.BookmarkFilter).Placeholder("筛选书签…").Grow(1).MinWidth(0)
+				ui.Textf(c, "%d 个", len(st.Bookmarks)).FontSize(12).TextColor(p.TextMuted).Shrink(0)
+			} else {
+				ui.SearchField(c, &st.BookmarkFilter).Placeholder("按名称、地址或备注筛选书签…").Width(320)
+				ui.Spacer(c)
+				ui.Textf(c, "共 %d 个书签", len(st.Bookmarks)).FontSize(12.5).TextColor(p.TextMuted)
+			}
 		})
 
 		// Card grid
 		filtered := filterBookmarks(st.Bookmarks, st.BookmarkFilter)
 		if len(filtered) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(10).Radius(12).Background(p.Surface).Border(1, p.BorderSubtle).Children(func() {
+			ui.Column(c).Grow(1).Padding(20, 16).Center().Gap(10).Radius(12).Background(p.Surface).Border(1, p.BorderSubtle).Children(func() {
 				ui.Icon(c, theme.IconBookmark).Size(34, 34).TextColor(p.TextMuted)
 				if len(st.Bookmarks) == 0 {
 					ui.Text(c, "还没有保存的服务器书签").FontSize(15).Bold().TextColor(p.Text)
-					ui.Text(c, "新建一个常用服务器书签，下次一键进入语音频道").FontSize(13).TextColor(p.TextMuted)
+					ui.Text(c, "新建一个常用服务器书签，下次一键进入语音频道").FontSize(13).TextColor(p.TextMuted).TextAlign(ui.Center)
 					if ui.PrimaryButton(c, "新建第一个书签").Clicked() {
 						st.OpenNewBookmarkModal()
 					}
@@ -58,11 +75,13 @@ func BookmarksView(c *ui.Context, st *store.AppStore) {
 		}
 
 		cols := 3
-		if st.CompactMode {
+		if st.PhoneMode {
+			cols = 1
+		} else if st.CompactMode {
 			cols = 2
 		}
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Grid(c).Columns(cols).Gap(14).Children(func() {
+		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+			ui.Grid(c).Columns(cols).Gap(12).Children(func() {
 				for _, bm := range filtered {
 					bookmarkCard(c, st, p, bm)
 				}

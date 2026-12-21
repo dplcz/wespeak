@@ -72,20 +72,24 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 		})
 
 		// Bottom row: 4 primary voice controls (闭麦 / 全静音 / 离开 / 悄悄话+快捷音频)
+		btnH := float32(26)
+		if st.PhoneMode {
+			btnH = 34
+		}
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			dockToggleBtn(c, p, "mic",
+			dockToggleBtn(c, p, "mic", btnH,
 				chooseIcon(muted, theme.IconMicOff, theme.IconMic),
 				chooseString(muted, "已闭麦", "闭麦"),
 				muted, p.Danger, p.DangerSoft,
 				func() { st.ToggleInputMute() },
 			)
-			dockToggleBtn(c, p, "deafen",
+			dockToggleBtn(c, p, "deafen", btnH,
 				chooseIcon(deafened, theme.IconDeafen, theme.IconHeadphone),
 				chooseString(deafened, "已静音", "全静音"),
 				deafened, p.Danger, p.DangerSoft,
 				func() { st.ToggleOutputMute() },
 			)
-			dockToggleBtn(c, p, "away",
+			dockToggleBtn(c, p, "away", btnH,
 				theme.IconAway,
 				chooseString(away, "离开中", "离开"),
 				away, p.Away, p.AwaySoft,
@@ -94,7 +98,7 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 
 			// Quick audio & whisper popover trigger
 			hasWhisper := vs.WhisperTarget != nil
-			qBtn := ui.ButtonBase(c.Key("quick-audio")).Height(26).Padding(0, 8).Gap(4).Radius(6).
+			qBtn := ui.ButtonBase(c.Key("quick-audio")).Height(btnH).Padding(0, 8).Gap(4).Radius(6).
 				Center().Cursor(ui.CursorPointer).Tooltip("快捷音频与悄悄话").Label("快捷音频")
 			fg := p.TextSecondary
 			if hasWhisper || st.QuickAudioPopoverOpen {
@@ -118,8 +122,8 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 	})
 }
 
-func dockToggleBtn(c *ui.Context, p *theme.Palette, key string, ic *ui.SVG, label string, active bool, activeFG, activeBG ui.Color, onClick func()) {
-	btn := ui.ButtonBase(c.Key("dock-"+key)).Height(26).Grow(1).Basis(0).Padding(0, 6).Gap(4).
+func dockToggleBtn(c *ui.Context, p *theme.Palette, key string, height float32, ic *ui.SVG, label string, active bool, activeFG, activeBG ui.Color, onClick func()) {
+	btn := ui.ButtonBase(c.Key("dock-"+key)).Height(height).Grow(1).Basis(0).Padding(0, 6).Gap(4).
 		Radius(6).Center().Cursor(ui.CursorPointer).Tooltip(label).Label(label)
 	fg := p.TextSecondary
 	if active {
@@ -141,59 +145,70 @@ func dockToggleBtn(c *ui.Context, p *theme.Palette, key string, ic *ui.SVG, labe
 }
 
 func quickAudioPopover(c *ui.Context, st *store.AppStore, anchor ui.Element, p *theme.Palette) {
+	if st.PhoneMode {
+		return
+	}
 	ui.Popover(c, anchor, &st.QuickAudioPopoverOpen, func() {
-		vs := st.Voice
 		ui.Column(c).Width(270).Padding(6).Gap(12).Children(func() {
-			ui.Text(c, "快捷音频控制").FontSize(14).Bold().TextColor(p.Text)
+			QuickAudioContent(c, st, p)
+		})
+	})
+}
 
-			// Master volume slider
-			volPct := math.Round(vs.MasterVolume * 100)
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Row(c).Children(func() {
-					ui.Text(c, "整体播放音量").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-					ui.Textf(c, "%.0f%%", volPct).FontSize(12.5).Bold().FontFeatures("tnum")
-				})
-				vol := vs.MasterVolume
-				if ui.Slider(c, &vol, 0, 2.0).WidthPercent(100).Changed() {
-					st.SetMasterVolume(vol)
-				}
+// QuickAudioContent renders the quick audio & whisper controls shared by desktop popovers
+// and mobile bottom sheets.
+func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+	vs := st.Voice
+	ui.Column(c).Gap(12).Children(func() {
+		ui.Text(c, "快捷音频控制").FontSize(14).Bold().TextColor(p.Text)
+
+		// Master volume slider
+		volPct := math.Round(vs.MasterVolume * 100)
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Row(c).Children(func() {
+				ui.Text(c, "整体播放音量").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+				ui.Textf(c, "%.0f%%", volPct).FontSize(12.5).Bold().FontFeatures("tnum")
 			})
-
-			// Quick smart noise suppression selector
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, "智能降噪").FontSize(12.5).TextColor(p.TextSecondary)
-				tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
-				idx := 2
-				for i, t := range tiers {
-					if vs.NoiseSuppression == t {
-						idx = i
-					}
-				}
-				if ui.Segmented(c, &idx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
-					st.SetNoiseSuppression(tiers[idx])
-				}
-			})
-
-			// Quick whisper action
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-				if vs.WhisperTarget != nil {
-					if ui.Button(c, "清除").Height(26).Clicked() {
-						st.ClearWhisper()
-					}
-				}
-				if ui.Button(c, "选择对象").Height(26).Clicked() {
-					st.QuickAudioPopoverOpen = false
-					st.WhisperModal.Open = true
-				}
-			})
-
-			ui.Divider(c)
-			if ui.Button(c, "打开完整音频设置").WidthPercent(100).Clicked() {
-				st.QuickAudioPopoverOpen = false
-				st.Navigate(store.PageAudio)
+			vol := vs.MasterVolume
+			if ui.Slider(c, &vol, 0, 2.0).WidthPercent(100).Changed() {
+				st.SetMasterVolume(vol)
 			}
 		})
+
+		// Quick smart noise suppression selector
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, "智能降噪").FontSize(12.5).TextColor(p.TextSecondary)
+			tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
+			idx := 2
+			for i, t := range tiers {
+				if vs.NoiseSuppression == t {
+					idx = i
+				}
+			}
+			if ui.Segmented(c, &idx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
+				st.SetNoiseSuppression(tiers[idx])
+			}
+		})
+
+		// Quick whisper action
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+			if vs.WhisperTarget != nil {
+				if ui.Button(c, "清除").Height(26).Clicked() {
+					st.ClearWhisper()
+				}
+			}
+			if ui.Button(c, "选择对象").Height(26).Clicked() {
+				st.QuickAudioPopoverOpen = false
+				st.WhisperModal.Open = true
+			}
+		})
+
+		ui.Divider(c)
+		if ui.Button(c, "打开完整音频设置").WidthPercent(100).Clicked() {
+			st.QuickAudioPopoverOpen = false
+			st.Navigate(store.PageAudio)
+		}
 	})
 }
 

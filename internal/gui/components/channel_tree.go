@@ -26,7 +26,11 @@ func ChannelTreePane(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	sess := st.Session()
 
-	ui.Column(c).Fill().Background(p.Surface).BorderWidth(0, 1, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
+	root := ui.Column(c).Fill().MinHeight(0).Background(p.Surface)
+	if !st.PhoneMode {
+		root.BorderWidth(0, 1, 0, 0).BorderColor(p.BorderSubtle)
+	}
+	root.Children(func() {
 		// Server summary header
 		serverHeader(c, st, p, sess)
 
@@ -83,8 +87,12 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			st.InspectServer()
 		}
 
+		btnSize := float32(26)
+		if st.PhoneMode {
+			btnSize = 32
+		}
 		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			subBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
+			subBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
 				Disabled(!isConnected).Tooltip("显示全部频道成员").Label("显示全部频道成员")
 			subIconColor := p.TextMuted.Alpha(0.45)
 			if isConnected {
@@ -106,7 +114,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			if isBookmarked {
 				starTip = "取消收藏"
 			}
-			starBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
+			starBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
 				Disabled(!isConnected).Tooltip(starTip).Label(starTip)
 			starIcon := theme.IconStar
 			starIconColor := p.TextMuted.Alpha(0.45)
@@ -133,7 +141,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			if !canDisconnect {
 				discTip = "当前已断开"
 			}
-			discBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().
+			discBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
 				Disabled(!canDisconnect).Tooltip(discTip).Label("断开当前连接")
 			discIconColor := p.TextMuted.Alpha(0.45)
 			if canDisconnect {
@@ -211,7 +219,7 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 		}
 	}).Fill()
 
-	if out.Changed() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
+	if !st.PhoneMode && out.Changed() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
 		key := outline.Item(*selectedRow)
 		if ch, ok := chLookup[key]; ok {
 			st.InspectChannel(ch.ID)
@@ -233,14 +241,22 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 	isCurrent := ch.ID == sess.OwnChannelID
 	members := len(sess.ClientsByCh[ch.ID])
 
-	row := ui.Row(c).Height(30).Grow(1).MinWidth(0).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
+	rowH := float32(30)
+	fontSize := float32(13)
+	if st.PhoneMode {
+		rowH = 42
+		fontSize = 14
+	}
+	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
 	if isCurrent {
 		row.Background(p.AccentSoft.Alpha(0.75))
 	}
-	row.PopoverMenu(func(m *ui.Menu) {
-		renderMenuActions(m, buildChannelMenuActions(st, ch))
-	})
-	if row.RowClicked() {
+	if !st.PhoneMode {
+		row.PopoverMenu(func(m *ui.Menu) {
+			renderMenuActions(m, buildChannelMenuActions(st, ch))
+		})
+	}
+	if row.RowClicked() || (st.PhoneMode && row.LongPressed()) {
 		st.InspectChannel(ch.ID)
 	}
 	row.Children(func() {
@@ -266,7 +282,7 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 		}
 		ui.Icon(c, icon).Size(14, 14).TextColor(iconColor).Shrink(0)
 
-		nameEl := ui.Text(c, ch.Name).FontSize(13).Grow(1).MinWidth(0).SingleLine()
+		nameEl := ui.Text(c, ch.Name).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
 		if isCurrent {
 			nameEl.Bold().TextColor(p.Text)
 		} else {
@@ -277,6 +293,16 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 			ui.Textf(c, "%d", members).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).
 				Padding(1, 5).Radius(999).Background(p.Elevated).Shrink(0)
 		}
+		if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
+			joinBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-join-%d", ch.ID))).Height(28).Padding(0, 10).
+				Radius(7).Center().Background(p.AccentSoft).Shrink(0).Cursor(ui.CursorPointer).Label("加入频道")
+			joinBtn.Children(func() {
+				ui.Text(c, "加入").FontSize(12).FontWeight(600).TextColor(p.Accent).SingleLine()
+			})
+			if joinBtn.Clicked() {
+				st.RequestJoinChannel(ch)
+			}
+		}
 	})
 }
 
@@ -286,14 +312,20 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 	talking := cl.IsTalking || talk.Talking
 	whispering := cl.IsWhispering || talk.Whispering
 
-	row := ui.Row(c).Height(29).Grow(1).MinWidth(0).Padding(0, 6).Gap(7).Radius(6).AlignItems(ui.Center)
+	rowH := float32(29)
+	fontSize := float32(13)
+	if st.PhoneMode {
+		rowH = 42
+		fontSize = 14
+	}
+	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(7).Radius(6).AlignItems(ui.Center)
 	switch {
 	case whispering:
 		row.Background(p.WhisperSoft)
 	case talking:
 		row.Background(p.TalkingSoft)
 	}
-	if row.RowClicked() {
+	if row.RowClicked() || (st.PhoneMode && row.LongPressed()) {
 		st.InspectClient(cl.ID)
 	}
 	row.Children(func() {
@@ -320,7 +352,7 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		if isSelf {
 			nameText += "（我）"
 		}
-		nameEl := ui.Text(c, nameText).FontSize(13).Grow(1).MinWidth(0).SingleLine()
+		nameEl := ui.Text(c, nameText).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
 		if talking || whispering || isSelf {
 			nameEl.FontWeight(600).TextColor(p.Text)
 		} else if cl.IsAway {
@@ -354,8 +386,10 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		}
 	})
 
-	// Custom right-click context menu with embedded per-user volume control.
-	renderClientContextMenu(c, st, p, sess, row, cl)
+	// Custom right-click context menu with embedded per-user volume control (desktop/tablet).
+	if !st.PhoneMode {
+		renderClientContextMenu(c, st, p, sess, row, cl)
+	}
 }
 
 func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, target ui.Element, cl service.ClientDTO) {

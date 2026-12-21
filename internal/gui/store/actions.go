@@ -734,7 +734,11 @@ func (s *AppStore) InspectClient(clientID uint16) {
 	sess := s.Session()
 	sess.InspectorKind = InspectClient
 	sess.InspectClientID = clientID
-	s.Prefs.InspectorOpen = true
+	if s.PhoneMode {
+		s.MobileInspectorOpen = true
+	} else {
+		s.Prefs.InspectorOpen = true
+	}
 	if cached, ok := sess.ClientDetailsCache[clientID]; ok {
 		cp := cached
 		sess.ClientDetail = &cp
@@ -784,7 +788,11 @@ func (s *AppStore) InspectChannel(channelID uint64) {
 	sess := s.Session()
 	sess.InspectorKind = InspectChannel
 	sess.InspectChannelID = channelID
-	s.Prefs.InspectorOpen = true
+	if s.PhoneMode {
+		s.MobileInspectorOpen = true
+	} else {
+		s.Prefs.InspectorOpen = true
+	}
 	sessID := s.ActiveSessionID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -811,7 +819,11 @@ func (s *AppStore) InspectChannel(channelID uint64) {
 func (s *AppStore) InspectServer() {
 	sess := s.Session()
 	sess.InspectorKind = InspectServer
-	s.Prefs.InspectorOpen = true
+	if s.PhoneMode {
+		s.MobileInspectorOpen = true
+	} else {
+		s.Prefs.InspectorOpen = true
+	}
 	sessID := s.ActiveSessionID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -967,6 +979,10 @@ func (s *AppStore) OpenPrivateChat(cl service.ClientDTO) {
 	tab := sess.EnsurePMTab(cl.ID, cl.UID, cl.Name)
 	sess.SelectChatTab(tab.ID)
 	s.ActivePage = PageWorkspace
+	s.MobileWorkspaceTab = MobileTabChat
+	if s.PhoneMode {
+		s.MobileInspectorOpen = false
+	}
 }
 
 // SendActiveChatMessage sends the active tab's draft to channel, server, or PM peer.

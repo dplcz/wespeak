@@ -40,6 +40,15 @@ const (
 	InspectServer
 )
 
+// MobileWorkspaceTab selects the active full-screen pane inside the connected
+// workspace on narrow phone viewports.
+type MobileWorkspaceTab int
+
+const (
+	MobileTabChannels MobileWorkspaceTab = iota
+	MobileTabChat
+)
+
 const (
 	MaxChatMessagesPerTab = 500
 	MaxActivityEntries    = 300
@@ -329,12 +338,18 @@ type AppStore struct {
 	App *service.App
 
 	// Active UI navigation & window awareness
-	ActivePage    Page
-	SystemDark    bool
-	WindowActive  bool
-	WindowVisible bool
-	windowVisible atomic.Bool
-	CompactMode   bool
+	ActivePage             Page
+	SystemDark             bool
+	WindowActive           bool
+	WindowVisible          bool
+	windowVisible          atomic.Bool
+	CompactMode            bool
+	PhoneMode              bool
+	MobileWorkspaceTab     MobileWorkspaceTab
+	MobileAudioReturnPage  Page
+	MobileIdentityEditing  bool
+	MobileSessionSheetOpen bool
+	MobileInspectorOpen    bool
 
 	// Persisted GUI preferences
 	Prefs GUIPrefs
@@ -833,6 +848,16 @@ func (s *AppStore) WaitPrefs() {
 func (s *AppStore) Navigate(p Page) {
 	if s.ActivePage == PageAudio && p != PageAudio && s.MicTest.Running {
 		s.StopMicTest()
+	}
+	if p == PageAudio && s.ActivePage != PageAudio {
+		if s.ActivePage != "" {
+			s.MobileAudioReturnPage = s.ActivePage
+		} else {
+			s.MobileAudioReturnPage = PageSettings
+		}
+	}
+	if p != PageIdentities {
+		s.MobileIdentityEditing = false
 	}
 	s.ActivePage = p
 	if p == PageAudio {

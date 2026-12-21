@@ -18,7 +18,11 @@ func InspectorPane(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	sess := st.Session()
 
-	ui.Column(c).Fill().Background(p.Surface).BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle).Children(func() {
+	root := ui.Column(c).Fill().MinHeight(0).Background(p.Surface)
+	if !st.PhoneMode {
+		root.BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle)
+	}
+	root.Children(func() {
 		// Inspector header
 		headerTitle := "服务器详情"
 		switch sess.InspectorKind {
@@ -27,10 +31,14 @@ func InspectorPane(c *ui.Context, st *store.AppStore) {
 		case store.InspectChannel:
 			headerTitle = "频道详情"
 		}
-		ui.Row(c).Height(52).Shrink(0).Padding(0, 12, 0, 16).AlignItems(ui.Center).
+		headerH := float32(52)
+		if st.PhoneMode {
+			headerH = 44
+		}
+		ui.Row(c).Height(headerH).Shrink(0).Padding(0, 12, 0, 16).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 			ui.Text(c, headerTitle).FontSize(14).Bold().TextColor(p.Text).Grow(1)
-			closeBtn := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Cursor(ui.CursorPointer).
+			closeBtn := ui.ButtonBase(c).Size(28, 28).Radius(6).Center().Cursor(ui.CursorPointer).
 				Tooltip("收起详情栏").Label("收起详情栏")
 			if closeBtn.Hovered() {
 				closeBtn.Background(p.Hover)
@@ -39,12 +47,16 @@ func InspectorPane(c *ui.Context, st *store.AppStore) {
 				ui.Icon(c, theme.IconClose).Size(14, 14).TextColor(p.TextMuted)
 			})
 			if closeBtn.Clicked() {
-				st.Prefs.InspectorOpen = false
-				st.SavePrefs()
+				if st.PhoneMode {
+					st.MobileInspectorOpen = false
+				} else {
+					st.Prefs.InspectorOpen = false
+					st.SavePrefs()
+				}
 			}
 		})
 
-		ui.Scroll(c).Grow(1).Padding(16).Gap(16).Children(func() {
+		ui.Scroll(c).Grow(1).MinHeight(0).Padding(16).Gap(16).Children(func() {
 			switch sess.InspectorKind {
 			case store.InspectClient:
 				if cl, ok := sess.ClientsByID[sess.InspectClientID]; ok {

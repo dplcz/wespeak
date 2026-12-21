@@ -111,7 +111,7 @@ func MicMeter(c *ui.Context, st *store.AppStore) {
 		})
 
 		// Plain-language visual legend row (zero technical jargon)
-		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
 			legendDot(c, p.MeterNoise, "背景音", p.TextMuted)
 			if vs.CaptureMode == "" || vs.CaptureMode == service.CaptureModeVAD {
 				legendDot(c, p.MeterThreshold, "触发线", p.TextMuted)

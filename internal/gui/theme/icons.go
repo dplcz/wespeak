@@ -63,6 +63,7 @@ var (
 	IconTrash     = strokeIcon(`<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>`)
 	IconChevronD  = strokeIcon(`<path d="m6 9 6 6 6-6"/>`)
 	IconChevronU  = strokeIcon(`<path d="m18 15-6-6-6 6"/>`)
+	IconChevronL  = strokeIcon(`<path d="m15 18-6-6 6-6"/>`)
 	IconChevronR  = strokeIcon(`<path d="m9 18 6-6-6-6"/>`)
 	IconActivity  = strokeIcon(`<path d="M4 12h4l2.5-6 4 12 2.5-6h3"/>`)
 )

@@ -3,6 +3,7 @@ package views
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -16,13 +17,23 @@ import (
 // desktop notifications, unified keyboard/mouse shortcuts, data folder, reset, and manual updates.
 func SettingsView(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
+	padY, padX, gap := float32(22), float32(28), float32(16)
+	if st.PhoneMode {
+		padY, padX, gap = 14, 14, 12
+	}
 
-	ui.Scroll(c).Fill().Background(p.Base).Padding(22, 28).Gap(16).Children(func() {
-		ui.Column(c).MaxWidth(820).Gap(16).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, "通用设置").FontSize(22).Bold().TextColor(p.Text)
-				ui.Text(c, "自定义外观、托盘行为、消息提醒与常用快捷键").FontSize(13).TextColor(p.TextMuted)
-			})
+	ui.Scroll(c).Fill().MinHeight(0).Background(p.Base).Padding(padY, padX).Gap(gap).Children(func() {
+		ui.Column(c).MaxWidth(820).WidthPercent(100).Gap(gap).Children(func() {
+			if !st.PhoneMode {
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, "通用设置").FontSize(22).Bold().TextColor(p.Text)
+					desc := "自定义外观、托盘行为、消息提醒与常用快捷键"
+					if runtime.GOOS == "android" {
+						desc = "自定义外观、提示音、消息提醒与版本更新"
+					}
+					ui.Text(c, desc).FontSize(13).TextColor(p.TextMuted)
+				})
+			}
 
 			// Appearance card
 			settingsCard(c, p, "外观", func() {
@@ -33,121 +44,173 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 						idx = i
 					}
 				}
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Gap(2).Grow(1).Children(func() {
-						ui.Text(c, "界面主题").FontSize(13.5).FontWeight(500).TextColor(p.Text)
-						ui.Text(c, "支持深色、浅色或自动跟随系统深浅色切换").FontSize(12).TextColor(p.TextMuted)
-					})
-					if ui.Segmented(c, &idx, "跟随系统", "深色", "浅色").FillEqually().Width(276).Changed() {
-						st.Prefs.ThemeMode = modes[idx]
-						st.SavePrefs()
-						if st.OnThemeDirty != nil {
-							st.OnThemeDirty(st.Prefs.ThemeMode)
-						}
+				applyMode := func(newIdx int) {
+					st.Prefs.ThemeMode = modes[newIdx]
+					st.SavePrefs()
+					if st.OnThemeDirty != nil {
+						st.OnThemeDirty(st.Prefs.ThemeMode)
 					}
-				})
+				}
+				if st.PhoneMode {
+					ui.Column(c).Gap(10).Children(func() {
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "界面主题").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, "支持深色、浅色或自动跟随系统深浅色切换").FontSize(12).TextColor(p.TextMuted)
+						})
+						if ui.Segmented(c, &idx, "跟随系统", "深色", "浅色").FillEqually().WidthPercent(100).Changed() {
+							applyMode(idx)
+						}
+					})
+				} else {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+							ui.Text(c, "界面主题").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, "支持深色、浅色或自动跟随系统深浅色切换").FontSize(12).TextColor(p.TextMuted)
+						})
+						if ui.Segmented(c, &idx, "跟随系统", "深色", "浅色").FillEqually().Width(276).Changed() {
+							applyMode(idx)
+						}
+					})
+				}
 			})
 
 			// Audio settings entry card
 			settingsCard(c, p, "音频设置", func() {
+				audioDesc := "配置输入输出设备、语音检测、降噪强度、本地试麦与手机蓝牙音频"
+				if runtime.GOOS == "android" {
+					audioDesc = "配置声音设备、开麦方式、智能降噪与本地试麦"
+				}
+				audioBtnLabel := "打开音频设置"
+				if st.PhoneMode {
+					audioBtnLabel = "进入"
+				}
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 						ui.Text(c, "麦克风、扬声器与降噪").FontSize(13.5).FontWeight(500).TextColor(p.Text)
-						ui.Text(c, "配置输入输出设备、语音检测、降噪强度、本地试麦与手机蓝牙音频").FontSize(12).TextColor(p.TextMuted)
+						ui.Text(c, audioDesc).FontSize(12).TextColor(p.TextMuted)
 					})
-					if ui.Button(c, "打开音频设置").Height(32).Clicked() {
+					if ui.Button(c, audioBtnLabel).Height(32).Clicked() {
 						st.Navigate(store.PageAudio)
 					}
 				})
 			})
 
 			// Window & notifications card
-			settingsCard(c, p, "窗口与提醒", func() {
-				prefSwitchRow(c, p, "关闭窗口时最小化到系统托盘", "关闭时保持后台运行，取消勾选则关闭窗口直接断开并退出", &st.Prefs.MinimizeToTray, func() {
-					st.SavePrefs()
-				})
-				ui.Divider(c)
+			cardTitle := "窗口与提醒"
+			if runtime.GOOS == "android" {
+				cardTitle = "提示音与通知"
+			}
+			settingsCard(c, p, cardTitle, func() {
+				if runtime.GOOS != "android" {
+					prefSwitchRow(c, p, "关闭窗口时最小化到系统托盘", "关闭时保持后台运行，取消勾选则关闭窗口直接断开并退出", &st.Prefs.MinimizeToTray, func() {
+						st.SavePrefs()
+					})
+					ui.Divider(c)
+				}
 				prefSwitchRow(c, p, "启用提示音效", "连接、切换频道、成员进出当前频道、消息和戳一戳时播放提示音", &st.Prefs.EnableSoundEffects, func() {
 					st.SavePrefs()
 				})
 				if st.Prefs.EnableSoundEffects {
 					vol := st.Prefs.SoundEffectsVolume
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(2, 0, 2, 0).Children(func() {
-						ui.Text(c, "提示音量").FontSize(12.5).TextColor(p.TextSecondary).Width(64).Shrink(0)
-						if ui.Slider(c, &vol, 0, 1.5).Grow(1).Changed() {
+						ui.Text(c, "提示音量").FontSize(12.5).TextColor(p.TextSecondary).Width(56).Shrink(0)
+						if ui.Slider(c, &vol, 0, 1.5).Grow(1).MinWidth(0).Changed() {
 							st.Prefs.SoundEffectsVolume = vol
 							st.SavePrefs()
 						}
 						ui.Textf(c, "%.0f%%", math.Round(vol*100)).FontSize(12).Bold().FontFeatures("tnum").
-							TextColor(p.Text).Width(42).Shrink(0)
+							TextColor(p.Text).Width(40).Shrink(0)
 						if ui.Button(c, "试听").Height(26).Clicked() {
 							st.PlayCueAlways(sounds.CueConnected)
 						}
 					})
 				}
 				ui.Divider(c)
-				prefSwitchRow(c, p, "被戳一戳时显示系统通知", "窗口处于后台或最小化时弹出提醒", &st.Prefs.NotifyPoke, func() {
+				prefSwitchRow(c, p, "被戳一戳时显示系统通知", "处于后台时弹出提醒", &st.Prefs.NotifyPoke, func() {
 					st.SavePrefs()
 				})
 				ui.Divider(c)
-				prefSwitchRow(c, p, "收到私聊消息时显示系统通知", "窗口处于后台或最小化时弹出提醒", &st.Prefs.NotifyPrivateMessage, func() {
+				prefSwitchRow(c, p, "收到私聊消息时显示系统通知", "处于后台时弹出提醒", &st.Prefs.NotifyPrivateMessage, func() {
 					st.SavePrefs()
 				})
 			})
 
-			// Shortcuts card
-			settingsCard(c, p, "快捷键", func() {
-				ui.Text(c, holdKeyHint(st, true)).
-					FontSize(12).TextColor(p.TextMuted)
+			// Shortcuts card (desktop-only)
+			if runtime.GOOS != "android" {
+				settingsCard(c, p, "快捷键", func() {
+					ui.Text(c, holdKeyHint(st, true)).
+						FontSize(12).TextColor(p.TextMuted)
 
-				hotkeyRow(c, st, p, "ptt", "按键说话（按住）", st.Settings.Hotkeys.PushToTalk, true)
-				ui.Divider(c)
-				hotkeyRow(c, st, p, "whisper", "发送悄悄话（按住）", st.Settings.Hotkeys.Whisper, true)
-				ui.Divider(c)
-				hotkeyRow(c, st, p, "mute", "切换闭麦（全局）", st.Settings.Hotkeys.ToggleInputMute, false)
-				ui.Divider(c)
-				hotkeyRow(c, st, p, "deafen", "切换全静音（全局）", st.Settings.Hotkeys.ToggleOutputMute, false)
-				ui.Divider(c)
-				hotkeyRow(c, st, p, "away", "切换离开状态（全局）", st.Prefs.ToggleAwayHotkey, false)
-				ui.Divider(c)
-				hotkeyRow(c, st, p, "show", "显示 / 隐藏主窗口（全局）", st.Prefs.ShowWindowHotkey, false)
-			})
+					hotkeyRow(c, st, p, "ptt", "按键说话（按住）", st.Settings.Hotkeys.PushToTalk, true)
+					ui.Divider(c)
+					hotkeyRow(c, st, p, "whisper", "发送悄悄话（按住）", st.Settings.Hotkeys.Whisper, true)
+					ui.Divider(c)
+					hotkeyRow(c, st, p, "mute", "切换闭麦（全局）", st.Settings.Hotkeys.ToggleInputMute, false)
+					ui.Divider(c)
+					hotkeyRow(c, st, p, "deafen", "切换全静音（全局）", st.Settings.Hotkeys.ToggleOutputMute, false)
+					ui.Divider(c)
+					hotkeyRow(c, st, p, "away", "切换离开状态（全局）", st.Prefs.ToggleAwayHotkey, false)
+					ui.Divider(c)
+					hotkeyRow(c, st, p, "show", "显示 / 隐藏主窗口（全局）", st.Prefs.ShowWindowHotkey, false)
+				})
+			}
 
 			// Data & reset card
 			settingsCard(c, p, "数据与重置", func() {
+				canManageDir := st.OpenDirDialog != nil || st.OpenFolder != nil
 				ui.Column(c).Gap(6).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 							ui.Text(c, "本地配置与身份目录").FontSize(13.5).FontWeight(500).TextColor(p.Text)
 							ui.Text(c, st.App.ConfigDir()).FontSize(12).TextColor(p.TextMuted).SingleLine().Selectable()
 						})
-						if ui.Button(c, "更改目录").Height(32).Clicked() {
-							st.ChangeConfigDirFromDialog()
-						}
-						if st.ConfiguredLaunchDir != "" {
-							if ui.Button(c, "恢复默认").Height(32).Tooltip("恢复为默认 AppData 目录").Clicked() {
-								st.ResetConfigDirToDefault()
-							}
-						}
-						if ui.Button(c, "打开目录").Height(32).Clicked() {
-							if st.OpenFolder != nil {
-								st.OpenFolder(st.App.ConfigDir())
+						if canManageDir {
+							ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+								if st.OpenDirDialog != nil {
+									if ui.Button(c, "更改目录").Height(32).Clicked() {
+										st.ChangeConfigDirFromDialog()
+									}
+								}
+								if st.ConfiguredLaunchDir != "" {
+									if ui.Button(c, "恢复默认").Height(32).Tooltip("恢复为默认 AppData 目录").Clicked() {
+										st.ResetConfigDirToDefault()
+									}
+								}
+								if st.OpenFolder != nil {
+									if ui.Button(c, "打开目录").Height(32).Clicked() {
+										st.OpenFolder(st.App.ConfigDir())
+									}
+								}
+							})
+						} else {
+							if ui.Button(c, "复制路径").Height(30).Clicked() {
+								c.WriteClipboard(st.App.ConfigDir())
+								st.PushToast(store.ToastNotice{Title: "已复制配置目录路径", Type: "info"})
 							}
 						}
 					})
-					if st.ConfiguredLaunchDir != "" {
-						ui.Text(c, "启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)).
-							FontSize(11.5).TextColor(p.TextMuted).Selectable()
+					if canManageDir {
+						if st.ConfiguredLaunchDir != "" {
+							ui.Text(c, "启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)).
+								FontSize(11.5).TextColor(p.TextMuted).Selectable()
+						} else {
+							ui.Text(c, "更改目录后会自动迁移配置，并在后续启动时生效。").
+								FontSize(11.5).TextColor(p.TextMuted)
+						}
 					} else {
-						ui.Text(c, "更改目录后会自动迁移配置，并在后续启动时生效。").
+						ui.Text(c, "配置、书签与身份均保存在应用私有目录中。").
 							FontSize(11.5).TextColor(p.TextMuted)
 					}
 				})
 				ui.Divider(c)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Gap(2).Grow(1).Children(func() {
+					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 						ui.Text(c, "恢复默认设置").FontSize(13.5).FontWeight(500).TextColor(p.Text)
-						ui.Text(c, "重置音频参数、界面外观与快捷键，不会删除你的身份与书签").FontSize(12).TextColor(p.TextMuted)
+						resetDesc := "重置音频参数、界面外观与快捷键，不会删除你的身份与书签"
+						if runtime.GOOS == "android" {
+							resetDesc = "重置音频参数与界面外观，不会删除你的身份与书签"
+						}
+						ui.Text(c, resetDesc).FontSize(12).TextColor(p.TextMuted)
 					})
 					if ui.Button(c, "恢复默认").Height(32).Clicked() {
 						st.DeleteConfirm = store.DeleteConfirmState{
@@ -189,8 +252,8 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, "下载加速地址（可选）").FontSize(13).FontWeight(500).TextColor(p.Text)
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).MinWidth(180).Children(func() {
 							ui.TextInput(c, &st.UpdateMirrorInput).
 								Placeholder("留空则自动使用系统代理或直接连接").
 								WidthPercent(100)
@@ -236,7 +299,7 @@ func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palet
 
 	case store.UpdatePhaseAvailable:
 		ui.Column(c).Gap(8).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "发现新版本 "+u.LatestVersion).FontSize(13.5).Bold().TextColor(p.Text)
 				if u.AssetSize > 0 {
 					ui.Text(c, formatFileSizeMB(u.AssetSize)).FontSize(11.5).TextColor(p.TextMuted).
@@ -252,8 +315,11 @@ func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palet
 					Padding(10, 12).Radius(8).Background(p.Elevated).Border(1, p.BorderSubtle)
 			}
 			if !u.CanSelfUpdate {
-				ui.Text(c, "当前目录不支持应用内直接替换，请前往发布页手动下载替换。").
-					FontSize(12).TextColor(p.TextMuted)
+				hint := "当前目录不支持应用内直接替换，请前往发布页手动下载替换。"
+				if runtime.GOOS == "android" {
+					hint = "请前往发布页下载新版安装包并覆盖安装。"
+				}
+				ui.Text(c, hint).FontSize(12).TextColor(p.TextMuted)
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if u.CanSelfUpdate {
@@ -342,7 +408,7 @@ func formatFileSizeMB(bytes int64) string {
 
 func prefSwitchRow(c *ui.Context, p *theme.Palette, title, subtitle string, val *bool, onChanged func()) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Gap(2).Grow(1).Children(func() {
+		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 			ui.Text(c, title).FontSize(13.5).FontWeight(500).TextColor(p.Text)
 			ui.Text(c, subtitle).FontSize(12).TextColor(p.TextMuted)
 		})
@@ -354,7 +420,7 @@ func prefSwitchRow(c *ui.Context, p *theme.Palette, title, subtitle string, val 
 
 func hotkeyRow(c *ui.Context, st *store.AppStore, p *theme.Palette, kind, label, current string, allowMouseSide bool) {
 	recording := st.RecordingHotkey == kind
-	ui.Row(c.Key("hk-" + kind)).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("hk-" + kind)).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(13).TextColor(p.TextSecondary).Grow(1)
 		if allowMouseSide {
 			if ui.Button(c, "CapsLock").Height(28).Tooltip("设为大小写切换键").Clicked() {
