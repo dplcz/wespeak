@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -296,4 +297,121 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	tester.Frame()
 	assertWithinWidth(t, tester, "新建身份", 360)
 	st.IdentityCreateModal.Open = false
+}
+
+func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:          t.TempDir(),
+		DeviceManager:      ts3mock.NewAudioDeviceManager(),
+		AudioLevelInterval: 20 * time.Millisecond,
+		ServerStatsTTL:     -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	var uiMu sync.Mutex
+	st := store.NewAppStore(app)
+	t.Cleanup(func() { st.Shutdown() })
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	st.Bootstrap()
+
+	bridge := store.NewEventBridge(st)
+	bridge.Start()
+	defer bridge.Stop()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			uiMu.Lock()
+			ok := cond()
+			uiMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s", desc)
+	}
+
+	uiMu.Lock()
+	st.QuickConnect.Address = srv.Addr()
+	st.QuickConnect.Nickname = "PhoneUser"
+	st.QuickConnect.AutoReconnect = false
+	st.ConnectQuick()
+	uiMu.Unlock()
+	waitUntil("initial connection", func() bool {
+		return st.IsConnected() && st.ActiveSessionID != ""
+	})
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		AppView(c, st)
+	}, 360, 780)
+	tester.Frame()
+
+	uiMu.Lock()
+	sessID := st.ActiveSessionID
+	uiMu.Unlock()
+
+	if _, ok := tester.Find("断开当前连接"); !ok {
+		t.Fatalf("expected connected phone header to expose disconnect button")
+	}
+	if _, ok := tester.Find("重新连接"); ok {
+		t.Fatalf("did not expect reconnect button while connected")
+	}
+
+	// Tap disconnect in the phone channel tree header.
+	if err := tester.Click("断开当前连接"); err != nil {
+		t.Fatalf("click disconnect: %v", err)
+	}
+	waitUntil("manual disconnect retains session", func() bool {
+		return st.HasSelectedSession() && !st.IsConnected() && st.ActiveSessionID == sessID
+	})
+	tester.Frame()
+
+	recRect := assertWithinWidth(t, tester, "重新连接", 360)
+	if recRect.W <= 0 || recRect.H <= 0 {
+		t.Fatalf("expected visible reconnect icon button, got rect=%+v", recRect)
+	}
+	if _, ok := tester.Find("断开当前连接"); ok {
+		t.Fatalf("expected disconnect button to be replaced by reconnect button when disconnected")
+	}
+
+	// Tap reconnect directly from the header icon button.
+	if err := tester.Click("重新连接"); err != nil {
+		t.Fatalf("click reconnect: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("正在连接…"); !ok {
+		uiMu.Lock()
+		sess := st.Session()
+		state, connecting := sess.State, sess.Connecting
+		uiMu.Unlock()
+		if state != service.ConnectionStateConnected {
+			t.Fatalf("expected connecting button immediately after click, state=%q connecting=%v", state, connecting)
+		}
+	}
+
+	waitUntil("reconnected via header button", func() bool {
+		return st.IsConnected() && st.ActiveSessionID != ""
+	})
+	tester.Frame()
+
+	if _, ok := tester.Find("断开当前连接"); !ok {
+		t.Fatalf("expected reconnect button to switch back to disconnect after reconnecting")
+	}
+	if _, ok := tester.Find("重新连接"); ok {
+		t.Fatalf("did not expect reconnect button after reconnecting")
+	}
 }

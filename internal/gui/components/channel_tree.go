@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -65,7 +66,10 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 	}
 
 	isConnected := sess.State == service.ConnectionStateConnected
+	isConnecting := sess.Connecting || sess.State == service.ConnectionStateConnecting
 	canDisconnect := isConnected || sess.State == service.ConnectionStateReconnecting
+	mobileReconnectToggle := st.PhoneMode || runtime.GOOS == "android"
+	canReconnect := mobileReconnectToggle && !canDisconnect && !isConnecting && sess.SessionID != ""
 
 	hdr := ui.Row(c).Padding(10, 10, 10, 12).Gap(6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Cursor(ui.CursorPointer)
@@ -137,26 +141,47 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 				st.ToggleCurrentServerBookmark()
 			}
 
-			discTip := "断开当前连接"
-			if !canDisconnect {
-				discTip = "当前已断开"
-			}
-			discBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
-				Disabled(!canDisconnect).Tooltip(discTip).Label("断开当前连接")
-			discIconColor := p.TextMuted.Alpha(0.45)
-			if canDisconnect {
-				discBtn.Cursor(ui.CursorPointer)
-				discIconColor = p.TextSecondary
-				if discBtn.Hovered() {
-					discBtn.Background(p.DangerSoft)
-					discIconColor = p.Danger
+			switch {
+			case canReconnect:
+				recBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
+					Cursor(ui.CursorPointer).Background(p.AccentSoft).Tooltip("重新连接").Label("重新连接")
+				if recBtn.Hovered() {
+					recBtn.Border(1, p.Accent.Alpha(0.4))
 				}
-			}
-			discBtn.Children(func() {
-				ui.Icon(c, theme.IconDisconnect).Size(14, 14).TextColor(discIconColor)
-			})
-			if canDisconnect && discBtn.Clicked() {
-				st.DisconnectSessionTab(sess.SessionID)
+				recBtn.Children(func() {
+					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.Accent)
+				})
+				if recBtn.Clicked() {
+					st.ReconnectSessionTab(sess.SessionID)
+				}
+			case mobileReconnectToggle && isConnecting:
+				connBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
+					Disabled(true).Tooltip("正在连接…").Label("正在连接…")
+				connBtn.Children(func() {
+					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.TextMuted.Alpha(0.45))
+				})
+			default:
+				discTip := "断开当前连接"
+				if !canDisconnect {
+					discTip = "当前已断开"
+				}
+				discBtn := ui.ButtonBase(c.Key("hdr-disconnect")).Size(btnSize, btnSize).Radius(6).Center().
+					Disabled(!canDisconnect).Tooltip(discTip).Label("断开当前连接")
+				discIconColor := p.TextMuted.Alpha(0.45)
+				if canDisconnect {
+					discBtn.Cursor(ui.CursorPointer)
+					discIconColor = p.TextSecondary
+					if discBtn.Hovered() {
+						discBtn.Background(p.DangerSoft)
+						discIconColor = p.Danger
+					}
+				}
+				discBtn.Children(func() {
+					ui.Icon(c, theme.IconDisconnect).Size(14, 14).TextColor(discIconColor)
+				})
+				if canDisconnect && discBtn.Clicked() {
+					st.DisconnectSessionTab(sess.SessionID)
+				}
 			}
 		})
 	})
