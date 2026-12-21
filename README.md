@@ -220,7 +220,7 @@ wespeak/
 | **交互式终端 (`cmd/ts3cli`)** | ✅ 完整支持 | ✅ 完整支持 | ✅ 完整支持 | — | 桌面三端随 Release 发布 |
 | **实时音频采集与播放 (`voice/audio`)** | ✅ WASAPI | ✅ PulseAudio / PipeWire | 🟡 Core Audio | 🟡 AAudio | Linux 主流程已实机通过；macOS 由 CI BlackHole/离线渲染验证，Android 启用硬件 AEC/NS 并默认关闭软件 RNNoise，均待真机确认 |
 | **手机蓝牙音频接收 (`voice/btaudio`)** | ✅ WinRT A2DP Sink | 🟡 依赖 BlueZ 和系统接收端 | 暂不支持 | 不适用 | Linux 由私有 D-Bus 模拟验证，真实媒体播放待补充；无声路由唤醒仅适用于 Windows |
-| **原生客户端界面** | ✅ Windows 单文件 | ✅ GTK 3 (`tar.gz`) | 🟡 `.app`（临时签名） | 🟡 APK（预览） | 三桌面端由 Release 流水线自动构建；Android APK 当前由 CI `android-build` 产出（Phase A4 待接入签名发布） |
+| **原生客户端界面** | ✅ Windows 单文件 | ✅ GTK 3 (`tar.gz`) | 🟡 `.app`（临时签名） | 🟡 APK（预览） | 四端均由 Release 流水线自动构建（Android 预览版暂使用 debug 签名，Phase A4 待接入正式 Keystore 签名） |
 | **全局按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘和鼠标侧键 | ✅ X11 / 🟡 Wayland 授权快捷键 | 🟡 Quartz | 不适用 | 同时用于密语；Wayland 鼠标侧键仅窗口内可用；Android 端已移除 PTT 热键 |
 | **后台保活与诊断日志** | 系统托盘 | 系统托盘 | 系统托盘 | 🟡 前台服务 + `.log` 导出 | Android 含 `WeSpeakCallService` 通知栏、`QuickDisconnect`、轮转/崩溃日志与退出原因采集（待真机验收） |
 
@@ -236,7 +236,7 @@ wespeak/
 * **近期计划（`未完成`）**：
   * **Linux 回环测试稳定性 (`BUG-001`)**：优化 `TestPulseLoopback` 偶发初始化超时（增加阶段/状态码日志、放宽超时及 CI `pactl info` 就绪检查）。
   * **在线兑换权限密钥 (`FEAT-001`)**：接入 `tokenuse` / `privilegekeyuse` 与服务端请求密钥弹窗提示。
-  * **签名与跨平台更新 (`TASK-003` / `TASK-004` / Android Phase A4)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Release Keystore 签名并纳入发布流水线。
+  * **签名与跨平台更新 (`TASK-003` / `TASK-004` / Android Phase A4)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Release Keystore 正式签名（及可选纳入 `latest.json`）。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
   * **体积与编译边界优化 (`TASK-007` ~ `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），收紧 `cmd/ts3android` 对 `internal/gui/desktop` 及辅助测试文件的编译边界；整理 `docs/DEVELOPMENT_PLAN.md` 过时提示音待办（`TASK-002`）。
 * **远期规划（`已搁置`）**：M7 扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
@@ -246,9 +246,9 @@ wespeak/
 ## ⚡ 快速开始
 
 ### 直接下载预编译版本
-* 前往本仓库 **Releases** 页面获取桌面端预编译包（`v0.2.0-rc.x` 起包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz` 及三平台 `ts3cli` 归档包）；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
+* 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 预览包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
 * macOS 临时签名包首次打开若遇拦截提示，请测试者执行：`xattr -cr /Applications/WeSpeak.app`。
-* Android `arm64` 预览版 APK 暂未纳入 Release 自动发布，可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact（待 Phase A4 接入签名发布）。
+* Android 预览版 APK 当前使用 debug 密钥签名（Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）

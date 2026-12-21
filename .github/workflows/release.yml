@@ -148,9 +148,83 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  build-android:
+    name: Build Android APK (arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('cmd/ts3android/mygo.json', 'go.mod') }}
+          restore-keys: gradle-android-
+
+      - name: Ensure Android SDK 36 and NDK are available
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk" ]; then
+            echo "ANDROID_HOME is not set on runner" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          sdkmgr="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmgr" --licenses >/dev/null || true
+          ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$ndk" ]; then
+            "$sdkmgr" "ndk;28.2.13676358"
+            ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ ! -d "$sdk/platforms/android-36" ]; then
+            "$sdkmgr" "platforms;android-36"
+          fi
+          if [ ! -d "$sdk/build-tools/36.0.0" ]; then
+            "$sdkmgr" "build-tools;36.0.0"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+
+      - name: Build Android APK (mygo v0.11.1)
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release
+          sh scripts/build-android.sh arm64
+          set -- cmd/ts3android/dist/android/*.apk
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly 1 APK under cmd/ts3android/dist/android, found $#" >&2
+            exit 1
+          fi
+          cp "$1" "release/WeSpeak-${VERSION}-android-arm64.apk"
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release/*
+          if-no-files-found: error
+
   publish:
     name: Sign Manifest & Publish Release
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-windows, build-macos, build-linux, build-android]
     permissions:
       contents: write
     runs-on: windows-latest
