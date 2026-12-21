@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"os"
 	"runtime/debug"
 	"sync"
 
@@ -47,6 +48,7 @@ func main() {
 			st.OnThemeDirty = nil
 			st.NotifyDesktop = nil
 			st.OpenFileDialog = nil
+			st.SaveDataDialog = nil
 			st.OpenExternalURL = nil
 			clearAndroidBridge()
 			st.Shutdown()
@@ -115,9 +117,8 @@ func main() {
 			}).Show()
 		}
 		// Dialog.Open returns a readable temp copy of the picked document on Android,
-		// so importing .ini identities works directly. SaveFileDialog is intentionally
-		// left nil in Phase A1 because Android Dialog.Save only yields a cache file
-		// until export is wired to Dialog.SaveData / SaveCopy in Phase A3.
+		// so importing .ini identities works directly. SaveDataDialog writes a temp
+		// file and hands it to Dialog.SaveCopy (Android SAF ACTION_CREATE_DOCUMENT).
 		st.OpenFileDialog = func(title string, exts []string) (string, error) {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent: win,
@@ -130,6 +131,22 @@ func main() {
 				return "", err
 			}
 			return paths[0], nil
+		}
+		st.SaveDataDialog = func(_ string, defaultName string, data []byte, _ []string) (string, error) {
+			tmp, err := os.CreateTemp("", "wespeak-export-*.ini")
+			if err != nil {
+				return "", err
+			}
+			tmpPath := tmp.Name()
+			defer os.Remove(tmpPath)
+			if _, err := tmp.Write(data); err != nil {
+				_ = tmp.Close()
+				return "", err
+			}
+			if err := tmp.Close(); err != nil {
+				return "", err
+			}
+			return mygo.Dialog.SaveCopy(tmpPath, defaultName)
 		}
 		st.OpenExternalURL = func(rawURL string) {
 			if rawURL == "" {

@@ -415,3 +415,121 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		t.Fatalf("did not expect reconnect button after reconnecting")
 	}
 }
+
+func TestHandlePhoneBackPriority(t *testing.T) {
+	st := newMobileTestStore(t, true)
+	st.PhoneMode = true
+	st.ActivePage = store.PageSettings
+	st.MobileAudioReturnPage = store.PageSettings
+	st.MobileSessionSheetOpen = true
+	st.NetPopoverOpen = true
+	st.QuickAudioPopoverOpen = true
+	st.MobileInspectorOpen = true
+	st.QuickConnectModalOpen = true
+	st.Palette.Open = true
+
+	// 1. Overlays close before any navigation.
+	for _, want := range []string{"palette", "quickconnect", "inspector", "quickaudio", "net", "session"} {
+		if !handlePhoneBack(st) {
+			t.Fatalf("expected back to consume %s overlay", want)
+		}
+		if st.ActivePage != store.PageSettings {
+			t.Fatalf("closing %s overlay changed ActivePage to %q", want, st.ActivePage)
+		}
+	}
+
+	// 2. Audio subpage returns to caller page.
+	st.ActivePage = store.PageAudio
+	if !handlePhoneBack(st) || st.ActivePage != store.PageSettings {
+		t.Fatalf("expected back from PageAudio to return to PageSettings, got %q", st.ActivePage)
+	}
+
+	// 3. Identity detail exits to identity list before leaving the tab.
+	st.ActivePage = store.PageIdentities
+	st.MobileIdentityEditing = true
+	if !handlePhoneBack(st) || st.MobileIdentityEditing || st.ActivePage != store.PageIdentities {
+		t.Fatalf("expected back from identity editor to return to list, editing=%v page=%q", st.MobileIdentityEditing, st.ActivePage)
+	}
+
+	// 4. Primary non-workspace tab returns to Workspace.
+	if !handlePhoneBack(st) || st.ActivePage != store.PageWorkspace {
+		t.Fatalf("expected back from PageIdentities to return to PageWorkspace, got %q", st.ActivePage)
+	}
+
+	// 5. Chat tab inside connected workspace returns to Channels tab.
+	st.MobileWorkspaceTab = store.MobileTabChat
+	if !handlePhoneBack(st) || st.MobileWorkspaceTab != store.MobileTabChannels {
+		t.Fatalf("expected back from chat tab to switch to channels tab, got %v", st.MobileWorkspaceTab)
+	}
+
+	// 6. Root Workspace with nothing open returns false so Android calls moveTaskToBack(true).
+	if handlePhoneBack(st) {
+		t.Fatal("expected back on root workspace tab to remain unhandled for background keep-alive")
+	}
+}
+
+func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
+	st := newMobileTestStore(t, false)
+	if len(st.Identities) == 0 {
+		t.Fatal("expected seeded identity")
+	}
+	id := st.Identities[0]
+
+	var uiMu sync.Mutex
+	var gotName string
+	var gotBytes []byte
+	var exportedToast bool
+	st.Dispatch = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+		for _, toast := range st.PendingToasts {
+			if toast.Type == "success" && toast.Title == "身份文件已导出" {
+				exportedToast = true
+			}
+		}
+	}
+	st.SaveFileDialog = nil
+	st.SaveDataDialog = func(_ string, defaultName string, data []byte, _ []string) (string, error) {
+		uiMu.Lock()
+		gotName = defaultName
+		gotBytes = append([]byte(nil), data...)
+		uiMu.Unlock()
+		return "content://mock/exported.ini", nil
+	}
+
+	// Verify mobile identity detail exposes export button when only SaveDataDialog is set.
+	st.ActivePage = store.PageIdentities
+	st.SelectIdentity(id.ID)
+	st.MobileIdentityEditing = true
+	tester := ui.NewTester(func(c *ui.Context) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		AppView(c, st)
+	}, 390, 844)
+	tester.Frame()
+	assertWithinWidth(t, tester, "导出 .ini", 390)
+
+	st.ExportIdentityINIToDialog(id)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		uiMu.Lock()
+		ok := exportedToast
+		uiMu.Unlock()
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for SaveDataDialog export")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if gotName != id.Name+".ini" {
+		t.Fatalf("expected default filename %q, got %q", id.Name+".ini", gotName)
+	}
+	if len(gotBytes) == 0 {
+		t.Fatal("expected exported .ini bytes to be non-empty")
+	}
+}

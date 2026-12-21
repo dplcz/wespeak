@@ -78,7 +78,7 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 			settingsCard(c, p, "音频设置", func() {
 				audioDesc := "配置输入输出设备、语音检测、降噪强度、本地试麦与手机蓝牙音频"
 				if runtime.GOOS == "android" {
-					audioDesc = "配置声音设备、开麦方式、智能降噪与本地试麦"
+					audioDesc = "配置开麦方式、智能降噪与本地试麦"
 				}
 				audioBtnLabel := "打开音频设置"
 				if st.PhoneMode {
@@ -157,52 +157,54 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 			// Data & reset card
 			settingsCard(c, p, "数据与重置", func() {
-				canManageDir := st.OpenDirDialog != nil || st.OpenFolder != nil
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-							ui.Text(c, "本地配置与身份目录").FontSize(13.5).FontWeight(500).TextColor(p.Text)
-							ui.Text(c, st.App.ConfigDir()).FontSize(12).TextColor(p.TextMuted).SingleLine().Selectable()
+				if runtime.GOOS != "android" {
+					canManageDir := st.OpenDirDialog != nil || st.OpenFolder != nil
+					ui.Column(c).Gap(6).Children(func() {
+						ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+								ui.Text(c, "本地配置与身份目录").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+								ui.Text(c, st.App.ConfigDir()).FontSize(12).TextColor(p.TextMuted).SingleLine().Selectable()
+							})
+							if canManageDir {
+								ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+									if st.OpenDirDialog != nil {
+										if ui.Button(c, "更改目录").Height(32).Clicked() {
+											st.ChangeConfigDirFromDialog()
+										}
+									}
+									if st.ConfiguredLaunchDir != "" {
+										if ui.Button(c, "恢复默认").Height(32).Tooltip("恢复为默认 AppData 目录").Clicked() {
+											st.ResetConfigDirToDefault()
+										}
+									}
+									if st.OpenFolder != nil {
+										if ui.Button(c, "打开目录").Height(32).Clicked() {
+											st.OpenFolder(st.App.ConfigDir())
+										}
+									}
+								})
+							} else {
+								if ui.Button(c, "复制路径").Height(30).Clicked() {
+									c.WriteClipboard(st.App.ConfigDir())
+									st.PushToast(store.ToastNotice{Title: "已复制配置目录路径", Type: "info"})
+								}
+							}
 						})
 						if canManageDir {
-							ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-								if st.OpenDirDialog != nil {
-									if ui.Button(c, "更改目录").Height(32).Clicked() {
-										st.ChangeConfigDirFromDialog()
-									}
-								}
-								if st.ConfiguredLaunchDir != "" {
-									if ui.Button(c, "恢复默认").Height(32).Tooltip("恢复为默认 AppData 目录").Clicked() {
-										st.ResetConfigDirToDefault()
-									}
-								}
-								if st.OpenFolder != nil {
-									if ui.Button(c, "打开目录").Height(32).Clicked() {
-										st.OpenFolder(st.App.ConfigDir())
-									}
-								}
-							})
-						} else {
-							if ui.Button(c, "复制路径").Height(30).Clicked() {
-								c.WriteClipboard(st.App.ConfigDir())
-								st.PushToast(store.ToastNotice{Title: "已复制配置目录路径", Type: "info"})
+							if st.ConfiguredLaunchDir != "" {
+								ui.Text(c, "启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)).
+									FontSize(11.5).TextColor(p.TextMuted).Selectable()
+							} else {
+								ui.Text(c, "更改目录后会自动迁移配置，并在后续启动时生效。").
+									FontSize(11.5).TextColor(p.TextMuted)
 							}
-						}
-					})
-					if canManageDir {
-						if st.ConfiguredLaunchDir != "" {
-							ui.Text(c, "启动参数："+store.LaunchArgsForDir(st.ConfiguredLaunchDir)).
-								FontSize(11.5).TextColor(p.TextMuted).Selectable()
 						} else {
-							ui.Text(c, "更改目录后会自动迁移配置，并在后续启动时生效。").
+							ui.Text(c, "配置、书签与身份均保存在应用私有目录中。").
 								FontSize(11.5).TextColor(p.TextMuted)
 						}
-					} else {
-						ui.Text(c, "配置、书签与身份均保存在应用私有目录中。").
-							FontSize(11.5).TextColor(p.TextMuted)
-					}
-				})
-				ui.Divider(c)
+					})
+					ui.Divider(c)
+				}
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 						ui.Text(c, "恢复默认设置").FontSize(13.5).FontWeight(500).TextColor(p.Text)
@@ -213,10 +215,14 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 						ui.Text(c, resetDesc).FontSize(12).TextColor(p.TextMuted)
 					})
 					if ui.Button(c, "恢复默认").Height(32).Clicked() {
+						resetMsg := "将重置音频设置、外观偏好与快捷键配置，已保存的身份与书签不受影响。"
+						if runtime.GOOS == "android" {
+							resetMsg = "将重置音频设置与外观偏好，已保存的身份与书签不受影响。"
+						}
 						st.DeleteConfirm = store.DeleteConfirmState{
 							Open:    true,
 							Title:   "恢复默认设置？",
-							Message: "将重置音频设置、外观偏好与快捷键配置，已保存的身份与书签不受影响。",
+							Message: resetMsg,
 							Confirm: "恢复默认",
 							OnOK:    func() { st.ResetAllSettings() },
 						}

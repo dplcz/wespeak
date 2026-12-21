@@ -2032,9 +2032,10 @@ func (s *AppStore) ImportIdentityINIFromDialog() {
 	}()
 }
 
-// ExportIdentityINIToDialog exports the selected identity to a .ini file via native save dialog.
+// ExportIdentityINIToDialog exports the selected identity to a .ini file via native save dialog
+// (or SaveDataDialog / SAF copy on mobile platforms without direct filesystem write paths).
 func (s *AppStore) ExportIdentityINIToDialog(id service.IdentityDTO) {
-	if s.SaveFileDialog == nil {
+	if s.SaveDataDialog == nil && s.SaveFileDialog == nil {
 		return
 	}
 	go func() {
@@ -2042,14 +2043,31 @@ func (s *AppStore) ExportIdentityINIToDialog(id service.IdentityDTO) {
 		if defaultName == "" {
 			defaultName = "identity"
 		}
-		path, err := s.SaveFileDialog("导出身份文件", defaultName+".ini", []string{"ini"})
-		if err != nil || path == "" {
-			return
+		fileName := defaultName + ".ini"
+		var err error
+		if s.SaveDataDialog != nil {
+			var exp service.ExportIdentityINIResp
+			exp, err = s.App.Identity.ExportINI(context.Background(), service.ExportIdentityINIReq{
+				IDOrName: id.ID,
+			})
+			if err == nil {
+				var saved string
+				saved, err = s.SaveDataDialog("导出身份文件", fileName, []byte(exp.Content), []string{"ini"})
+				if err == nil && saved == "" {
+					return
+				}
+			}
+		} else {
+			var path string
+			path, err = s.SaveFileDialog("导出身份文件", fileName, []string{"ini"})
+			if err != nil || path == "" {
+				return
+			}
+			_, err = s.App.Identity.ExportINI(context.Background(), service.ExportIdentityINIReq{
+				IDOrName: id.ID,
+				FilePath: path,
+			})
 		}
-		_, err = s.App.Identity.ExportINI(context.Background(), service.ExportIdentityINIReq{
-			IDOrName: id.ID,
-			FilePath: path,
-		})
 		s.DispatchUI(func() {
 			if err != nil {
 				s.PushErrorToast(err)

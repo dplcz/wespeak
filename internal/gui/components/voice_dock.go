@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"math"
+	"runtime"
 
 	"github.com/egoist/mygo/ui"
 
@@ -180,6 +181,9 @@ func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 			ui.Text(c, "智能降噪").FontSize(12.5).TextColor(p.TextSecondary)
 			tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
 			idx := 2
+			if runtime.GOOS == "android" {
+				idx = 0
+			}
 			for i, t := range tiers {
 				if vs.NoiseSuppression == t {
 					idx = i
@@ -190,19 +194,21 @@ func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 			}
 		})
 
-		// Quick whisper action
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-			if vs.WhisperTarget != nil {
-				if ui.Button(c, "清除").Height(26).Clicked() {
-					st.ClearWhisper()
+		// Quick whisper action (desktop-only; triggered by hold hotkey)
+		if runtime.GOOS != "android" {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+				if vs.WhisperTarget != nil {
+					if ui.Button(c, "清除").Height(26).Clicked() {
+						st.ClearWhisper()
+					}
 				}
-			}
-			if ui.Button(c, "选择对象").Height(26).Clicked() {
-				st.QuickAudioPopoverOpen = false
-				st.WhisperModal.Open = true
-			}
-		})
+				if ui.Button(c, "选择对象").Height(26).Clicked() {
+					st.QuickAudioPopoverOpen = false
+					st.WhisperModal.Open = true
+				}
+			})
+		}
 
 		ui.Divider(c)
 		if ui.Button(c, "打开完整音频设置").WidthPercent(100).Clicked() {

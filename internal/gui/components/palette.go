@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -102,12 +103,18 @@ func buildPaletteItems(st *store.AppStore) []command.Item {
 	)
 
 	// Navigation & Appearance
+	settingsDetail := "外观、托盘与快捷键"
+	settingsKeywords := "settings 设置 外观 快捷键"
+	if runtime.GOOS == "android" {
+		settingsDetail = "外观、提示音与更新"
+		settingsKeywords = "settings 设置 外观 提示音 更新"
+	}
 	items = append(items,
 		command.Item{ID: "nav:workspace", Title: "切换到：通话工作区", Detail: "主页面", Keywords: "workspace home 通话 主页"},
 		command.Item{ID: "nav:bookmarks", Title: "切换到：服务器书签", Detail: "管理常用服务器", Keywords: "bookmarks 书签"},
 		command.Item{ID: "nav:identities", Title: "切换到：身份管理", Detail: "导入导出与提升安全等级", Keywords: "identity 身份 安全等级"},
 		command.Item{ID: "nav:audio", Title: "切换到：音频设置", Detail: "试麦、开麦方式与降噪", Keywords: "audio mic 音频 试麦 麦克风"},
-		command.Item{ID: "nav:settings", Title: "切换到：通用设置", Detail: "外观、托盘与快捷键", Keywords: "settings 设置 外观 快捷键"},
+		command.Item{ID: "nav:settings", Title: "切换到：通用设置", Detail: settingsDetail, Keywords: settingsKeywords},
 		command.Item{ID: "theme:dark", Title: "外观：深色模式", Detail: "切换界面主题", Keywords: "theme dark 深色 暗黑"},
 		command.Item{ID: "theme:light", Title: "外观：浅色模式", Detail: "切换界面主题", Keywords: "theme light 浅色 明亮"},
 		command.Item{ID: "theme:system", Title: "外观：跟随系统", Detail: "自动适配系统深浅色", Keywords: "theme system 跟随 系统"},

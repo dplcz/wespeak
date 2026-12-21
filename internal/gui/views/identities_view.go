@@ -31,7 +31,7 @@ func IdentitiesView(c *ui.Context, st *store.AppStore) {
 			if ui.Button(c, "导入 .ini").Clicked() {
 				st.ImportIdentityINIFromDialog()
 			}
-			if sel, ok := selectedIdentity(st); ok && st.SaveFileDialog != nil {
+			if sel, ok := selectedIdentity(st); ok && (st.SaveFileDialog != nil || st.SaveDataDialog != nil) {
 				if ui.Button(c, "导出 .ini").Clicked() {
 					st.ExportIdentityINIToDialog(sel)
 				}
@@ -207,7 +207,7 @@ func renderIdentityDetailCards(c *ui.Context, st *store.AppStore, p *theme.Palet
 					st.SetDefaultIdentity(sel.ID)
 				}
 			}
-			if phone && st.SaveFileDialog != nil {
+			if phone && (st.SaveFileDialog != nil || st.SaveDataDialog != nil) {
 				if ui.Button(c, "导出 .ini").Height(32).Clicked() {
 					st.ExportIdentityINIToDialog(sel)
 				}

@@ -25,7 +25,7 @@ func AppView(c *ui.Context, st *store.AppStore) {
 	c.SetMenuPresentation(ui.PopoverMenus)
 
 	w, _ := c.Size()
-	st.PhoneMode = w > 0 && w < phoneBreakpoint
+	st.PhoneMode = runtime.GOOS == "android" || (w > 0 && w < phoneBreakpoint)
 	st.CompactMode = w > 0 && w < compactBreakpoint
 	st.WindowActive = c.WindowActive()
 	st.SetWindowVisible(!c.WindowHidden())
@@ -48,7 +48,9 @@ func AppView(c *ui.Context, st *store.AppStore) {
 
 	// Sample holds before shortcut recording can consume a key and clear its mode.
 	st.Typing = c.FocusTakesText()
-	pollFocusedHoldKeys(c, st)
+	if runtime.GOOS != "android" {
+		pollFocusedHoldKeys(c, st)
+	}
 	handleWindowKeys(c, st)
 
 	// 4. Compose responsive shell:
@@ -96,8 +98,8 @@ func renderActivePage(c *ui.Context, st *store.AppStore) {
 }
 
 func handleWindowKeys(c *ui.Context, st *store.AppStore) {
-	// Interactive hotkey recording
-	if st.RecordingHotkey != "" {
+	// Interactive hotkey recording (desktop only)
+	if runtime.GOOS != "android" && st.RecordingHotkey != "" {
 		if c.Shortcut(0, ui.KeyEscape) {
 			st.CancelHotkeyRecording()
 			return
@@ -112,26 +114,17 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 		return
 	}
 
-	// Phone back navigation (Android Back / Escape when no modal or sheet is open)
-	if st.PhoneMode && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
-		switch {
-		case st.ActivePage == store.PageAudio:
-			ret := st.MobileAudioReturnPage
-			if ret == "" || ret == store.PageAudio {
-				ret = store.PageSettings
-			}
-			st.Navigate(ret)
-			return
-		case st.ActivePage == store.PageIdentities && st.MobileIdentityEditing:
-			st.MobileIdentityEditing = false
-			return
-		case st.ActivePage == store.PageWorkspace && st.MobileWorkspaceTab == store.MobileTabChat && (st.IsSessionActive() || st.HasSelectedSession()):
-			st.MobileWorkspaceTab = store.MobileTabChannels
-			return
-		case st.ActivePage != store.PageWorkspace:
-			st.Navigate(store.PageWorkspace)
+	// Phone back navigation (Android Back / Escape):
+	// close overlays -> exit secondary page -> return to call tab -> leave unhandled so Android calls moveTaskToBack(true).
+	if st.PhoneMode {
+		backPressed := c.Shortcut(0, ui.KeyBack) || (!c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape))
+		if backPressed && handlePhoneBack(st) {
 			return
 		}
+	}
+
+	if runtime.GOOS == "android" {
+		return
 	}
 
 	// Ctrl+K / Cmd+K opens quick command palette
@@ -249,4 +242,70 @@ func holdKeyHint(st *store.AppStore, includeWhisper bool) string {
 		hints = append(hints, "后台使用需在系统设置的“隐私与安全性”中允许输入监控。")
 	}
 	return strings.Join(hints, " ")
+}
+
+// handlePhoneBack consumes one Android/phone back press in priority order:
+// open overlay/sheet/modal -> secondary page -> Workspace root tab.
+// Returns false on the root Workspace tab with nothing open so Android keeps the
+// app and call foreground service alive via moveTaskToBack(true).
+func handlePhoneBack(st *store.AppStore) bool {
+	switch {
+	case st.Palette.Open:
+		st.Palette.Open = false
+		return true
+	case st.DeleteConfirm.Open:
+		st.DeleteConfirm.Open = false
+		return true
+	case st.QuickConnectModalOpen:
+		st.QuickConnectModalOpen = false
+		return true
+	case st.BookmarkModal.Open:
+		st.BookmarkModal.Open = false
+		return true
+	case st.ChannelPasswordModal.Open:
+		st.ChannelPasswordModal.Open = false
+		return true
+	case st.ProfileModal.Open:
+		st.ProfileModal.Open = false
+		return true
+	case st.PokeModal.Open:
+		st.PokeModal.Open = false
+		return true
+	case st.WhisperModal.Open:
+		st.WhisperModal.Open = false
+		return true
+	case st.IdentityCreateModal.Open:
+		st.IdentityCreateModal.Open = false
+		return true
+	case st.MobileInspectorOpen:
+		st.MobileInspectorOpen = false
+		return true
+	case st.QuickAudioPopoverOpen:
+		st.QuickAudioPopoverOpen = false
+		return true
+	case st.NetPopoverOpen:
+		st.NetPopoverOpen = false
+		return true
+	case st.MobileSessionSheetOpen:
+		st.MobileSessionSheetOpen = false
+		return true
+	case st.ActivePage == store.PageAudio:
+		ret := st.MobileAudioReturnPage
+		if ret == "" || ret == store.PageAudio {
+			ret = store.PageSettings
+		}
+		st.Navigate(ret)
+		return true
+	case st.ActivePage == store.PageIdentities && st.MobileIdentityEditing:
+		st.MobileIdentityEditing = false
+		return true
+	case st.ActivePage == store.PageWorkspace && st.MobileWorkspaceTab == store.MobileTabChat && (st.IsSessionActive() || st.HasSelectedSession()):
+		st.MobileWorkspaceTab = store.MobileTabChannels
+		return true
+	case st.ActivePage != store.PageWorkspace:
+		st.Navigate(store.PageWorkspace)
+		return true
+	default:
+		return false
+	}
 }
