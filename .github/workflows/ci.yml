@@ -128,6 +128,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
           pulseaudio --start --exit-idle-time=-1
+          ready=0
+          for i in $(seq 1 50); do
+            if pactl info >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "PulseAudio failed to become ready within 10s" >&2
+            pactl info >&2 || true
+            exit 1
+          fi
           pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
           WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
 
@@ -228,7 +241,12 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: android
           GOARCH: arm64
-        run: go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/...
+        run: |
+          go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/...
+          if go list -deps ./cmd/ts3android | grep -Eq '^ts3client/internal/gui/desktop(/|$)'; then
+            echo "cmd/ts3android must not depend on ts3client/internal/gui/desktop" >&2
+            exit 1
+          fi
       - name: Ensure Android SDK 36 and NDK are available
         run: |
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
