@@ -52,6 +52,7 @@ func main() {
 
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: resolvedConfigDir,
+		LoadSound: sounds.Load,
 	})
 	if err != nil {
 		log.Fatalf("ts3gui: failed to initialize service app: %v", err)
@@ -188,16 +189,14 @@ func main() {
 			discCancel()
 
 			// Step 2: Play disconnect sound cue and wait for it to finish playing out.
-			if wav := sounds.Bytes(sounds.CueDisconnected); len(wav) > 0 {
-				playCtx, playCancel := context.WithTimeout(context.Background(), 4*time.Second)
-				_, _ = svcApp.AudioDevice.PlaySound(playCtx, service.PlaySoundReq{
-					WAVData:          wav,
-					Volume:           vol,
-					IgnoreOutputMute: true,
-					Wait:             true,
-				})
-				playCancel()
-			}
+			playCtx, playCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			_, _ = svcApp.AudioDevice.PlaySound(playCtx, service.PlaySoundReq{
+				CueName:          string(sounds.CueDisconnected),
+				Volume:           vol,
+				IgnoreOutputMute: true,
+				Wait:             true,
+			})
+			playCancel()
 
 			// Step 3: Release remaining resources and close the window & app on the main thread.
 			mygo.RunOnMain(func() {

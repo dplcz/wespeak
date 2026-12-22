@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"ts3client/internal/gui/sounds"
 	"ts3client/internal/gui/store"
 	"ts3client/internal/gui/theme"
 	"ts3client/internal/gui/views"
@@ -33,6 +34,7 @@ func main() {
 
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: resolvedConfigDir,
+		LoadSound: sounds.Load,
 		Logger:    diag.Logger(),
 	})
 	if err != nil {

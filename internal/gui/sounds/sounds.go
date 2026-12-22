@@ -1,8 +1,12 @@
 package sounds
 
-import "embed"
+import (
+	"embed"
 
-//go:embed assets/*.wav
+	"ts3client/internal/gui/sounds/packed"
+)
+
+//go:embed assets/*.wav.z
 var assetsFS embed.FS
 
 // Cue identifies an embedded official TeamSpeak 3 notification sound effect.
@@ -75,14 +79,19 @@ func AllCues() []Cue {
 	}
 }
 
-// Bytes returns the embedded raw WAV bytes for cue (or nil if unknown).
-func Bytes(cue Cue) []byte {
-	if cue == "" {
-		return nil
-	}
-	b, err := assetsFS.ReadFile("assets/" + string(cue))
+// Load restores a WAV on a player cache miss, off the UI thread.
+func Load(name string) ([]byte, error) {
+	f, err := assetsFS.Open("assets/" + name + ".z")
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return b
+	defer f.Close()
+	return packed.Decode(f)
+}
+
+// Bytes returns the original PCM WAV bytes or nil for an unknown cue.
+// Playback should use CueName so a cached cue does not need decoding again.
+func Bytes(cue Cue) []byte {
+	wav, _ := Load(string(cue))
+	return wav
 }

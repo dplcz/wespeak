@@ -32,6 +32,8 @@ type AppOptions struct {
 	Protector storage.SecretProtector
 	// DeviceManager optionally injects a custom/mock audio.DeviceManager (useful for offline tests).
 	DeviceManager audio.DeviceManager
+	// LoadSound resolves an immutable cue name to WAV bytes on a PCM cache miss.
+	LoadSound func(name string) ([]byte, error)
 	// BluetoothAudioBackend optionally injects a custom/mock btaudio.Backend (useful for offline tests).
 	BluetoothAudioBackend btaudio.Backend
 	// AudioLevelInterval throttles emitted AudioLevelEvent cadence (default 50ms = 20Hz).

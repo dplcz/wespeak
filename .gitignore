@@ -26,7 +26,6 @@ go.work.sum
 # Local sensitive identities / configs / audio dumps
 *.ini
 *.wav
-!internal/gui/sounds/assets/*.wav
 .env
 .env.*
 !.env.example

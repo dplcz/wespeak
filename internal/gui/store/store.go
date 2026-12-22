@@ -869,14 +869,11 @@ func (s *AppStore) playCueInternal(cue sounds.Cue, ignoreOutputMute bool) {
 	if s == nil || s.App == nil || !s.Prefs.EnableSoundEffects || s.Prefs.SoundEffectsVolume <= 0 {
 		return
 	}
-	wav := sounds.Bytes(cue)
-	if len(wav) == 0 {
-		return
-	}
 	vol := s.Prefs.SoundEffectsVolume
+	device := s.App.AudioDevice
 	go func() {
-		_, _ = s.App.AudioDevice.PlaySound(context.Background(), service.PlaySoundReq{
-			WAVData:          wav,
+		_, _ = device.PlaySound(context.Background(), service.PlaySoundReq{
+			CueName:          string(cue),
 			Volume:           vol,
 			IgnoreOutputMute: ignoreOutputMute,
 		})

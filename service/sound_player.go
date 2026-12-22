@@ -26,6 +26,12 @@ const (
 	soundIdleTrimThresholdBytes = 32 * 1024  // release long spoken cues (>32KB) when playback goes idle
 )
 
+// Keep inline data and lazy, app-scoped asset names in separate namespaces.
+type soundCacheKey struct {
+	name string
+	hash uint64
+}
+
 type cachedSoundPCM struct {
 	samples []int16 // 48kHz mono (when mono=true) or stereo interleaved (when mono=false)
 	mono    bool
@@ -57,12 +63,13 @@ func closeCueDone(c *activeSoundCue) {
 type soundPlayer struct {
 	app *App
 
+	loadMu        sync.Mutex // serialize named cue loads without blocking the mixer
 	mu            sync.Mutex
 	closed        bool
 	running       bool
 	deviceDirty   bool
 	cues          []activeSoundCue
-	pcmCache      map[uint64]cachedSoundPCM
+	pcmCache      map[soundCacheKey]cachedSoundPCM
 	pcmCacheBytes int
 	cancelLoop    context.CancelFunc
 	loopDone      chan struct{}
@@ -72,14 +79,18 @@ type soundPlayer struct {
 func newSoundPlayer(app *App) *soundPlayer {
 	return &soundPlayer{
 		app:      app,
-		pcmCache: make(map[uint64]cachedSoundPCM, 16),
+		pcmCache: make(map[soundCacheKey]cachedSoundPCM, 16),
 		wakeCh:   make(chan struct{}, 1),
 	}
 }
 
 func (p *soundPlayer) Play(ctx context.Context, req PlaySoundReq) (PlaySoundResp, error) {
-	if len(req.WAVData) == 0 {
-		return PlaySoundResp{Played: false}, invalidArg("wavData is required")
+	hasData, hasName := len(req.WAVData) != 0, req.CueName != ""
+	if hasData == hasName {
+		return PlaySoundResp{}, invalidArg("provide exactly one of wavData or cueName")
+	}
+	if hasName && p.app.opts.LoadSound == nil {
+		return PlaySoundResp{}, invalidArg("named sounds are not configured")
 	}
 	if p.app.opts.DisablePlayback {
 		return PlaySoundResp{Played: false}, nil
@@ -119,7 +130,7 @@ func (p *soundPlayer) Play(ctx context.Context, req PlaySoundReq) (PlaySoundResp
 		return PlaySoundResp{Played: false}, nil
 	}
 
-	pcm, err := p.decodeCached(req.WAVData)
+	pcm, err := p.decodeCached(req)
 	if err != nil {
 		return PlaySoundResp{Played: false}, invalidArg("invalid wav data: %v", err)
 	}
@@ -208,26 +219,52 @@ func (p *soundPlayer) Close() {
 	}
 }
 
-func (p *soundPlayer) decodeCached(wav []byte) (cachedSoundPCM, error) {
-	h := fnv.New64a()
-	_, _ = h.Write(wav)
-	key := h.Sum64()
-	now := time.Now()
-
+// lookupPCM returns done on a cache hit or when playback has closed.
+func (p *soundPlayer) lookupPCM(key soundCacheKey) (pcm cachedSoundPCM, done bool) {
 	p.mu.Lock()
-	if cached, ok := p.pcmCache[key]; ok {
-		cached.lastUse = now
-		p.pcmCache[key] = cached
-		p.mu.Unlock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return cachedSoundPCM{}, true
+	}
+	pcm, ok := p.pcmCache[key]
+	if ok {
+		pcm.lastUse = time.Now()
+		p.pcmCache[key] = pcm
+	}
+	return pcm, ok
+}
+
+func (p *soundPlayer) decodeCached(req PlaySoundReq) (cachedSoundPCM, error) {
+	key := soundCacheKey{name: req.CueName}
+	if key.name == "" {
+		h := fnv.New64a()
+		_, _ = h.Write(req.WAVData)
+		key.hash = h.Sum64()
+	}
+	if cached, done := p.lookupPCM(key); done {
 		return cached, nil
 	}
-	p.mu.Unlock()
 
+	wav := req.WAVData
+	if key.name != "" {
+		// Serialize only cache misses. Another caller may have loaded this cue
+		// or closed the player while we waited.
+		p.loadMu.Lock()
+		defer p.loadMu.Unlock()
+		if cached, done := p.lookupPCM(key); done {
+			return cached, nil
+		}
+		var err error
+		wav, err = p.app.opts.LoadSound(key.name)
+		if err != nil {
+			return cachedSoundPCM{}, err
+		}
+	}
 	decoded, err := decodeWAVToPCM16(wav)
 	if err != nil {
 		return cachedSoundPCM{}, err
 	}
-	decoded.lastUse = now
+	decoded.lastUse = time.Now()
 	entryBytes := decoded.sizeBytes()
 
 	// Only cache cues that fit within the cache byte budget; oversized clips still play directly.
@@ -251,7 +288,7 @@ func (p *soundPlayer) decodeCached(wav []byte) (cachedSoundPCM, error) {
 
 func (p *soundPlayer) evictOldestCacheEntryLocked() {
 	var (
-		oldestKey uint64
+		oldestKey soundCacheKey
 		oldestAt  time.Time
 		found     bool
 	)
