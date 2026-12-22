@@ -175,7 +175,7 @@ func (s *AudioDeviceService) StopMicTest(_ context.Context, _ StopMicTestReq) (M
 	return s.app.stopMicTest(), nil
 }
 
-// PlaySound decodes and mixes an uncompressed PCM WAV cue onto the user's selected playback device.
+// PlaySound mixes a named cue or a provided PCM WAV onto the selected playback device.
 func (s *AudioDeviceService) PlaySound(ctx context.Context, req PlaySoundReq) (PlaySoundResp, error) {
 	if s.app.soundPlayer == nil {
 		return PlaySoundResp{Played: false}, nil

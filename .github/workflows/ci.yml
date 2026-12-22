@@ -164,8 +164,8 @@ jobs:
           pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
           WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
 
-      - name: Check device startup and cancellation for data races
-        run: CGO_ENABLED=1 go test -race -count=3 -run 'PendingMicTest|PendingCapture|InputSwitchWhileStartingPlayback' ./service ./voice
+      - name: Check device startup, cancellation and sound caching for data races
+        run: CGO_ENABLED=1 go test -race -count=3 -run 'PendingMicTest|PendingCapture|InputSwitchWhileStartingPlayback|CachedCueDoesNotWaitForAnotherLoad|NamedCuesLoadOnlyOnCacheMiss' ./service ./voice
 
   linux-desktop:
     name: Desktop, PipeWire, X11 and BlueZ (Linux)

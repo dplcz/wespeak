@@ -1203,9 +1203,10 @@ type SettingsResp struct {
 
 // --- Sound Cue Playback DTOs ---
 
-// PlaySoundReq plays a short uncompressed PCM WAV notification cue through the output device.
+// PlaySoundReq plays either an inline PCM WAV or a cue from AppOptions.LoadSound.
 type PlaySoundReq struct {
 	WAVData          []byte  `json:"wavData"`
+	CueName          string  `json:"cueName,omitempty"`
 	Volume           float64 `json:"volume,omitempty"`
 	IgnoreOutputMute bool    `json:"ignoreOutputMute,omitempty"`
 	Wait             bool    `json:"wait,omitempty"`

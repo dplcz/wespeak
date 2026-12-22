@@ -56,7 +56,7 @@
 6. **`clientupdate` 实测校验规则**：`client_nickname` 强制要求 3~30 字符且 UTF-8 ≤ 30 字节（否则返回 `1541 parameter_invalid_size`）；`client_talk_request=1` 仅允许在 `channel_needed_talk_power > client_talk_power` 且未获授 `client_is_talker` 的受控频道发起，普通频道下发会返回 `1538 parameter_invalid`（`client_talk_request=0` 可正常撤销）。
 7. **`github.com/moutend/go-wca v0.3.0` Windows COM 实查避坑**：`v0.3.0` 中 `IMMDeviceEnumerator.GetDevice()` 与 `UnregisterEndpointNotificationCallback()` 返回 `E_NOTIMPL`，`AUDCLNT_E_*` 常量缺少高位 `0x88890000`、`IMMDevice.Activate` 误传 `&ctx`、`IMMDevice.GetId` 在失败分支解引用空指针、`PROPVARIANT.String()` 在空值崩溃且自带 `CoTaskMemFree`；`voice/audio/wasapi_windows.go` 已通过安全 VTable 封装与完整 HRESULT 常量彻底规避。
 8. **`ConnectionInfo` 访客权限差异（M5 实测确认）**：在真实 TS3 `3.13.7` 上，默认访客对自身执行 `getconnectioninfo` 可正常收到 `notifyconnectioninfo`（含服务端视角 C2S 丢包率与 `idle_time`），但无权调用 `serverrequestconnectioninfo`（服务端全局统计）；`ConnectionService.GetStats` 已设计为本地实时 `transport` + `voice RX` 指标必返、服务端客户端/全局统计按需 TTL 刷新并优雅降级（不因权限不足导致整体报错）。
-9. **`internal/gui/sounds` 嵌入式提示音 `.wav` 资源（已解决，`TASK-002`）**：`.gitignore` 已添加 `!internal/gui/sounds/assets/*.wav` 例外规则，29 个提示音资源已随仓库版本控制跟踪（后续体积压缩/按平台裁剪另见 `TASK-007`）。
+9. **`internal/gui/sounds` 嵌入式提示音（`TASK-002` / `TASK-007`）**。仓库跟踪 29 个无损压缩的 `assets/*.wav.z`，播放器在解码缓存未命中时恢复 WAV。运行 `go run ./scripts/pack_sounds.go -unpack internal/gui/sounds/assets build/wav` 导出原音，运行 `go run ./scripts/pack_sounds.go build/wav internal/gui/sounds/assets` 重新打包。修改音源后需复核并更新 `sounds_test.go` 中的参考摘要。
 
 ---
 

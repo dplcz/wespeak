@@ -235,6 +235,7 @@ wespeak/
   * **分组、密钥与服务器设置管理 (`FEAT-009`)**：分支 `feat/admin-groups-tokens-server`（`889a2bf`）已完成测试验收，待合入 `main`。
 * **待回归验证（`待测试`）**：
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
+  * **提示音压缩 (`TASK-007`)** 将 29 个 WAV 无损压缩，从 3.96 MiB 减至 2.06 MiB。播放器按需解压并缓存 PCM，待四端回归。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
   * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
 * **近期计划（`未完成`）**：
@@ -242,7 +243,7 @@ wespeak/
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
     * `TASK-004` 已进入待测试阶段。三端签名清单和客户端安装流程已实现，待通过正式发布包验证下载、安装和重启。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
-  * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
+  * **包边界优化 (`TASK-009`)**：清理跨平台辅助/测试文件边界。
 * **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
 
 ---

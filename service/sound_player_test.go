@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/binary"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,7 +108,7 @@ func TestSoundPlayerCacheByteBudgetAndIdleTrim(t *testing.T) {
 		wav := buildTestPCM16MonoWAV(48000, 48000)
 		// Perturb one sample so FNV hash is unique per cue.
 		binary.LittleEndian.PutUint16(wav[44:46], uint16(int16(1000+i)))
-		if _, err := app.soundPlayer.decodeCached(wav); err != nil {
+		if _, err := app.soundPlayer.decodeCached(PlaySoundReq{WAVData: wav}); err != nil {
 			t.Fatalf("decodeCached[%d]: %v", i, err)
 		}
 	}
@@ -122,5 +124,91 @@ func TestSoundPlayerCacheByteBudgetAndIdleTrim(t *testing.T) {
 	}
 	if bytesAfterTrim != 0 {
 		t.Fatalf("expected large (>32KB) cues to be trimmed on idle, remaining=%d", bytesAfterTrim)
+	}
+}
+
+func TestNamedCuesLoadOnlyOnCacheMiss(t *testing.T) {
+	var loads atomic.Int32
+	app := &App{opts: AppOptions{LoadSound: func(name string) ([]byte, error) {
+		loads.Add(1)
+		return buildTestPCM16MonoWAV(48000, 48000), nil
+	}}}
+	p := newSoundPlayer(app)
+	req := PlaySoundReq{CueName: "connected.wav"}
+	var group sync.WaitGroup
+	for range 10 {
+		group.Go(func() {
+			if _, err := p.decodeCached(req); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	if loads.Load() != 1 || p.pcmCacheBytes != 96000 {
+		t.Fatalf("identical burst: loads=%d bytes=%d", loads.Load(), p.pcmCacheBytes)
+	}
+	p.trimLargeCacheEntriesLocked()
+	if _, err := p.decodeCached(req); err != nil || loads.Load() != 2 {
+		t.Fatalf("after idle eviction: loads=%d err=%v", loads.Load(), err)
+	}
+	p.Close()
+	if _, err := p.decodeCached(req); err != nil || loads.Load() != 2 || p.pcmCacheBytes != 0 {
+		t.Fatalf("after Close: loads=%d bytes=%d err=%v", loads.Load(), p.pcmCacheBytes, err)
+	}
+}
+
+func TestCachedCueDoesNotWaitForAnotherLoad(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	app := &App{opts: AppOptions{LoadSound: func(name string) ([]byte, error) {
+		if name == "connected.wav" {
+			close(started)
+			<-release
+		}
+		return buildTestPCM16MonoWAV(48000, 960), nil
+	}}}
+	p := newSoundPlayer(app)
+	defer p.Close()
+	click := PlaySoundReq{CueName: "mic_click_on.wav"}
+	warm, err := p.decodeCached(click)
+	if err != nil || len(warm.samples) == 0 {
+		t.Fatalf("warm up click: %v", err)
+	}
+
+	var group sync.WaitGroup
+	defer group.Wait()
+	defer close(release)
+	group.Go(func() {
+		if _, err := p.decodeCached(PlaySoundReq{CueName: "connected.wav"}); err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected a cache miss for connected.wav")
+	}
+	done := make(chan struct{})
+	group.Go(func() {
+		defer close(done)
+		got, err := p.decodeCached(click)
+		if err != nil || len(got.samples) == 0 || &got.samples[0] != &warm.samples[0] {
+			t.Errorf("did not reuse cached click: %v", err)
+		}
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cached click blocked on an unrelated cue load")
+	}
+}
+
+func TestPlayRejectsMissingOrAmbiguousSource(t *testing.T) {
+	p := newSoundPlayer(&App{})
+	for _, req := range []PlaySoundReq{
+		{}, {CueName: "no-loader"}, {CueName: "ambiguous", WAVData: []byte("raw")},
+	} {
+		if _, err := p.Play(context.Background(), req); err == nil {
+			t.Fatalf("expected source error for %+v", req)
+		}
 	}
 }
