@@ -97,7 +97,7 @@
 
 | ID | 模块 | 优先级 | 事项描述 | 影响平台 | 分支 | Commit | 状态 | 负责人/备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
-| TASK-001 | `ci` / `release` | `P1` | 跟进 `v0.2.0-rc.x` / `v0.2.0` 四端构建与 `macos-audio` BlackHole 虚拟回环、冒烟启动日志；确认稳定后移除 `ci.yml` 中两处 `continue-on-error: true` | `macOS` / `CI` | `main` | `71f6dca` (`v0.2.0-rc.1`)<br>`8f7a9a2` (`v0.2.0-rc.2`) | `待测试` | macOS 实机已于 2026-12-22 验证通过，待观察 `v0.2.0` 发布 CI 稳定后移除 `ci.yml` 中两处 `continue-on-error: true`；临时签名包首次打开提示用户执行 `xattr -cr /Applications/WeSpeak.app` |
+| TASK-001 | `ci` / `release` | `P1` | 将 `macos-audio` 的 BlackHole 虚拟回环与应用启动设为必过检查 | `macOS` / `CI` | `fix/macos-ci-reliability` | `71f6dca` (`v0.2.0-rc.1`)<br>`8f7a9a2` (`v0.2.0-rc.2`)<br>`e508894` | `待测试` | @whit3mperial 跟进。[四端发布](https://github.com/dplcz/wespeak/actions/runs/50866528115)成功，最近 5 次完成的主分支 [macOS 检查](https://github.com/dplcz/wespeak/actions/runs/50866163124/job/157000677956)均通过回环和启动验证。待分支 CI 确认回环专项明确通过且应用持续运行 3 秒。 |
 | TASK-002 | `docs` | `P3` | 清理 `docs/DEVELOPMENT_PLAN.md` 中过时的 `*.wav` 被 `.gitignore` 忽略待办说明（29 个提示音与例外规则已入库） | `文档` | `main` | `v0.2.0` 文档同步 | `已完成` | `.gitignore` 已配置 `!internal/gui/sounds/assets/*.wav` 且 29 个音频资源已入库，已同步清理 `docs/DEVELOPMENT_PLAN.md` |
 | TASK-003 | `scripts` / `release` | `P2` | 评估并接入 macOS Developer ID 代码签名与 Apple 公证流程，消除 Gatekeeper 拦截提示 | `macOS` | `-` | `-` | `未完成` | 当前 `scripts/build-macos.sh` 仅做本地临时签名（`codesign --sign -`）；需 Apple Developer 账号与 CI Secrets |
 | TASK-004 | `service` / `scripts` | `P2` | 扩展应用内更新清单 `latest.json` 与自更新适配至 macOS / Linux（当前仅收录 `windows-amd64`） | `macOS` / `Linux` | `-` | `-` | `未完成` | 需同步调整 `scripts/release_manifest.go` 与 `service/update_service.go` |
