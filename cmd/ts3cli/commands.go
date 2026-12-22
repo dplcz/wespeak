@@ -27,6 +27,21 @@ const helpText = `Commands:
   /mkch <name> [parentId]            Create a permanent channel or sub-channel
   /editch <cid|name> <field> <val>   Edit channel (name|topic|desc|pw|max|type|codec|quality)
   /delch <cid|name> [force]          Delete a channel
+  /groups                            List server groups and channel groups
+  /sgadd <clid|nick|dbid:N> <sgid>   Add a client to a server group
+  /sgdel <clid|nick|dbid:N> <sgid>   Remove a client from a server group
+  /cgset <clid|nick|dbid:N> <cgid> [cid]
+                                     Set a client's channel group (defaults to current channel)
+  /tokenlist                         List unused privilege keys
+  /tokenadd <server|channel> <gid> [cid] [desc]
+                                     Generate a new privilege key
+  /tokendel <token>                  Delete an unused privilege key
+  /serveredit <name|welcome|hostmsg|hostmode|pw|max|seclevel> <value>
+                                     Edit virtual server properties
+  /bans                              List active ban records
+  /banadd <ip|name|uid> <val> [sec] [reason]
+                                     Add a manual ban rule (0 = permanent)
+  /bandel <banId>                    Remove a ban record
   /nick <newName>                    Change your nickname
   /away [message]                    Set away status with optional message
   /back                              Clear away status
@@ -531,6 +546,50 @@ func executeLineWithState(ctx context.Context, app *service.App, state *replStat
 			return false, "", err
 		}
 		return false, fmt.Sprintf("Deleted channel %s.", chTok), nil
+
+	case "/groups":
+		out, err := handleGroupsCommand(ctx, app)
+		return false, out, err
+
+	case "/sgadd":
+		out, err := handleServerGroupAssign(ctx, app, rest, true)
+		return false, out, err
+
+	case "/sgdel":
+		out, err := handleServerGroupAssign(ctx, app, rest, false)
+		return false, out, err
+
+	case "/cgset":
+		out, err := handleChannelGroupAssign(ctx, app, rest)
+		return false, out, err
+
+	case "/tokenlist":
+		out, err := handleTokenListCommand(ctx, app)
+		return false, out, err
+
+	case "/tokenadd":
+		out, err := handleTokenAddCommand(ctx, app, rest)
+		return false, out, err
+
+	case "/tokendel":
+		out, err := handleTokenDelCommand(ctx, app, rest)
+		return false, out, err
+
+	case "/serveredit":
+		out, err := handleServerEditCommand(ctx, app, rest)
+		return false, out, err
+
+	case "/bans":
+		out, err := handleBanListCommand(ctx, app)
+		return false, out, err
+
+	case "/banadd":
+		out, err := handleBanAddCommand(ctx, app, rest)
+		return false, out, err
+
+	case "/bandel":
+		out, err := handleBanDelCommand(ctx, app, rest)
+		return false, out, err
 
 	case "/nick":
 		if rest == "" {

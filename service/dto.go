@@ -165,6 +165,7 @@ type ServerSummaryDTO struct {
 	Name                string  `json:"name"`
 	WelcomeMessage      string  `json:"welcomeMessage,omitempty"`
 	HostMessage         string  `json:"hostMessage,omitempty"`
+	HostMessageMode     string  `json:"hostMessageMode,omitempty"`
 	Platform            string  `json:"platform"`
 	Version             string  `json:"version"`
 	MaxClients          uint16  `json:"maxClients"`
@@ -183,6 +184,106 @@ type ServerSummaryDTO struct {
 type UsePrivilegeKeyReq struct {
 	SessionID string `json:"sessionId,omitempty"`
 	Token     string `json:"token"`
+}
+
+// PrivilegeKeyDTO describes an unused privilege key (token) on the virtual server.
+type PrivilegeKeyDTO struct {
+	Token       string `json:"token"`
+	Type        string `json:"type"` // "server_group" | "channel_group"
+	GroupID     uint64 `json:"groupId"`
+	GroupName   string `json:"groupName,omitempty"`
+	ChannelID   uint64 `json:"channelId,omitempty"`
+	ChannelName string `json:"channelName,omitempty"`
+	CreatedUnix int64  `json:"createdUnix"`
+	Description string `json:"description,omitempty"`
+}
+
+// ListPrivilegeKeysReq lists unused privilege keys on the active virtual server.
+type ListPrivilegeKeysReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// ListPrivilegeKeysResp returns all unused privilege keys on the active virtual server.
+type ListPrivilegeKeysResp struct {
+	SessionID string            `json:"sessionId"`
+	Keys      []PrivilegeKeyDTO `json:"keys"`
+}
+
+// CreatePrivilegeKeyReq creates a new server-group or channel-group privilege key.
+type CreatePrivilegeKeyReq struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	Type        string `json:"type"` // "server_group" | "channel_group"
+	GroupID     uint64 `json:"groupId"`
+	ChannelID   uint64 `json:"channelId,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// CreatePrivilegeKeyResp returns the newly generated privilege key and its metadata.
+type CreatePrivilegeKeyResp struct {
+	SessionID string          `json:"sessionId"`
+	Token     string          `json:"token"`
+	Key       PrivilegeKeyDTO `json:"key"`
+}
+
+// DeletePrivilegeKeyReq deletes an unused privilege key from the server.
+type DeletePrivilegeKeyReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Token     string `json:"token"`
+}
+
+// EditServerReq edits specified virtual server properties. Nil pointers remain unchanged.
+// Setting Password to an empty string clears the server password.
+type EditServerReq struct {
+	SessionID                   string  `json:"sessionId,omitempty"`
+	Name                        *string `json:"name,omitempty"`
+	WelcomeMessage              *string `json:"welcomeMessage,omitempty"`
+	HostMessage                 *string `json:"hostMessage,omitempty"`
+	HostMessageMode             *string `json:"hostMessageMode,omitempty"` // "none" | "log" | "modal" | "modalquit"
+	Password                    *string `json:"password,omitempty"`
+	MaxClients                  *uint16 `json:"maxClients,omitempty"`
+	NeededIdentitySecurityLevel *uint8  `json:"neededIdentitySecurityLevel,omitempty"`
+}
+
+// BanEntryDTO describes an active ban rule on the virtual server.
+type BanEntryDTO struct {
+	BanID             uint32 `json:"banId"`
+	IP                string `json:"ip,omitempty"`
+	Name              string `json:"name,omitempty"`
+	UID               string `json:"uid,omitempty"`
+	LastNickname      string `json:"lastNickname,omitempty"`
+	CreatedUnix       int64  `json:"createdUnix"`
+	DurationSec       int64  `json:"durationSec"` // 0 = permanent
+	InvokerDatabaseID uint64 `json:"invokerDatabaseId,omitempty"`
+	InvokerName       string `json:"invokerName,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	Enforcements      uint32 `json:"enforcements"`
+}
+
+// ListBansReq fetches all active ban rules on the virtual server.
+type ListBansReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// ListBansResp returns all active ban rules on the virtual server.
+type ListBansResp struct {
+	SessionID string        `json:"sessionId"`
+	Bans      []BanEntryDTO `json:"bans"`
+}
+
+// AddBanReq adds a manual ban rule matching IP, Name, and/or UID. DurationSec <= 0 means permanent.
+type AddBanReq struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	IP          string `json:"ip,omitempty"`
+	Name        string `json:"name,omitempty"`
+	UID         string `json:"uid,omitempty"`
+	DurationSec int64  `json:"durationSec,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// DeleteBanReq removes an active ban rule by BanID.
+type DeleteBanReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	BanID     uint32 `json:"banId"`
 }
 
 // ServerInfoDTO wraps ServerSummaryDTO with session context.
@@ -366,6 +467,7 @@ type RequestTalkPowerReq struct {
 type ServerGroupDTO struct {
 	ID          uint64 `json:"id"`
 	Name        string `json:"name"`
+	GroupType   string `json:"groupType,omitempty"` // "template" | "regular" | "query"
 	IconID      uint32 `json:"iconId"`
 	SortID      int32  `json:"sortId"`
 	IsPermanent bool   `json:"isPermanent"`
@@ -375,6 +477,7 @@ type ServerGroupDTO struct {
 type ChannelGroupDTO struct {
 	ID          uint64 `json:"id"`
 	Name        string `json:"name"`
+	GroupType   string `json:"groupType,omitempty"` // "template" | "regular" | "query"
 	IconID      uint32 `json:"iconId"`
 	SortID      int32  `json:"sortId"`
 	IsPermanent bool   `json:"isPermanent"`
@@ -567,6 +670,27 @@ type SetClientTalkPowerReq struct {
 	TargetClientID   uint16 `json:"targetClientId,omitempty"`
 	TargetClientName string `json:"targetClientName,omitempty"`
 	Granted          bool   `json:"granted"`
+}
+
+// SetClientServerGroupReq adds or removes a client from a server group.
+// Accepts either ClientDatabaseID or a visible TargetClientID / TargetClientName.
+type SetClientServerGroupReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	ClientDatabaseID uint64 `json:"clientDatabaseId,omitempty"`
+	ServerGroupID    uint64 `json:"serverGroupId"`
+}
+
+// SetClientChannelGroupReq assigns a client's channel group inside ChannelID
+// (or the target visible client's current channel when ChannelID == 0).
+type SetClientChannelGroupReq struct {
+	SessionID        string `json:"sessionId,omitempty"`
+	TargetClientID   uint16 `json:"targetClientId,omitempty"`
+	TargetClientName string `json:"targetClientName,omitempty"`
+	ClientDatabaseID uint64 `json:"clientDatabaseId,omitempty"`
+	ChannelID        uint64 `json:"channelId,omitempty"`
+	ChannelGroupID   uint64 `json:"channelGroupId"`
 }
 
 // CreateChannelReq creates a top-level channel or sub-channel (when ParentID != 0).

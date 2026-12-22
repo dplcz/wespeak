@@ -48,6 +48,9 @@ func buildPaletteItems(st *store.AppStore) []command.Item {
 			command.Item{ID: "act:suball", Title: "显示全部频道成员", Detail: "展开所有频道的在线人数", Keywords: "subscribe all 显示 全部 成员"},
 			command.Item{ID: "act:bookmark_cur", Title: "收藏当前服务器", Detail: "保存到服务器书签", Keywords: "bookmark save 收藏 书签"},
 			command.Item{ID: "act:token", Title: "兑换权限密钥", Detail: "使用管理员提供的权限密钥", Keywords: "token privilege key 权限 密钥 兑换"},
+			command.Item{ID: "act:keys", Title: "管理权限密钥", Detail: "生成、复制与删除未使用密钥", Keywords: "token key manage admin 管理 密钥 生成 邀请"},
+			command.Item{ID: "act:server_edit", Title: "编辑服务器设置", Detail: "名称、欢迎语、公告、密码与人数", Keywords: "server edit settings 服务器 设置 欢迎 公告 密码"},
+			command.Item{ID: "act:bans", Title: "封禁记录管理", Detail: "查看、添加与解除服务器封禁", Keywords: "ban bans unban 封禁 黑名单 解除"},
 			command.Item{ID: "act:new_channel", Title: "新建频道", Detail: "创建新的语音频道", Keywords: "channel create 新建 创建 频道"},
 			command.Item{ID: "act:disconnect", Title: "断开当前服务器", Detail: sess.Server.Name, Keywords: "disconnect 断开 退出 服务器"},
 		)
@@ -140,6 +143,12 @@ func executePaletteCommand(st *store.AppStore, id string) {
 		st.SaveCurrentServerAsBookmark()
 	case id == "act:token":
 		st.OpenPrivilegeKeyModal(sess.SessionID, false)
+	case id == "act:keys":
+		st.OpenPrivilegeKeysModal()
+	case id == "act:server_edit":
+		st.OpenServerEditModal()
+	case id == "act:bans":
+		st.OpenBansModal()
 	case id == "act:new_channel":
 		st.OpenCreateChannelModal(nil)
 	case id == "act:disconnect":

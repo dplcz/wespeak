@@ -187,6 +187,18 @@ func handlePhoneBack(st *store.AppStore) bool {
 	case st.ChannelDeleteModal.Open:
 		st.ChannelDeleteModal.Open = false
 		return true
+	case st.ClientGroupsModal.Open:
+		st.ClientGroupsModal.Open = false
+		return true
+	case st.PrivilegeKeysModal.Open:
+		st.PrivilegeKeysModal.Open = false
+		return true
+	case st.ServerEditModal.Open:
+		st.ServerEditModal.Open = false
+		return true
+	case st.BansModal.Open:
+		st.BansModal.Open = false
+		return true
 	case st.ProfileModal.Open:
 		st.ProfileModal.Open = false
 		return true
