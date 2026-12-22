@@ -3,10 +3,24 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func cleanupStaleUpdateFiles() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	_ = os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".new")
+}
 
 // waitForParentExit waits for the previous WeSpeak process to release audio devices,
 // system tray icons, and config file locks before the updated instance starts up.
