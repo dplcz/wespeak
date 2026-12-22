@@ -90,9 +90,7 @@
 | FEAT-006 | `internal/gui` / `cmd/ts3android` / `internal/androidvoice` / `service` | `P2` | 桌面端实现身份标识二维码展示功能，手机端支持扫描二维码快速导入身份 | `全平台` | `-` | `-` | `未完成` | 可复用现有 `.ini` 身份导入与校验逻辑；桌面端展示含私钥信息的二维码时建议默认遮蔽/手动展开并附安全提示，Android 端需补充 `CAMERA` 运行时权限与扫码能力 |
 | FEAT-007 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 高频成员管控：支持踢出频道、踢出服务器（可选原因）、临时/永久封禁、移动成员到指定频道（含拉到我所在频道）、授予/撤销频道发言权 | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `已完成` | 由 `FEAT-005` 第一批拆分，已合入 `main`；2026-12-22 确认完成（服务端无权时统一提示「没有执行此操作的权限」） |
 | FEAT-008 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 频道基础管理：支持创建频道/子频道、编辑频道（名称/话题/描述/密码/音质模式/人数上限/类型）、删除频道（含强制删除选项与确认弹窗） | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `已完成` | 由 `FEAT-005` 第一批拆分，已合入 `main`；2026-12-22 确认完成（`channelcreate`/`channeledit` 按 TS3 协议传明文密码） |
-| FEAT-009 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 分组分配：给成员添加/移除服务器组、设置所在频道的频道组（复用 `book` 已有的 `ServerGroups`/`ChannelGroups` 列表，过滤掉模板与查询组） | `全平台` | `feat/admin-groups-tokens-server` | `-` | `待测试` | 由 `FEAT-005` 第二批拆分；已通过离线单测与模拟测试，待真实 TS3 `3.13.7` 服务器验收 |
-| FEAT-010 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 权限密钥管理：生成服务器组/频道组密钥（含一键复制）、查看未使用密钥列表、删除密钥（与 `FEAT-001` 形成完整闭环） | `全平台` | `feat/admin-groups-tokens-server` | `-` | `待测试` | 由 `FEAT-005` 第二批拆分；兼容 `token*` 与 `privilegekey*` 回退，已通过离线单测与模拟测试，待真实 TS3 `3.13.7` 服务器验收 |
-| FEAT-011 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 服务器与封禁管理：编辑服务器名称、欢迎消息、公告（含模式）、密码、最大人数、最低安全等级；查看/添加/删除封禁记录 | `全平台` | `feat/admin-groups-tokens-server` | `-` | `待测试` | 由 `FEAT-005` 第二批拆分；`serveredit` 后自动刷新 `servergetvariables` 同步最新属性，已通过离线单测与模拟测试，待真实 TS3 `3.13.7` 服务器验收 |
+| FEAT-009 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 分组、密钥与服务器设置管理：支持成员服务器组/频道组分配（过滤模板与查询组）、权限密钥生成/一键复制/列表/删除（与 `FEAT-001` 闭环）、编辑服务器设置（名称/欢迎消息/公告及模式/密码/最大人数/最低安全等级）及封禁记录查看/添加/删除 | `全平台` | `feat/admin-groups-tokens-server` | `889a2bf` | `已完成` | 由 `FEAT-005` 第二批拆分；兼容 `token*` 与 `privilegekey*` 回退，`serveredit` 后自动刷新 `servergetvariables` 同步最新属性；2026-12-22 确认测试通过（合并原 `FEAT-009`–`011`，含封禁弹窗下拉框布局修复） |
 
 ---
 
