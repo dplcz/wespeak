@@ -231,12 +231,12 @@ wespeak/
 以下摘录自 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md)：
 
 * **待回归验证（`待测试`）**：
+  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端确认后限时展示，Android 离线扫码并核对 UID 后导入。待实机验证相机授权、取消与跨设备导入。
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
   * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），待真实 TS3 `3.13.7` 服务器回归踢人/封禁/移动/发言权与频道增删改。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
   * **CI 稳定性跟进 (`TASK-001`)**：观察 `v0.2.0` 四端发布构建与 `macos-audio` BlackHole 回环/冒烟日志，稳定后移除 `ci.yml` 中的 `continue-on-error: true`。
 * **近期计划（`未完成`）**：
-  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
   * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
@@ -250,6 +250,16 @@ wespeak/
 * 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
 * Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
+
+### 用 Android 手机扫码导入桌面身份
+
+**身份二维码包含私钥，拿到截图的人也能使用你的身份。** 请先关闭屏幕共享，避免旁人看到二维码。自动隐藏无法让截图失效。
+
+1. 在桌面端进入「身份」，选择已保存的身份，点击「身份二维码」并「确认展示」。二维码将在 60 秒后或窗口失焦时隐藏，也可随时手动隐藏。
+2. 在 Android 端进入「身份」→「扫码导入身份」，按提示允许使用相机，用应用内的扫码页对准电脑屏幕。扫码在本机完成。
+3. 对照两端的身份名称和 UID，确认无误后点击「确认导入」。取消或预览超时不会保存身份，重复导入相同 UID 会被阻止。
+
+二维码沿用 TS3 的 `.ini` 身份格式。若身份内容超过 768 字节，或设备无法使用相机，可改用 `.ini` 文件导入。请同样妥善保管该文件。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）
@@ -506,6 +516,7 @@ WeSpeak 的纯 Go 核心架构（桌面端零 CGO）离不开以下优秀开源�
 * [`github.com/moutend/go-wca`](https://github.com/moutend/go-wca) — Windows Core Audio (WASAPI) 纯 Go COM 封装
 * [`github.com/ebitengine/purego`](https://github.com/ebitengine/purego) — Core Audio、Quartz、libpulse 和 X11 原生接口绑定
 * [`github.com/godbus/dbus/v5`](https://github.com/godbus/dbus) — Linux BlueZ 系统总线和 Wayland 桌面快捷键授权
+* [`go-qrcode`](https://github.com/skip2/go-qrcode) 与 [`ZXing Android Embedded`](https://github.com/journeyapps/zxing-android-embedded) — 桌面端二维码生成和 Android 端离线扫码
 * [`edwards25519`](https://github.com/FiloSottile/edwards25519) — 纯 Go 椭圆曲线运算库
 
 ---
