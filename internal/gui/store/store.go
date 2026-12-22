@@ -128,6 +128,7 @@ type SessionState struct {
 	ServerGroups  map[uint64]service.ServerGroupDTO
 	ChannelGroups map[uint64]service.ChannelGroupDTO
 	Talkers       map[uint16]TalkerState
+	avatars       *avatarCache
 
 	// Channel tree UI state
 	ChannelFilter     string
@@ -393,6 +394,7 @@ type BansModalState struct {
 
 // ProfileModalState edits own nickname, description, and away status.
 type ProfileModalState struct {
+	Avatar      *AvatarDraft
 	Open        bool
 	Nickname    string
 	Description string
@@ -696,11 +698,22 @@ func (s *AppStore) IsSessionClosed(sessionID string) bool {
 	return sessionID != "" && s.ClosedSessions != nil && s.ClosedSessions[sessionID]
 }
 
+// Stop operations tied to one connection, including before reusing a retained tab.
+func (s *AppStore) resetSessionOperations(sessionID string) {
+	s.resetPrivilegeKeySession(sessionID)
+	if sess := s.Sessions[sessionID]; sess != nil {
+		sess.clearAvatars()
+	}
+	if d := s.ProfileModal.Avatar; d != nil && d.sessionID == sessionID {
+		s.ProfileModal = ProfileModalState{}
+	}
+}
+
 func (s *AppStore) markSessionClosed(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	s.resetPrivilegeKeySession(sessionID)
+	s.resetSessionOperations(sessionID)
 	if s.ClosedSessions == nil {
 		s.ClosedSessions = make(map[string]bool)
 	}
@@ -830,7 +843,7 @@ func (s *AppStore) markSessionDisconnected(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	s.resetPrivilegeKeySession(sessionID)
+	s.resetSessionOperations(sessionID)
 	sess, ok := s.Sessions[sessionID]
 	if !ok || sess == nil {
 		return
@@ -851,6 +864,9 @@ func (s *AppStore) markSessionDisconnected(sessionID string) {
 func (s *AppStore) removeSessionTab(sessionID string) {
 	if sessionID == "" {
 		return
+	}
+	if sess := s.Sessions[sessionID]; sess != nil {
+		sess.clearAvatars()
 	}
 	delete(s.Sessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {

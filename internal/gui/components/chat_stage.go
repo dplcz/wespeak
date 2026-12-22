@@ -287,6 +287,7 @@ func renderMessageStream(c *ui.Context, st *store.AppStore, p *theme.Palette, se
 			grouped := false
 			if i > 0 && !msg.IsPoke && !tab.Messages[i-1].IsPoke &&
 				tab.Messages[i-1].SenderID == msg.SenderID &&
+				tab.Messages[i-1].SenderUID == msg.SenderUID &&
 				msg.At.Sub(tab.Messages[i-1].At) < 3*time.Minute {
 				grouped = true
 			}
@@ -333,7 +334,7 @@ func renderChatRow(c *ui.Context, st *store.AppStore, p *theme.Palette, msg stor
 		if grouped {
 			ui.Box(c).Width(32).Shrink(0)
 		} else {
-			AvatarBadge(c, p, msg.SenderUID, 0, msg.SenderName, 32, false, false)
+			AvatarBadge(c, p, msg.SenderUID, st.ClientAvatar(msg.SenderID, msg.SenderUID), msg.SenderName, 32, false, false)
 		}
 		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
 			if !grouped {

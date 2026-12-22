@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -249,6 +250,14 @@ func (c *Client) ServerInfo() ServerInfo {
 	defer c.mu.Unlock()
 	return c.serverInfo
 }
+
+// RemoteIP returns the connected UDP peer, including any IPv6 interface zone.
+func (c *Client) RemoteIP() netip.Addr {
+	return c.conn.RemoteAddr().(*net.UDPAddr).AddrPort().Addr()
+}
+
+// Done closes when this particular transport shuts down, including on reconnect.
+func (c *Client) Done() <-chan struct{} { return c.stopCh }
 
 // ClientID returns the assigned client ID learned from initserver.
 func (c *Client) ClientID() uint16 {

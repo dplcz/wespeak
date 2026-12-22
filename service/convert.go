@@ -538,6 +538,7 @@ func toClientDTO(cl *book.Client) ClientDTO {
 		ServerGroups:          groups,
 		ChannelGroupID:        uint64(cl.ChannelGroup),
 		IconID:                uint32(cl.Icon),
+		AvatarHash:            cl.AvatarHash,
 	}
 	if cl.Uid != nil {
 		dto.UID = string(*cl.Uid)

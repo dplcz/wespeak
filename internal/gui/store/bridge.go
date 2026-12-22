@@ -296,7 +296,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess.State = p.NewState
 		sess.Connecting = p.NewState == service.ConnectionStateConnecting
 		if p.NewState != service.ConnectionStateConnected {
-			s.resetPrivilegeKeySession(p.SessionID)
+			s.resetSessionOperations(p.SessionID)
 		}
 		if p.NewState == service.ConnectionStateConnected {
 			sess.StatusBanner = ""
@@ -332,7 +332,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess.ReconnectAttempt = 0
 		sess.ReadyAt = time.Now()
 		if p.Reconnected {
-			s.resetPrivilegeKeySession(p.SessionID)
+			s.resetSessionOperations(p.SessionID)
 			sess.LatestStats = nil
 			sess.BytesSentTotal = 0
 			sess.BytesRecvTotal = 0
@@ -360,7 +360,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
-		s.resetPrivilegeKeySession(p.SessionID)
+		s.resetSessionOperations(p.SessionID)
 		sess.State = service.ConnectionStateReconnecting
 		sess.ReconnectAttempt = p.Attempt
 		sess.ReconnectDelayMs = p.DelayMs
@@ -395,7 +395,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			sess = s.SessionByID(p.SessionID)
 		}
 		if p.WillReconnect {
-			s.resetPrivilegeKeySession(p.SessionID)
+			s.resetSessionOperations(p.SessionID)
 			sess.State = service.ConnectionStateReconnecting
 			sess.StatusBanner = "连接意外中断，正在准备自动重连…"
 			s.AppendActivity(sess, "warn", "连接中断，正在自动重连")

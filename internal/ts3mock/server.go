@@ -146,6 +146,7 @@ type Server struct {
 	srvConnInfoReqCount   int
 	setConnInfoSeen       int
 	rxVoices              []VoiceRx
+	avatars               map[string][]byte
 
 	curAddr      *net.UDPAddr
 	curSharedIV  [64]byte
@@ -1259,6 +1260,22 @@ func (m *Server) serve() {
 				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(poke))
 				sendAckAndErr(protocol.ErrOk, "ok")
 
+			case "ftinitupload", "ftinitdownload":
+				sendAckAndErr(protocol.ErrOk, "ok")
+				m.startAvatarLocked(cmd, curUID)
+
+			case "ftgetfileinfo":
+				name := cmd.First().GetString("name")
+				data := m.avatars[name]
+				if len(data) == 0 {
+					sendAckAndErr(protocol.ErrFileNotFound, "no such avatar")
+					break
+				}
+				info := command.NewBuilder("notifyfileinfo").ParamInt("cid", 0).Param("path", "/").
+					Param("name", strings.TrimPrefix(name, "/")).ParamInt("size", int64(len(data)))
+				m.sendS2CCommandLocked(packet.TypeCommand, info.Bytes())
+				sendAckAndErr(protocol.ErrOk, "ok")
+
 			case "clientupdate":
 				row := cmd.First()
 				ub := command.NewBuilder("notifyclientupdated").ParamUint("clid", uint64(curClientID))
@@ -1269,6 +1286,9 @@ func (m *Server) serve() {
 				}
 				if v, ok := row.Get("client_away"); ok {
 					ub.Param("client_away", v)
+				}
+				if v, ok := row.Get("client_flag_avatar"); ok {
+					ub.Param("client_flag_avatar", v)
 				}
 				if v, ok := row.Get("client_away_message"); ok {
 					ub.Param("client_away_message", v)

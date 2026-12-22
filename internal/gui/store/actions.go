@@ -813,6 +813,7 @@ func (s *AppStore) InspectServer() {
 func (s *AppStore) OpenProfileModal() {
 	me, _ := s.OwnClient()
 	s.ProfileModal = ProfileModalState{
+		Avatar:      &AvatarDraft{sessionID: s.ActiveSessionID, uid: me.UID},
 		Open:        true,
 		Nickname:    me.Name,
 		Description: me.Description,
@@ -823,6 +824,9 @@ func (s *AppStore) OpenProfileModal() {
 
 // SubmitProfileModal applies nickname, description, and away changes to the active session.
 func (s *AppStore) SubmitProfileModal() {
+	if draft := s.ProfileModal.Avatar; draft != nil && (!s.currentDraft(draft) || draft.Pending()) {
+		return
+	}
 	nick := strings.TrimSpace(s.ProfileModal.Nickname)
 	if nick == "" {
 		s.ProfileModal.Error = "昵称不能为空"

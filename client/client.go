@@ -51,6 +51,9 @@ type Client struct {
 	closed           bool
 	lastChannelID    protocol.ChannelId
 	channelPasswords map[protocol.ChannelId]string
+	avatarSeq        uint16
+	avatars          map[uint16]*avatarTransfer
+	avatarUpload     *avatarTransfer
 
 	// Coalesced hardware status reporter (prevents goroutine pileup & handles 524 flood retry).
 	hwReportMu      sync.Mutex
@@ -570,6 +573,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 
 	// Capture response-only S2C payloads before touching Book state.
 	switch msgs[0].(type) {
+	case *protocol.FileDownload, *protocol.FileUpload, *protocol.FiletransferStatus, *protocol.FileInfo:
+		c.handleAvatar(gen, msgs)
+		return
 	case *protocol.TokenAdd:
 		c.notifyMu.Lock()
 		if c.tokenAddActive {

@@ -537,6 +537,7 @@ type ClientDTO struct {
 	ServerGroups          []uint64 `json:"serverGroups,omitempty"`
 	ChannelGroupID        uint64   `json:"channelGroupId"`
 	IconID                uint32   `json:"iconId"`
+	AvatarHash            string   `json:"avatarHash,omitempty"`
 	Version               string   `json:"version,omitempty"`
 	Platform              string   `json:"platform,omitempty"`
 	ConnectionsTotal      uint32   `json:"connectionsTotal,omitempty"`

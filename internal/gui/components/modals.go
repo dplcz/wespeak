@@ -578,6 +578,7 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 	ui.Modal(c, &m.Open, func() {
 		modalBody(c, st, 400, 12, func() {
 			ui.Text(c, "个人资料与状态").FontSize(17).Bold()
+			profileAvatar(c, st, p)
 			labeledField(c, p, "昵称", func() {
 				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
 			})
@@ -600,7 +601,7 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 				if ui.Button(c, "取消").Clicked() {
 					m.Open = false
 				}
-				if ui.PrimaryButton(c, "保存").Clicked() {
+				if ui.PrimaryButton(c, "保存").Disabled(m.Avatar.Pending()).Clicked() {
 					st.SubmitProfileModal()
 				}
 			})

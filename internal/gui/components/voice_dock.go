@@ -45,7 +45,7 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 			st.OpenProfileModal()
 		}
 		profileRow.Children(func() {
-			AvatarBadge(c, p, me.UID, me.IconID, nick, 30, talking && !muted, whispering)
+			AvatarBadge(c, p, me.UID, st.ClientAvatar(me.ID, me.UID), nick, 30, talking && !muted, whispering)
 			ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
 				ui.Text(c, nick).FontSize(13).Bold().TextColor(p.Text).SingleLine()
 				ui.Text(c, statusText).FontSize(11).TextColor(p.TextMuted).SingleLine()
