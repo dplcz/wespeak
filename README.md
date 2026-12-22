@@ -236,7 +236,7 @@ wespeak/
 * **待回归验证（`待测试`）**：
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
-  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。待分支 CI 验证。
+  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
 * **近期计划（`未完成`）**：
   * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。

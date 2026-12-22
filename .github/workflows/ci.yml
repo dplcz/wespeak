@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_image:
+        description: Apple Silicon runner image for the Core Audio checks
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: read
@@ -17,7 +25,8 @@ concurrency:
 jobs:
   macos-audio:
     name: Core Audio & app bundle (macOS)
-    runs-on: macos-latest
+    # Keep the same arm64 checks on both images, including manual retries.
+    runs-on: ${{ inputs.macos_image == 'macos-latest' && 'macos-latest' || 'macos-15' }}
     env:
       CGO_ENABLED: "0"
     steps:
