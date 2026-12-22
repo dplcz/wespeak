@@ -100,7 +100,7 @@ jobs:
       - name: Run all tests
         run: go test -count=1 ./...
 
-      - name: Check desktop update manifest generation and signing
+      - name: Check all four release assets and the manifest signature
         run: go test -count=1 ./scripts/release_manifest.go ./scripts/release_manifest_test.go
 
       - name: Verify Windows GUI build
@@ -285,6 +285,11 @@ jobs:
           CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/... ./internal/androidvoice/...
       - name: Build Android APK (mygo v0.11.1)
         run: sh scripts/build-android.sh arm64
+      - name: Verify Android package signing with a disposable test key
+        run: |
+          set -- cmd/ts3android/dist/android/*.apk
+          test "$#" -eq 1 && test -f "$1" || exit 1
+          sh scripts/test-sign-android.sh "$1"
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:

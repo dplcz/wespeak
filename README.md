@@ -241,6 +241,7 @@ wespeak/
   * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
     * `TASK-004` 已进入待测试阶段。三端签名清单和客户端安装流程已实现，待通过正式发布包验证下载、安装和重启。
+    * `TASK-011` 已接入 APK 重签名、证书指纹校验和 Android 发布清单。正式密钥配置与多机型通话验收仍待完成。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
   * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
 * **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
@@ -254,7 +255,7 @@ wespeak/
 * 在「设置」中手动检查更新。Windows amd64 替换单个程序，Linux amd64 仅替换名为 `WeSpeak` 的可执行文件，保留桌面快捷方式和图标。macOS arm64 校验代码签名后整体替换 `.app`，请将配置目录放在应用包外。程序或应用包的上级目录需可写，文件系统需支持替换操作。无法原地更新时请从 Releases 手动安装。
 * `v0.2.0` 的清单只有 Windows 版本。macOS 和 Linux 用户需先手动安装包含新更新器的版本，后续发布的清单包含对应平台时才能使用应用内更新。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
-* Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
+* Android 从发布页手动安装 APK，签名类型见发布说明。CI 提供的 APK 为调试签名。切换证书前请备份身份和配置，卸载旧版会清除本机应用数据。另见[正式签名配置](docs/ANDROID_INTEGRATION_PLAN.md#正式-apk-签名配置)与[后台通话设置](docs/ANDROID_BACKGROUND_CALLS.md)。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）

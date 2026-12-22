@@ -149,6 +149,8 @@ jobs:
           if-no-files-found: error
 
   build-android:
+    outputs:
+      signing_note: ${{ steps.package.outputs.signing_note }}
     name: Build Android APK (arm64)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -205,21 +207,31 @@ jobs:
       - name: Build Android APK (mygo v0.11.1)
         env:
           VERSION: ${{ github.ref_name }}
+        run: sh scripts/build-android.sh arm64
+
+      - name: Verify Android signing configuration and prepare the APK
+        id: package
+        env:
+          ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          mkdir -p release
-          sh scripts/build-android.sh arm64
           set -- cmd/ts3android/dist/android/*.apk
           if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
             echo "Expected exactly 1 APK under cmd/ts3android/dist/android, found $#" >&2
             exit 1
           fi
-          cp "$1" "release/WeSpeak-${VERSION}-android-arm64.apk"
+          mkdir -p release
+          apk="release/WeSpeak-${GITHUB_REF_NAME}-android-arm64.apk"
+          sh scripts/package-android.sh "$1" "$apk" >> "$GITHUB_OUTPUT"
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: release/*
+          path: release/*.apk
           if-no-files-found: error
 
   publish:
@@ -246,7 +258,7 @@ jobs:
           path: release
           merge-multiple: true
 
-      - name: Test desktop manifest signing with ephemeral keys
+      - name: Test four-platform manifest signing with ephemeral keys
         run: go test -count=1 ./scripts/release_manifest.go ./scripts/release_manifest_test.go
 
       - name: Generate & sign latest.json manifest
@@ -266,6 +278,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body: ${{ needs.build-android.outputs.signing_note }}
           files: release/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
