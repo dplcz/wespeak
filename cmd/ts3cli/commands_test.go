@@ -609,3 +609,87 @@ func TestLiveVoiceMeterRenderingAndEventInterleaving(t *testing.T) {
 		t.Fatal("timed meter did not stop as expected")
 	}
 }
+
+func TestCLIBatch2AdminCommands(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+
+	app, err := service.NewApp(service.AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: ts3mock.NewAudioDeviceManager(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	autoRec := false
+	if _, err := app.Connection.Connect(ctx, service.ConnectReq{
+		Address:       srv.Addr(),
+		Nickname:      "CLIAdmin",
+		NoAudio:       true,
+		AutoReconnect: &autoRec,
+	}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer app.Connection.Disconnect(ctx, service.DisconnectReq{Reason: "done"})
+
+	// Groups
+	out, err := mustExec(t, ctx, app, "/groups")
+	if err != nil || !strings.Contains(out, "Server Admin") || !strings.Contains(out, "Channel Admin") {
+		t.Fatalf("/groups unexpected: out=%q err=%v", out, err)
+	}
+	if _, err := mustExec(t, ctx, app, "/sgadd Alice 6"); err != nil {
+		t.Fatalf("/sgadd: %v", err)
+	}
+	if _, err := mustExec(t, ctx, app, "/sgdel dbid:200 6"); err != nil {
+		t.Fatalf("/sgdel: %v", err)
+	}
+	if _, err := mustExec(t, ctx, app, "/cgset Alice 5 1"); err != nil {
+		t.Fatalf("/cgset: %v", err)
+	}
+
+	// Privilege keys
+	out, err = mustExec(t, ctx, app, `/tokenadd server 6 "CLI Invite"`)
+	if err != nil || !strings.Contains(out, "MOCK-KEY-") {
+		t.Fatalf("/tokenadd unexpected: out=%q err=%v", out, err)
+	}
+	tok := strings.TrimSpace(strings.TrimPrefix(out, "Created privilege key:"))
+	out, err = mustExec(t, ctx, app, "/tokenlist")
+	if err != nil || !strings.Contains(out, tok) || !strings.Contains(out, "Server Admin") {
+		t.Fatalf("/tokenlist unexpected: out=%q err=%v", out, err)
+	}
+	if _, err := mustExec(t, ctx, app, "/tokendel "+tok); err != nil {
+		t.Fatalf("/tokendel: %v", err)
+	}
+
+	// Server edit
+	out, err = mustExec(t, ctx, app, `/serveredit name "CLI HQ"`)
+	if err != nil || !strings.Contains(out, "CLI HQ") {
+		t.Fatalf("/serveredit name unexpected: out=%q err=%v", out, err)
+	}
+	if _, err := mustExec(t, ctx, app, "/serveredit seclevel 15"); err != nil {
+		t.Fatalf("/serveredit seclevel: %v", err)
+	}
+
+	// Bans
+	if _, err := mustExec(t, ctx, app, `/banadd ip 192.0.2.9 600 "cli ban"`); err != nil {
+		t.Fatalf("/banadd: %v", err)
+	}
+	out, err = mustExec(t, ctx, app, "/bans")
+	if err != nil || !strings.Contains(out, "192.0.2.9") || !strings.Contains(out, "cli ban") {
+		t.Fatalf("/bans unexpected: out=%q err=%v", out, err)
+	}
+	if _, err := mustExec(t, ctx, app, "/bandel 1"); err != nil {
+		t.Fatalf("/bandel: %v", err)
+	}
+}
+
+func mustExec(t *testing.T, ctx context.Context, app *service.App, line string) (string, error) {
+	t.Helper()
+	_, out, err := executeLine(ctx, app, line)
+	return out, err
+}

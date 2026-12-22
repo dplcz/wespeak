@@ -434,6 +434,7 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			renderContextMenuItems(c, p, cm, []MenuAction{
 				{Label: "编辑个人资料与离开状态", OnSelect: func() { st.OpenProfileModal() }},
 				{Label: "查看我的详情", OnSelect: func() { st.InspectClient(cl.ID) }},
+				{Label: "管理分组…", Disabled: sess.State != service.ConnectionStateConnected, OnSelect: func() { st.OpenClientGroupsModal(cl) }},
 				{
 					Label:    "复制身份标识",
 					Disabled: cl.UID == "",
@@ -506,6 +507,7 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			},
 			{Label: "移动到其他频道…", OnSelect: func() { st.OpenMoveClientModal(cl) }},
 			{Label: talkLbl, OnSelect: func() { st.ToggleClientTalkPower(cl) }},
+			{Label: "管理分组…", OnSelect: func() { st.OpenClientGroupsModal(cl) }},
 			{Separator: true},
 			{Label: "踢出频道…", OnSelect: func() { st.OpenKickModal(cl, "channel") }},
 			{Label: "踢出服务器…", OnSelect: func() { st.OpenKickModal(cl, "server") }},

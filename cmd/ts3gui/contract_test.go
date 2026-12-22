@@ -305,6 +305,40 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	renderAt(1200, 760)
 	st.ChannelDeleteModal = store.ChannelDeleteModalState{}
 
+	st.ClientGroupsModal = store.ClientGroupsModalState{Open: true, ClientID: 20, ClientName: "Alice", ClientDatabaseID: 200, ChannelID: 2, ChannelName: "Lobby"}
+	renderAt(1200, 760)
+	st.ClientGroupsModal = store.ClientGroupsModalState{}
+
+	st.PrivilegeKeysModal = store.PrivilegeKeysModalState{
+		Open:               true,
+		TokenType:          "channel_group",
+		GroupID:            5,
+		ChannelID:          1,
+		LastGeneratedToken: "TEST-GENERATED-KEY",
+		Keys: []service.PrivilegeKeyDTO{
+			{Token: "KEY-1", Type: "server_group", GroupID: 6, GroupName: "Server Admin", CreatedUnix: 1700000000, Description: "Invite"},
+			{Token: "KEY-2", Type: "channel_group", GroupID: 5, GroupName: "Channel Admin", ChannelID: 1, ChannelName: "Lobby", CreatedUnix: 1700000100},
+		},
+	}
+	renderAt(1200, 760)
+	st.PrivilegeKeysModal.TokenType = "server_group"
+	renderAt(390, 844)
+	st.PrivilegeKeysModal = store.PrivilegeKeysModalState{}
+
+	st.ServerEditModal = store.ServerEditModalState{Open: true, Name: "WeSpeak", WelcomeMessage: "Hi", HostMessage: "Notice", HostMessageMode: "modal", HasPassword: true, MaxClientsStr: "32", SecurityLevelStr: "8"}
+	renderAt(1200, 760)
+	st.ServerEditModal = store.ServerEditModalState{}
+
+	st.BansModal = store.BansModalState{
+		Open:        true,
+		DurationSec: 3600,
+		Bans: []service.BanEntryDTO{
+			{BanID: 1, IP: "198.51.100.10", Name: "Spammer", UID: "badUID123=", DurationSec: 0, InvokerName: "Admin", Reason: "Spam", Enforcements: 3, CreatedUnix: 1700000000},
+		},
+	}
+	renderAt(1200, 760)
+	st.BansModal = store.BansModalState{}
+
 	// Channel tree filtering
 	sess.ChannelFilter = "lobby"
 	renderAt(1200, 760)
