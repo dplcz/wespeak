@@ -75,6 +75,7 @@
 | BUG-002 | `voice/pipeline` | `P1` | RNNoise 降噪下大音量麦克风突变会导致过度下压与失真 | `全平台` | `fix/rnnoise-loud-mic-ducking-distortion` → `main` | `9759174` (PR #10) | `已完成` | 通过净空缩放、温和下压上限、快速释放与单次软限幅修复，已随 `v0.2.0-rc.1` 打包 |
 | BUG-003 | `voice` / `service` | `P1` | 取消试麦或切换设备后，迟到完成的旧设备打开请求可能泄露音频流 | `全平台` | `feat/macos-linux-audio-ptt` → `main` | `ba90e6a` (PR #11)<br>`c370c1d` (merge) | `已完成` | 已补充竞态测试并合入 `main` |
 | BUG-004 | `internal/gui/store` / `service` | `P2` | 退出重启后已收藏服务器书签星标显示为空心五角星，再次点击报“名称已存在” | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `待测试` | `ConnectResp`/`ReadyEvent` 透传 `Address`/`BookmarkID`/`BookmarkName`，新增 `normalizeHostPort`（保留 `defaultPort`）与 `uniqueBookmarkName` 重名消歧；已过单测，待实机重启回归（若域名与 IP 别名切换仍不一致可后续持久化 `ServerUID`） |
+| BUG-005 | `internal/gui/store` | `P1` | 同一服务器保存多个频道书签时，取消当前收藏会误删其他书签 | `全平台` | `-` | `-` | `未完成` | 复现时两条书签均被删除 |
 
 ---
 
@@ -91,6 +92,7 @@
 | FEAT-007 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 高频成员管控：支持踢出频道、踢出服务器（可选原因）、临时/永久封禁、移动成员到指定频道（含拉到我所在频道）、授予/撤销频道发言权 | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `已完成` | 由 `FEAT-005` 第一批拆分，已合入 `main`；2026-12-22 确认完成（服务端无权时统一提示「没有执行此操作的权限」） |
 | FEAT-008 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 频道基础管理：支持创建频道/子频道、编辑频道（名称/话题/描述/密码/音质模式/人数上限/类型）、删除频道（含强制删除选项与确认弹窗） | `全平台` | `feat/admin-basic` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge) | `已完成` | 由 `FEAT-005` 第一批拆分，已合入 `main`；2026-12-22 确认完成（`channelcreate`/`channeledit` 按 TS3 协议传明文密码） |
 | FEAT-009 | `client` / `service` / `internal/gui` / `cmd/ts3cli` | `P2` | 分组、密钥与服务器设置管理：支持成员服务器组/频道组分配（过滤模板与查询组）、权限密钥生成/一键复制/列表/删除（与 `FEAT-001` 闭环）、编辑服务器设置（名称/欢迎消息/公告及模式/密码/最大人数/最低安全等级）及封禁记录查看/添加/删除 | `全平台` | `feat/admin-groups-tokens-server` | `889a2bf` | `已完成` | 由 `FEAT-005` 第二批拆分；兼容 `token*` 与 `privilegekey*` 回退，`serveredit` 后自动刷新 `servergetvariables` 同步最新属性；2026-12-22 确认测试通过（合并原 `FEAT-009`–`011`，含封禁弹窗下拉框布局修复） |
+| FEAT-010 | `client` / `service` / `internal/gui` | `P2` | 显示成员头像并支持上传个人头像 | `全平台` | `-` | `-` | `未完成` | 从 `FEAT-005` 单独拆出头像传输 |
 
 ---
 
