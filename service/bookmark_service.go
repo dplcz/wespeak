@@ -139,14 +139,18 @@ func (s *BookmarkService) Update(_ context.Context, req UpdateBookmarkReq) (Book
 
 // Delete removes a bookmark by ID or name.
 func (s *BookmarkService) Delete(_ context.Context, req DeleteBookmarkReq) (AckResp, error) {
-	if strings.TrimSpace(req.IDOrName) == "" {
+	id := strings.TrimSpace(req.IDOrName)
+	if id == "" {
 		return AckResp{}, invalidArg("idOrName is required")
 	}
-	b, err := s.app.store.Bookmarks.Find(req.IDOrName)
-	if err != nil {
-		return AckResp{}, mapError(err)
+	if !req.ExactID {
+		b, err := s.app.store.Bookmarks.Find(id)
+		if err != nil {
+			return AckResp{}, mapError(err)
+		}
+		id = b.ID
 	}
-	if err := s.app.store.Bookmarks.Delete(b.ID); err != nil {
+	if err := s.app.store.Bookmarks.Delete(id); err != nil {
 		return AckResp{}, mapError(err)
 	}
 	return AckResp{OK: true}, nil
@@ -189,6 +193,7 @@ func (s *BookmarkService) SaveCurrentSession(_ context.Context, req SaveCurrentS
 		Name:             name,
 		Host:             host,
 		Port:             port,
+		ServerUID:        string(b.Server().Uid()),
 		ServerPassword:   sess.meta.ServerPassword,
 		DefaultChannel:   curChan,
 		ChannelPassword:  sess.meta.ChannelPassword,

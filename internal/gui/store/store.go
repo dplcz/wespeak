@@ -512,6 +512,8 @@ type AppStore struct {
 	// Bookmarks & Identities
 	Bookmarks          []service.BookmarkDTO
 	BookmarkFilter     string
+	bookmarkRefreshID  uint64
+	bookmarkSaving     bool
 	Identities         []service.IdentityDTO
 	SelectedIdentityID string
 	IdentityEditName   string

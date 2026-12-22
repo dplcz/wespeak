@@ -317,10 +317,10 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if p.Address != "" {
 			sess.Address = p.Address
 		}
-		if p.BookmarkID != "" {
+		// An automatic reconnect carries the original metadata even if the
+		// user has since saved or deleted a bookmark in this session.
+		if !p.Reconnected {
 			sess.BookmarkID = p.BookmarkID
-		}
-		if p.BookmarkName != "" {
 			sess.BookmarkName = p.BookmarkName
 		}
 		sess.OwnClientID = p.OwnClientID

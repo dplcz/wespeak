@@ -202,6 +202,7 @@ func toBookmarkDTO(b storage.Bookmark) BookmarkDTO {
 		Host:               b.Host,
 		Port:               b.Port,
 		Address:            b.Address(),
+		ServerUID:          b.ServerUID,
 		HasServerPassword:  b.ServerPassword != "",
 		DefaultChannel:     b.DefaultChannel,
 		HasChannelPassword: b.ChannelPassword != "",
