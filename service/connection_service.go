@@ -511,6 +511,201 @@ func (s *ConnectionService) UsePrivilegeKey(ctx context.Context, req UsePrivileg
 	return AckResp{OK: true}, nil
 }
 
+// ListPrivilegeKeys lists unused privilege keys on the active virtual server.
+func (s *ConnectionService) ListPrivilegeKeys(ctx context.Context, req ListPrivilegeKeysReq) (ListPrivilegeKeysResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return ListPrivilegeKeysResp{}, err
+	}
+	rows, err := sess.cli.ListPrivilegeKeys(ctx)
+	if err != nil {
+		return ListPrivilegeKeysResp{}, mapError(err)
+	}
+	b := sess.cli.Book()
+	keys := make([]PrivilegeKeyDTO, 0, len(rows))
+	for _, r := range rows {
+		keys = append(keys, toPrivilegeKeyDTO(b, r))
+	}
+	return ListPrivilegeKeysResp{
+		SessionID: sess.id,
+		Keys:      keys,
+	}, nil
+}
+
+// CreatePrivilegeKey generates a new server-group or channel-group privilege key.
+func (s *ConnectionService) CreatePrivilegeKey(ctx context.Context, req CreatePrivilegeKeyReq) (CreatePrivilegeKeyResp, error) {
+	tokType, err := parseTokenType(req.Type)
+	if err != nil {
+		return CreatePrivilegeKeyResp{}, err
+	}
+	if req.GroupID == 0 {
+		return CreatePrivilegeKeyResp{}, invalidArg("groupId is required")
+	}
+	chID := protocol.ChannelId(req.ChannelID)
+	if tokType == protocol.TokenTypeChannelGroup {
+		if chID == 0 {
+			return CreatePrivilegeKeyResp{}, invalidArg("channelId is required for channel_group privilege key")
+		}
+	} else {
+		chID = 0
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return CreatePrivilegeKeyResp{}, err
+	}
+	desc := strings.TrimSpace(req.Description)
+	tok, err := sess.cli.AddPrivilegeKey(ctx, tokType, req.GroupID, chID, desc)
+	if err != nil {
+		return CreatePrivilegeKeyResp{}, mapError(err)
+	}
+	keyDTO := toPrivilegeKeyDTO(sess.cli.Book(), protocol.TokenList{
+		Token:            tok,
+		TokenType:        tokType,
+		TokenId1:         req.GroupID,
+		TokenId2:         chID,
+		TokenCreateTime:  protocol.DateTime(time.Now().Unix()),
+		TokenDescription: desc,
+	})
+	return CreatePrivilegeKeyResp{
+		SessionID: sess.id,
+		Token:     tok,
+		Key:       keyDTO,
+	}, nil
+}
+
+// DeletePrivilegeKey deletes an unused privilege key from the active virtual server.
+func (s *ConnectionService) DeletePrivilegeKey(ctx context.Context, req DeletePrivilegeKeyReq) (AckResp, error) {
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		return AckResp{}, invalidArg("token is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.DeletePrivilegeKey(ctx, token); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// EditServer edits virtual server properties and returns the refreshed server summary.
+func (s *ConnectionService) EditServer(ctx context.Context, req EditServerReq) (ServerInfoDTO, error) {
+	var params client.ServerEditParams
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			return ServerInfoDTO{}, invalidArg("server name cannot be empty")
+		}
+		params.Name = &trimmed
+	}
+	params.WelcomeMessage = req.WelcomeMessage
+	params.HostMessage = req.HostMessage
+	if req.HostMessageMode != nil {
+		mode, err := parseHostMessageMode(*req.HostMessageMode)
+		if err != nil {
+			return ServerInfoDTO{}, err
+		}
+		params.HostMessageMode = &mode
+	}
+	params.Password = req.Password
+	if req.MaxClients != nil {
+		if *req.MaxClients == 0 {
+			return ServerInfoDTO{}, invalidArg("maxClients must be at least 1")
+		}
+		params.MaxClients = req.MaxClients
+	}
+	params.NeededIdentitySecurityLevel = req.NeededIdentitySecurityLevel
+	if params.Name == nil &&
+		params.WelcomeMessage == nil &&
+		params.HostMessage == nil &&
+		params.HostMessageMode == nil &&
+		params.Password == nil &&
+		params.MaxClients == nil &&
+		params.NeededIdentitySecurityLevel == nil {
+		return ServerInfoDTO{}, invalidArg("at least one server property must be specified")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return ServerInfoDTO{}, err
+	}
+	if err := sess.cli.EditServer(ctx, params); err != nil {
+		return ServerInfoDTO{}, mapError(err)
+	}
+	sess.statsMu.Lock()
+	sess.lastServerVarsAt = time.Now()
+	sess.statsMu.Unlock()
+
+	b := sess.cli.Book()
+	srv := b.Server()
+	return ServerInfoDTO{
+		SessionID: sess.id,
+		Server:    toServerSummaryDTO(srv, len(b.Channels()), len(b.Clients()), sess.cli.PingRTT()),
+	}, nil
+}
+
+// ListBans lists active ban rules on the virtual server.
+func (s *ConnectionService) ListBans(ctx context.Context, req ListBansReq) (ListBansResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return ListBansResp{}, err
+	}
+	rows, err := sess.cli.ListBans(ctx)
+	if err != nil {
+		return ListBansResp{}, mapError(err)
+	}
+	bans := make([]BanEntryDTO, 0, len(rows))
+	for _, r := range rows {
+		bans = append(bans, toBanEntryDTO(r))
+	}
+	return ListBansResp{
+		SessionID: sess.id,
+		Bans:      bans,
+	}, nil
+}
+
+// AddBan adds a manual ban rule matching IP, Name, and/or UID.
+func (s *ConnectionService) AddBan(ctx context.Context, req AddBanReq) (AckResp, error) {
+	ip := strings.TrimSpace(req.IP)
+	name := strings.TrimSpace(req.Name)
+	uid := strings.TrimSpace(req.UID)
+	if ip == "" && name == "" && uid == "" {
+		return AckResp{}, invalidArg("at least one of ip, name, or uid is required")
+	}
+	if req.DurationSec < 0 {
+		return AckResp{}, invalidArg("durationSec cannot be negative")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.AddBan(ctx, client.BanAddParams{
+		IP:          ip,
+		Name:        name,
+		UID:         uid,
+		DurationSec: req.DurationSec,
+		Reason:      req.Reason,
+	}); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// DeleteBan removes an active ban rule by BanID.
+func (s *ConnectionService) DeleteBan(ctx context.Context, req DeleteBanReq) (AckResp, error) {
+	if req.BanID == 0 {
+		return AckResp{}, invalidArg("banId is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.DeleteBan(ctx, req.BanID); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
 // GetStats returns local real-time UDP transport & voice RX statistics merged with optional
 // TTL-guarded server-reported ConnectionClientData / ConnectionServerData.
 func (s *ConnectionService) GetStats(ctx context.Context, req GetConnectionStatsReq) (ConnectionStatsDTO, error) {

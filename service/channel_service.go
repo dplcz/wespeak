@@ -355,6 +355,93 @@ func (s *ChannelService) SetClientTalkPower(ctx context.Context, req SetClientTa
 	return AckResp{OK: true}, nil
 }
 
+// AddClientToServerGroup adds a client (by DB ID or visible client ID/name) to a server group.
+func (s *ChannelService) AddClientToServerGroup(ctx context.Context, req SetClientServerGroupReq) (AckResp, error) {
+	if req.ServerGroupID == 0 {
+		return AckResp{}, invalidArg("serverGroupId is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	dbID, _, err := resolveAdminClientDBID(sess.cli.Book(), req.ClientDatabaseID, req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.AddClientToServerGroup(ctx, protocol.ServerGroupId(req.ServerGroupID), dbID); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// RemoveClientFromServerGroup removes a client (by DB ID or visible client ID/name) from a server group.
+func (s *ChannelService) RemoveClientFromServerGroup(ctx context.Context, req SetClientServerGroupReq) (AckResp, error) {
+	if req.ServerGroupID == 0 {
+		return AckResp{}, invalidArg("serverGroupId is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	dbID, _, err := resolveAdminClientDBID(sess.cli.Book(), req.ClientDatabaseID, req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.RemoveClientFromServerGroup(ctx, protocol.ServerGroupId(req.ServerGroupID), dbID); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+// SetClientChannelGroup assigns a client's channel group in ChannelID (defaults to the client's current channel).
+func (s *ChannelService) SetClientChannelGroup(ctx context.Context, req SetClientChannelGroupReq) (AckResp, error) {
+	if req.ChannelGroupID == 0 {
+		return AckResp{}, invalidArg("channelGroupId is required")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	b := sess.cli.Book()
+	dbID, cl, err := resolveAdminClientDBID(b, req.ClientDatabaseID, req.TargetClientID, req.TargetClientName)
+	if err != nil {
+		return AckResp{}, err
+	}
+	chID := protocol.ChannelId(req.ChannelID)
+	if chID == 0 && cl != nil {
+		chID = cl.Channel
+	}
+	if chID == 0 {
+		return AckResp{}, invalidArg("channelId is required when target client channel is unknown")
+	}
+	if err := sess.cli.SetClientChannelGroup(ctx, protocol.ChannelGroupId(req.ChannelGroupID), chID, dbID); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
+func resolveAdminClientDBID(b *book.Book, dbID uint64, clID uint16, name string) (protocol.ClientDbId, *book.Client, error) {
+	if dbID != 0 {
+		var cl *book.Client
+		if clID != 0 {
+			cl, _ = b.Client(protocol.ClientId(clID))
+		}
+		return protocol.ClientDbId(dbID), cl, nil
+	}
+	targetID, err := resolveAdminClientID(b, clID, name)
+	if err != nil {
+		return 0, nil, err
+	}
+	cl, ok := b.Client(targetID)
+	if !ok {
+		return 0, nil, newError(ErrCodeNotFound, fmt.Sprintf("client #%d not found", targetID), nil)
+	}
+	if cl.DatabaseId == 0 {
+		return 0, nil, newError(ErrCodeNotFound, fmt.Sprintf("client #%d database ID is unavailable", targetID), nil)
+	}
+	return cl.DatabaseId, cl, nil
+}
+
 // CreateChannel creates a new channel or sub-channel.
 func (s *ChannelService) CreateChannel(ctx context.Context, req CreateChannelReq) (AckResp, error) {
 	name := strings.TrimSpace(req.Name)

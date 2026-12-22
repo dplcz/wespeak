@@ -34,6 +34,51 @@ type VoiceRx struct {
 	Payload   []byte
 }
 
+// TokenRecord represents a privilege key stored by the mock server.
+type TokenRecord struct {
+	Token       string
+	Type        int
+	ID1         uint64
+	ID2         uint64
+	Created     int64
+	Description string
+}
+
+// BanRecord represents a ban entry stored by the mock server.
+type BanRecord struct {
+	BanID        uint32
+	IP           string
+	Name         string
+	UID          string
+	LastNickname string
+	Created      int64
+	Duration     int64
+	InvokerDBID  uint64
+	InvokerName  string
+	InvokerUID   string
+	Reason       string
+	Enforcements uint32
+}
+
+// GroupOpRecord captures the last group assignment command received by the mock server.
+type GroupOpRecord struct {
+	Command string
+	GroupID uint64
+	ChanID  uint64
+	DBID    uint64
+}
+
+// ServerEditRecord captures the live server properties managed by the mock server.
+type ServerEditRecord struct {
+	Name          string
+	Welcome       string
+	HostMessage   string
+	HostMsgMode   int
+	Password      string
+	MaxClients    uint16
+	SecurityLevel uint8
+}
+
 // Server simulates a full TS3 3.1+ UDP server for offline service/CLI integration and stress tests.
 type Server struct {
 	t        testing.TB
@@ -87,6 +132,16 @@ type Server struct {
 	lastEditedChannelPw   string
 	lastDeletedChannelID  uint64
 	lastDeletedForce      bool
+	rejectTokenAdminCmd   bool
+	lastTokenAdminCmd     string
+	nextTokenSeq          uint64
+	tokens                []TokenRecord
+	nextBanID             uint32
+	bans                  []BanRecord
+	lastGroupOp           GroupOpRecord
+	srvInitCustom         bool
+	srvNameCustom         bool
+	srvState              ServerEditRecord
 	connInfoReqCount      int
 	srvConnInfoReqCount   int
 	setConnInfoSeen       int
@@ -278,6 +333,64 @@ func (m *Server) LastChannelAdmin() (createdName string, editedID uint64, edited
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastCreatedChannel, m.lastEditedChannelID, m.lastEditedChannelName, m.lastEditedChannelPw, m.lastDeletedChannelID, m.lastDeletedForce
+}
+
+// SetRejectTokenAdminCmd makes tokenadd/tokenlist/tokendelete return ErrCommandNotFound
+// so clients can exercise fallback to privilegekeyadd/privilegekeylist/privilegekeydelete.
+func (m *Server) SetRejectTokenAdminCmd(reject bool) {
+	m.mu.Lock()
+	m.rejectTokenAdminCmd = reject
+	m.mu.Unlock()
+}
+
+// LastTokenAdminCmd returns the last token admin command received by the mock server.
+func (m *Server) LastTokenAdminCmd() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastTokenAdminCmd
+}
+
+// LastGroupOp returns the last server/channel group assignment received by the mock server.
+func (m *Server) LastGroupOp() GroupOpRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastGroupOp
+}
+
+// ServerEditState returns the current live mock server settings.
+func (m *Server) ServerEditState() ServerEditRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureSrvStateLocked(m.sessions)
+	return m.srvState
+}
+
+// TokensSnapshot returns a copy of active mock privilege keys.
+func (m *Server) TokensSnapshot() []TokenRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]TokenRecord(nil), m.tokens...)
+}
+
+// BansSnapshot returns a copy of active mock ban records.
+func (m *Server) BansSnapshot() []BanRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]BanRecord(nil), m.bans...)
+}
+
+func (m *Server) ensureSrvStateLocked(sessNum int) {
+	if !m.srvInitCustom {
+		m.srvInitCustom = true
+		m.srvState = ServerEditRecord{
+			Name:          fmt.Sprintf("Mock TS3 #%d", sessNum),
+			Welcome:       "Welcome",
+			MaxClients:    32,
+			SecurityLevel: 8,
+		}
+	} else if !m.srvNameCustom {
+		m.srvState.Name = fmt.Sprintf("Mock TS3 #%d", sessNum)
+	}
 }
 
 func (m *Server) Sessions() int {
@@ -693,8 +806,11 @@ func (m *Server) serve() {
 				if m.askForPrivilegeKey {
 					askKey = 1
 				}
-				initSrv := fmt.Sprintf(`initserver virtualserver_name=Mock\sTS3\s#%d virtualserver_welcomemessage=Welcome virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=32 virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage virtualserver_hostmessage_mode=0 virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=%d virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
-					sessNum, askKey, curClientID, command.Escape(curNick))
+				m.ensureSrvStateLocked(sessNum)
+				initSrv := fmt.Sprintf(`initserver virtualserver_name=%s virtualserver_welcomemessage=%s virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=%d virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage=%s virtualserver_hostmessage_mode=%d virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=%d virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
+					command.Escape(m.srvState.Name), command.Escape(m.srvState.Welcome), m.srvState.MaxClients,
+					command.Escape(m.srvState.HostMessage), m.srvState.HostMsgMode,
+					askKey, curClientID, command.Escape(curNick))
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(initSrv))
 
 				chRows := []string{
@@ -708,8 +824,8 @@ func (m *Server) serve() {
 				}
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(strings.Join(chRows, "|")))
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte("channellistfinished"))
-				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifyservergrouplist sgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50`))
-				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifychannelgrouplist cgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50`))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifyservergrouplist sgid=3 name=Server\sAdmin\sTemplate type=0 iconid=0 savedb=1 sortid=0 namemode=0 n_modifyp=100 n_member_addp=100|sgid=6 name=Server\sAdmin type=1 iconid=300 savedb=1 sortid=0 namemode=0 n_modifyp=75 n_member_addp=75|sgid=7 name=Normal type=1 iconid=0 savedb=1 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50|sgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=2 namemode=0 n_modifyp=75 n_member_addp=50`))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(`notifychannelgrouplist cgid=1 name=CA\sTemplate type=0 iconid=0 savedb=1 sortid=0 namemode=0 n_modifyp=100 n_member_addp=100|cgid=5 name=Channel\sAdmin type=1 iconid=100 savedb=1 sortid=0 namemode=0 n_modifyp=75 n_member_addp=50|cgid=6 name=Operator type=1 iconid=200 savedb=1 sortid=1 namemode=0 n_modifyp=75 n_member_addp=50|cgid=8 name=Guest type=1 iconid=0 savedb=0 sortid=2 namemode=0 n_modifyp=75 n_member_addp=50`))
 
 				enterSelf := fmt.Sprintf(`notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=%s client_input_muted=0 client_output_muted=0 client_outputonly_muted=0 client_input_hardware=1 client_output_hardware=1 client_meta_data client_is_recording=0 client_database_id=100 client_channel_group_id=8 client_servergroups=8 client_away=0 client_away_message client_type=0 client_flag_avatar client_talk_power=50 client_talk_request=0 client_talk_request_msg client_description client_is_talker=0 client_is_priority_speaker=0 client_unread_messages=0 client_nickname_phonetic client_needed_serverquery_view_power=75 client_icon_id=0 client_is_channel_commander=0 client_country client_channel_group_inherited_channel_id=1 client_badges`,
 					curClientID, command.Escape(curUID), command.Escape(curNick))
@@ -779,10 +895,223 @@ func (m *Server) serve() {
 				m.lastBanClient = clid
 				m.lastBanTime = dur
 				m.lastBanMsg = msg
+				m.nextBanID++
+				m.bans = append(m.bans, BanRecord{
+					BanID:        m.nextBanID,
+					LastNickname: fmt.Sprintf("client-%d", clid),
+					Created:      time.Now().Unix(),
+					Duration:     dur,
+					InvokerDBID:  100,
+					InvokerName:  curNick,
+					InvokerUID:   curUID,
+					Reason:       msg,
+				})
 				left := fmt.Sprintf(`notifyclientleftview cfid=2 ctid=0 reasonid=%d invokerid=%d invokername=%s invokeruid=%s reasonmsg=%s bantime=%d clid=%d`,
 					protocol.ReasonKickServerBan, curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg), dur, clid)
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(left))
 				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "servergroupaddclient":
+				row := cmd.First()
+				sgid := uint64(row.GetInt("sgid"))
+				dbid := uint64(row.GetInt("cldbid"))
+				m.lastGroupOp = GroupOpRecord{Command: cmd.Name, GroupID: sgid, DBID: dbid}
+				targetCLID := curClientID
+				targetUID := curUID
+				targetName := curNick
+				if dbid == 200 {
+					targetCLID = 20
+					targetUID = "aliceUID123="
+					targetName = "Alice"
+				}
+				ev := fmt.Sprintf(`notifyservergroupclientadded name=%s sgid=%d invokerid=%d invokername=%s invokeruid=%s clid=%d cluid=%s`,
+					command.Escape(targetName), sgid, curClientID, command.Escape(curNick), command.Escape(curUID), targetCLID, command.Escape(targetUID))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "servergroupdelclient":
+				row := cmd.First()
+				sgid := uint64(row.GetInt("sgid"))
+				dbid := uint64(row.GetInt("cldbid"))
+				m.lastGroupOp = GroupOpRecord{Command: cmd.Name, GroupID: sgid, DBID: dbid}
+				targetCLID := curClientID
+				targetUID := curUID
+				targetName := curNick
+				if dbid == 200 {
+					targetCLID = 20
+					targetUID = "aliceUID123="
+					targetName = "Alice"
+				}
+				ev := fmt.Sprintf(`notifyservergroupclientdeleted name=%s sgid=%d invokerid=%d invokername=%s invokeruid=%s clid=%d cluid=%s`,
+					command.Escape(targetName), sgid, curClientID, command.Escape(curNick), command.Escape(curUID), targetCLID, command.Escape(targetUID))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "setclientchannelgroup":
+				row := cmd.First()
+				cgid := uint64(row.GetInt("cgid"))
+				cid := uint64(row.GetInt("cid"))
+				dbid := uint64(row.GetInt("cldbid"))
+				m.lastGroupOp = GroupOpRecord{Command: cmd.Name, GroupID: cgid, ChanID: cid, DBID: dbid}
+				targetCLID := curClientID
+				if dbid == 200 {
+					targetCLID = 20
+				}
+				ev := fmt.Sprintf(`notifyclientchannelgroupchanged invokerid=%d invokername=%s invokeruid=%s cgid=%d cgi=%d cid=%d clid=%d`,
+					curClientID, command.Escape(curNick), command.Escape(curUID), cgid, cid, cid, targetCLID)
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "tokenadd", "privilegekeyadd":
+				if cmd.Name == "tokenadd" && m.rejectTokenAdminCmd {
+					sendAckAndErr(protocol.ErrCommandNotFound, "command not found")
+				} else {
+					row := cmd.First()
+					m.lastTokenAdminCmd = cmd.Name
+					m.nextTokenSeq++
+					tok := fmt.Sprintf("MOCK-KEY-%d", m.nextTokenSeq)
+					rec := TokenRecord{
+						Token:       tok,
+						Type:        int(row.GetInt("tokentype")),
+						ID1:         uint64(row.GetInt("tokenid1")),
+						ID2:         uint64(row.GetInt("tokenid2")),
+						Created:     time.Now().Unix(),
+						Description: row.GetString("tokendescription"),
+					}
+					m.tokens = append(m.tokens, rec)
+					m.sendS2CCommandLocked(packet.TypeCommand, []byte(fmt.Sprintf(`notifytokenadd token=%s`, command.Escape(tok))))
+					sendAckAndErr(protocol.ErrOk, "ok")
+				}
+
+			case "tokenlist", "privilegekeylist":
+				if cmd.Name == "tokenlist" && m.rejectTokenAdminCmd {
+					sendAckAndErr(protocol.ErrCommandNotFound, "command not found")
+				} else {
+					m.lastTokenAdminCmd = cmd.Name
+					if len(m.tokens) == 0 {
+						sendAckAndErr(protocol.ErrDatabaseEmptyResult, "database empty result set")
+					} else {
+						parts := make([]string, 0, len(m.tokens))
+						for i, rec := range m.tokens {
+							prefix := ""
+							if i == 0 {
+								prefix = "notifytokenlist "
+							}
+							parts = append(parts, fmt.Sprintf(`%stoken=%s token_type=%d token_id1=%d token_id2=%d token_created=%d token_description=%s`,
+								prefix, command.Escape(rec.Token), rec.Type, rec.ID1, rec.ID2, rec.Created, command.Escape(rec.Description)))
+						}
+						m.sendS2CCommandLocked(packet.TypeCommand, []byte(strings.Join(parts, "|")))
+						sendAckAndErr(protocol.ErrOk, "ok")
+					}
+				}
+
+			case "tokendelete", "privilegekeydelete":
+				if cmd.Name == "tokendelete" && m.rejectTokenAdminCmd {
+					sendAckAndErr(protocol.ErrCommandNotFound, "command not found")
+				} else {
+					m.lastTokenAdminCmd = cmd.Name
+					tok := cmd.First().GetString("token")
+					idx := -1
+					for i, rec := range m.tokens {
+						if rec.Token == tok {
+							idx = i
+							break
+						}
+					}
+					if idx < 0 {
+						sendAckAndErr(protocol.ErrPrivilegeKeyInvalid, "invalid privilege key")
+					} else {
+						m.tokens = append(m.tokens[:idx], m.tokens[idx+1:]...)
+						sendAckAndErr(protocol.ErrOk, "ok")
+					}
+				}
+
+			case "serveredit":
+				m.ensureSrvStateLocked(m.sessions)
+				row := cmd.First()
+				eb := command.NewBuilder("notifyserveredited").
+					ParamUint("invokerid", uint64(curClientID)).
+					Param("invokername", curNick).
+					Param("invokeruid", curUID).
+					ParamInt("reasonid", int64(protocol.ReasonChanneledit))
+				if name, ok := row.Get("virtualserver_name"); ok {
+					m.srvNameCustom = true
+					m.srvState.Name = name
+					eb.Param("virtualserver_name", name)
+				}
+				if w, ok := row.Get("virtualserver_welcomemessage"); ok {
+					m.srvState.Welcome = w
+				}
+				if hm, ok := row.Get("virtualserver_hostmessage"); ok {
+					m.srvState.HostMessage = hm
+				}
+				if mode, ok := row.Get("virtualserver_hostmessage_mode"); ok {
+					_ = mode
+					m.srvState.HostMsgMode = int(row.GetInt("virtualserver_hostmessage_mode"))
+				}
+				if pw, ok := row.Get("virtualserver_password"); ok {
+					m.srvState.Password = pw
+				}
+				if _, ok := row.Get("virtualserver_maxclients"); ok {
+					m.srvState.MaxClients = uint16(row.GetInt("virtualserver_maxclients"))
+				}
+				if _, ok := row.Get("virtualserver_needed_identity_security_level"); ok {
+					m.srvState.SecurityLevel = uint8(row.GetInt("virtualserver_needed_identity_security_level"))
+				}
+				m.sendS2CCommandLocked(packet.TypeCommand, eb.Bytes())
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "banlist":
+				if len(m.bans) == 0 {
+					sendAckAndErr(protocol.ErrDatabaseEmptyResult, "database empty result set")
+				} else {
+					parts := make([]string, 0, len(m.bans))
+					for i, rec := range m.bans {
+						prefix := ""
+						if i == 0 {
+							prefix = "notifybanlist "
+						}
+						parts = append(parts, fmt.Sprintf(`%sbanid=%d ip=%s name=%s uid=%s lastnickname=%s created=%d duration=%d invokercldbid=%d invokername=%s invokeruid=%s reason=%s enforcements=%d`,
+							prefix, rec.BanID, command.Escape(rec.IP), command.Escape(rec.Name), command.Escape(rec.UID),
+							command.Escape(rec.LastNickname), rec.Created, rec.Duration, rec.InvokerDBID,
+							command.Escape(rec.InvokerName), command.Escape(rec.InvokerUID), command.Escape(rec.Reason), rec.Enforcements))
+					}
+					m.sendS2CCommandLocked(packet.TypeCommand, []byte(strings.Join(parts, "|")))
+					sendAckAndErr(protocol.ErrOk, "ok")
+				}
+
+			case "banadd":
+				row := cmd.First()
+				m.nextBanID++
+				m.bans = append(m.bans, BanRecord{
+					BanID:       m.nextBanID,
+					IP:          row.GetString("ip"),
+					Name:        row.GetString("name"),
+					UID:         row.GetString("uid"),
+					Created:     time.Now().Unix(),
+					Duration:    row.GetInt("time"),
+					InvokerDBID: 100,
+					InvokerName: curNick,
+					InvokerUID:  curUID,
+					Reason:      row.GetString("banreason"),
+				})
+				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "bandel":
+				banID := uint32(cmd.First().GetInt("banid"))
+				idx := -1
+				for i, rec := range m.bans {
+					if rec.BanID == banID {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					sendAckAndErr(protocol.ErrBanInvalidId, "invalid ban id")
+				} else {
+					m.bans = append(m.bans[:idx], m.bans[idx+1:]...)
+					sendAckAndErr(protocol.ErrOk, "ok")
+				}
 
 			case "channelcreate":
 				row := cmd.First()
@@ -1003,7 +1332,13 @@ func (m *Server) serve() {
 				sendAckAndErr(protocol.ErrOk, "ok")
 
 			case "servergetvariables":
-				up := `notifyserverupdated virtualserver_uptime=3600 virtualserver_flag_password=0 virtualserver_default_channel_admin_group=5 virtualserver_max_download_total_bandwidth=0 virtualserver_max_upload_total_bandwidth=0 virtualserver_complain_autoban_count=5 virtualserver_complain_autoban_time=1200 virtualserver_complain_remove_time=3600 virtualserver_min_clients_in_channel_before_forced_silence=100 virtualserver_antiflood_points_tick_reduce=5 virtualserver_antiflood_points_needed_command_block=150 virtualserver_antiflood_points_needed_ip_block=250 virtualserver_antiflood_points_needed_plugin_block=0 virtualserver_client_connections=12 virtualserver_channelsonline=4 virtualserver_clientsonline=2 virtualserver_query_client_connections=0 virtualserver_queryclientsonline=0 virtualserver_download_quota=0 virtualserver_upload_quota=0 virtualserver_month_bytes_downloaded=0 virtualserver_month_bytes_uploaded=0 virtualserver_total_bytes_downloaded=0 virtualserver_total_bytes_uploaded=0 virtualserver_port=9987 virtualserver_autostart=1 virtualserver_machine_id virtualserver_needed_identity_security_level=8 virtualserver_log_client=0 virtualserver_log_query=0 virtualserver_log_channel=0 virtualserver_log_permissions=0 virtualserver_log_server=0 virtualserver_log_filetransfer=0 virtualserver_min_client_version=0 virtualserver_reserved_slots=0 virtualserver_total_packetloss_speech=0.01 virtualserver_total_packetloss_keepalive=0.00 virtualserver_total_packetloss_control=0.00 virtualserver_total_packetloss_total=0.005 virtualserver_total_ping=22.5 virtualserver_weblist_enabled=0 virtualserver_min_android_version=0 virtualserver_min_ios_version=0`
+				m.ensureSrvStateLocked(m.sessions)
+				hasPw := 0
+				if m.srvState.Password != "" {
+					hasPw = 1
+				}
+				up := fmt.Sprintf(`notifyserverupdated virtualserver_welcomemessage=%s virtualserver_maxclients=%d virtualserver_hostmessage=%s virtualserver_hostmessage_mode=%d virtualserver_uptime=3600 virtualserver_flag_password=%d virtualserver_default_channel_admin_group=5 virtualserver_max_download_total_bandwidth=0 virtualserver_max_upload_total_bandwidth=0 virtualserver_complain_autoban_count=5 virtualserver_complain_autoban_time=1200 virtualserver_complain_remove_time=3600 virtualserver_min_clients_in_channel_before_forced_silence=100 virtualserver_antiflood_points_tick_reduce=5 virtualserver_antiflood_points_needed_command_block=150 virtualserver_antiflood_points_needed_ip_block=250 virtualserver_antiflood_points_needed_plugin_block=0 virtualserver_client_connections=12 virtualserver_channelsonline=4 virtualserver_clientsonline=2 virtualserver_query_client_connections=0 virtualserver_queryclientsonline=0 virtualserver_download_quota=0 virtualserver_upload_quota=0 virtualserver_month_bytes_downloaded=0 virtualserver_month_bytes_uploaded=0 virtualserver_total_bytes_downloaded=0 virtualserver_total_bytes_uploaded=0 virtualserver_port=9987 virtualserver_autostart=1 virtualserver_machine_id virtualserver_needed_identity_security_level=%d virtualserver_log_client=0 virtualserver_log_query=0 virtualserver_log_channel=0 virtualserver_log_permissions=0 virtualserver_log_server=0 virtualserver_log_filetransfer=0 virtualserver_min_client_version=0 virtualserver_reserved_slots=0 virtualserver_total_packetloss_speech=0.01 virtualserver_total_packetloss_keepalive=0.00 virtualserver_total_packetloss_control=0.00 virtualserver_total_packetloss_total=0.005 virtualserver_total_ping=22.5 virtualserver_weblist_enabled=0 virtualserver_min_android_version=0 virtualserver_min_ios_version=0`,
+					command.Escape(m.srvState.Welcome), m.srvState.MaxClients, command.Escape(m.srvState.HostMessage), m.srvState.HostMsgMode, hasPw, m.srvState.SecurityLevel)
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(up))
 				sendAckAndErr(protocol.ErrOk, "ok")
 

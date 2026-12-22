@@ -290,6 +290,67 @@ func fromSettingsDTO(dto SettingsDTO) storage.Settings {
 	}
 }
 
+func hostMessageModeString(m protocol.HostMessageMode) string {
+	switch m {
+	case protocol.HostMessageModeLog:
+		return "log"
+	case protocol.HostMessageModeModal:
+		return "modal"
+	case protocol.HostMessageModeModalquit:
+		return "modalquit"
+	default:
+		return "none"
+	}
+}
+
+func parseHostMessageMode(raw string) (protocol.HostMessageMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none", "0", "":
+		return protocol.HostMessageModeNone, nil
+	case "log", "1":
+		return protocol.HostMessageModeLog, nil
+	case "modal", "2":
+		return protocol.HostMessageModeModal, nil
+	case "modalquit", "modal_quit", "3":
+		return protocol.HostMessageModeModalquit, nil
+	default:
+		return 0, invalidArg("hostMessageMode must be none, log, modal, or modalquit")
+	}
+}
+
+func groupTypeString(t protocol.GroupType) string {
+	switch t {
+	case protocol.GroupTypeTemplate:
+		return "template"
+	case protocol.GroupTypeRegular:
+		return "regular"
+	case protocol.GroupTypeQuery:
+		return "query"
+	default:
+		return strings.ToLower(t.String())
+	}
+}
+
+func tokenTypeString(t protocol.TokenType) string {
+	switch t {
+	case protocol.TokenTypeChannelGroup:
+		return "channel_group"
+	default:
+		return "server_group"
+	}
+}
+
+func parseTokenType(raw string) (protocol.TokenType, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "server_group", "servergroup", "server", "sg", "0":
+		return protocol.TokenTypeServerGroup, nil
+	case "channel_group", "channelgroup", "channel", "cg", "1":
+		return protocol.TokenTypeChannelGroup, nil
+	default:
+		return 0, invalidArg("type must be server_group or channel_group")
+	}
+}
+
 func toServerSummaryDTO(srv book.Server, channelCount, visibleClientCount int, pingRTT time.Duration) ServerSummaryDTO {
 	dto := ServerSummaryDTO{
 		ID:                  srv.Id,
@@ -297,6 +358,7 @@ func toServerSummaryDTO(srv book.Server, channelCount, visibleClientCount int, p
 		Name:                srv.Name,
 		WelcomeMessage:      srv.WelcomeMessage,
 		HostMessage:         srv.Hostmessage,
+		HostMessageMode:     hostMessageModeString(srv.HostmessageMode),
 		Platform:            srv.Platform,
 		Version:             srv.Version,
 		MaxClients:          srv.MaxClients,
@@ -326,6 +388,7 @@ func toServerGroupDTO(g *book.ServerGroup) ServerGroupDTO {
 	return ServerGroupDTO{
 		ID:          uint64(g.Id),
 		Name:        g.Name,
+		GroupType:   groupTypeString(g.GroupType),
 		IconID:      uint32(g.Icon),
 		SortID:      g.SortId,
 		IsPermanent: g.IsPermanent,
@@ -339,9 +402,52 @@ func toChannelGroupDTO(g *book.ChannelGroup) ChannelGroupDTO {
 	return ChannelGroupDTO{
 		ID:          uint64(g.Id),
 		Name:        g.Name,
+		GroupType:   groupTypeString(g.GroupType),
 		IconID:      uint32(g.Icon),
 		SortID:      g.SortId,
 		IsPermanent: g.IsPermanent,
+	}
+}
+
+func toPrivilegeKeyDTO(b *book.Book, row protocol.TokenList) PrivilegeKeyDTO {
+	dto := PrivilegeKeyDTO{
+		Token:       row.Token,
+		Type:        tokenTypeString(row.TokenType),
+		GroupID:     row.TokenId1,
+		ChannelID:   uint64(row.TokenId2),
+		CreatedUnix: int64(row.TokenCreateTime),
+		Description: row.TokenDescription,
+	}
+	if row.TokenType == protocol.TokenTypeChannelGroup {
+		if cg, ok := b.ChannelGroup(protocol.ChannelGroupId(row.TokenId1)); ok {
+			dto.GroupName = cg.Name
+		}
+		if row.TokenId2 != 0 {
+			if ch, ok := b.Channel(row.TokenId2); ok {
+				dto.ChannelName = ch.Name
+			}
+		}
+	} else {
+		if sg, ok := b.ServerGroup(protocol.ServerGroupId(row.TokenId1)); ok {
+			dto.GroupName = sg.Name
+		}
+	}
+	return dto
+}
+
+func toBanEntryDTO(row protocol.BanList) BanEntryDTO {
+	return BanEntryDTO{
+		BanID:             row.BanId,
+		IP:                string(row.Ip),
+		Name:              row.Name,
+		UID:               string(row.Uid),
+		LastNickname:      row.LastNickname,
+		CreatedUnix:       int64(row.Created),
+		DurationSec:       int64(row.Duration),
+		InvokerDatabaseID: uint64(row.InvokerDatabaseId),
+		InvokerName:       row.InvokerName,
+		Reason:            row.Reason,
+		Enforcements:      row.Enforcements,
 	}
 }
 

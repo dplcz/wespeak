@@ -60,9 +60,20 @@ type Client struct {
 	hwReportOut     bool
 
 	// Waiters for on-demand S2C notifications (notifyconnectioninfo, notifyserverconnectioninfo, etc.).
-	notifyMu      sync.Mutex
-	notifyClosed  bool
-	notifyWaiters map[notifyKey][]chan struct{}
+	notifyMu        sync.Mutex
+	notifyClosed    bool
+	notifyWaiters   map[notifyKey][]chan struct{}
+	tokenAddActive  bool
+	tokenAddBuf     []string
+	tokenListActive bool
+	tokenListBuf    []protocol.TokenList
+	banListActive   bool
+	banListBuf      []protocol.BanList
+
+	// Per-command serialization for multi-row/response S2C collectors.
+	tokenAddMu  sync.Mutex
+	tokenListMu sync.Mutex
+	banListMu   sync.Mutex
 
 	stopCh         chan struct{}
 	reconnectNowCh chan struct{}
@@ -554,6 +565,43 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 		return
 	}
 	if !known || len(msgs) == 0 {
+		return
+	}
+
+	// Capture response-only S2C payloads before touching Book state.
+	switch msgs[0].(type) {
+	case *protocol.TokenAdd:
+		c.notifyMu.Lock()
+		if c.tokenAddActive {
+			for _, msg := range msgs {
+				if m, ok := msg.(*protocol.TokenAdd); ok && m.Token != "" {
+					c.tokenAddBuf = append(c.tokenAddBuf, m.Token)
+				}
+			}
+		}
+		c.notifyMu.Unlock()
+		return
+	case *protocol.TokenList:
+		c.notifyMu.Lock()
+		if c.tokenListActive {
+			for _, msg := range msgs {
+				if m, ok := msg.(*protocol.TokenList); ok {
+					c.tokenListBuf = append(c.tokenListBuf, *m)
+				}
+			}
+		}
+		c.notifyMu.Unlock()
+		return
+	case *protocol.BanList:
+		c.notifyMu.Lock()
+		if c.banListActive {
+			for _, msg := range msgs {
+				if m, ok := msg.(*protocol.BanList); ok {
+					c.banListBuf = append(c.banListBuf, *m)
+				}
+			}
+		}
+		c.notifyMu.Unlock()
 		return
 	}
 
