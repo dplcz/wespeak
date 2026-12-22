@@ -350,7 +350,7 @@ func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palet
 			if !u.CanSelfUpdate {
 				hint := "当前平台或安装目录不支持应用内更新，请前往发布页手动下载。"
 				if runtime.GOOS == "android" {
-					hint = "请前往发布页下载新版安装包并覆盖安装。"
+					hint = "请核对发布页的签名说明。卸载旧版前请备份身份和配置。"
 				}
 				ui.Text(c, hint).FontSize(12).TextColor(p.TextMuted)
 			}
