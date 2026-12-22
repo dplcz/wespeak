@@ -234,12 +234,12 @@ wespeak/
   * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），已确认完成。
   * **分组、密钥与服务器设置管理 (`FEAT-009`)**：分支 `feat/admin-groups-tokens-server`（`889a2bf`）已完成测试验收，待合入 `main`。
 * **待回归验证（`待测试`）**：
+  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端确认后限时展示，Android 离线扫码并核对 UID 后导入。待实机验证相机授权、取消与跨设备导入。
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
   * **提示音压缩 (`TASK-007`)** 将 29 个 WAV 无损压缩，从 3.96 MiB 减至 2.06 MiB。播放器按需解压并缓存 PCM，待四端回归。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
   * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
 * **近期计划（`未完成`）**：
-  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
     * `TASK-004` 已进入待测试阶段。三端签名清单和客户端安装流程已实现，待通过正式发布包验证下载、安装和重启。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
@@ -256,6 +256,16 @@ wespeak/
 * `v0.2.0` 的清单只有 Windows 版本。macOS 和 Linux 用户需先手动安装包含新更新器的版本，后续发布的清单包含对应平台时才能使用应用内更新。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
 * Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
+
+### 用 Android 手机扫码导入桌面身份
+
+**身份二维码包含私钥，拿到截图的人也能使用你的身份。** 请先关闭屏幕共享，避免旁人看到二维码。自动隐藏无法让截图失效。
+
+1. 在桌面端进入「身份」，选择已保存的身份，点击「身份二维码」并「确认展示」。二维码将在 60 秒后或窗口失焦时隐藏，也可随时手动隐藏。
+2. 在 Android 端进入「身份」→「扫码导入身份」，按提示允许使用相机，用应用内的扫码页对准电脑屏幕。扫码在本机完成。
+3. 对照两端的身份名称和 UID，确认无误后点击「确认导入」。取消或预览超时不会保存身份，重复导入相同 UID 会被阻止。
+
+二维码沿用 TS3 的 `.ini` 身份格式。若身份内容超过 768 字节，或设备无法使用相机，可改用 `.ini` 文件导入。请同样妥善保管该文件。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）
@@ -515,6 +525,7 @@ WeSpeak 的纯 Go 核心架构（桌面端零 CGO）离不开以下优秀开源�
 * [`github.com/moutend/go-wca`](https://github.com/moutend/go-wca) — Windows Core Audio (WASAPI) 纯 Go COM 封装
 * [`github.com/ebitengine/purego`](https://github.com/ebitengine/purego) — Core Audio、Quartz、libpulse 和 X11 原生接口绑定
 * [`github.com/godbus/dbus/v5`](https://github.com/godbus/dbus) — Linux BlueZ 系统总线和 Wayland 桌面快捷键授权
+* [`go-qrcode`](https://github.com/skip2/go-qrcode) 与 [`ZXing Android Embedded`](https://github.com/journeyapps/zxing-android-embedded) — 桌面端二维码生成和 Android 端离线扫码
 * [`edwards25519`](https://github.com/FiloSottile/edwards25519) — 纯 Go 椭圆曲线运算库
 
 ---

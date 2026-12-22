@@ -132,6 +132,10 @@ func (s *IdentityService) Delete(_ context.Context, req DeleteIdentityReq) (AckR
 
 // ImportINI imports an official TS3 .ini identity from either FilePath or raw INI Content.
 func (s *IdentityService) ImportINI(_ context.Context, req ImportIdentityINIReq) (IdentityDTO, error) {
+	return s.importINI(req, false)
+}
+
+func (s *IdentityService) importINI(req ImportIdentityINIReq, rejectDuplicateUID bool) (IdentityDTO, error) {
 	filePath := strings.TrimSpace(req.FilePath)
 	hasContent := strings.TrimSpace(req.Content) != ""
 	if filePath == "" && !hasContent {
@@ -142,10 +146,11 @@ func (s *IdentityService) ImportINI(_ context.Context, req ImportIdentityINIReq)
 	}
 
 	opts := storage.ImportIdentityOptions{
-		Name:             req.Name,
-		DefaultNickname:  req.DefaultNickname,
-		PhoneticNickname: req.PhoneticNickname,
-		SetDefault:       req.SetDefault,
+		Name:               req.Name,
+		DefaultNickname:    req.DefaultNickname,
+		PhoneticNickname:   req.PhoneticNickname,
+		SetDefault:         req.SetDefault,
+		RejectDuplicateUID: rejectDuplicateUID,
 	}
 
 	var (

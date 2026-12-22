@@ -86,6 +86,7 @@ func main() {
 		closeOnce.Do(func() {
 			stopProf()
 			// Detach UI/tray/hotkey callbacks first so teardown never posts late frames.
+			st.IdentityQR = nil
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnHotkeysDirty = nil
@@ -171,6 +172,8 @@ func main() {
 
 		quitting = true
 		closingFlow = true
+		// Dismiss private content on the UI thread before background disconnect.
+		st.IdentityQR = nil
 		saveWindowSize()
 		st.Session().StatusBanner = "正在断开连接…"
 		if win != nil && !win.IsDestroyed() {

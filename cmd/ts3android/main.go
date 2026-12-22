@@ -56,6 +56,7 @@ func main() {
 	cleanup := func() {
 		closeOnce.Do(func() {
 			log.Printf("ts3android: shutdown starting")
+			st.IdentityQR = nil
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnThemeDirty = nil

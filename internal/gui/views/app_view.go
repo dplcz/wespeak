@@ -155,6 +155,8 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 // app and call foreground service alive via moveTaskToBack(true).
 func handlePhoneBack(st *store.AppStore) bool {
 	switch {
+	case st.DismissIdentityQR():
+		return true
 	case st.Palette.Open:
 		st.Palette.Open = false
 		return true
