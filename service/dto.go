@@ -537,6 +537,7 @@ type ClientDTO struct {
 	ServerGroups          []uint64 `json:"serverGroups,omitempty"`
 	ChannelGroupID        uint64   `json:"channelGroupId"`
 	IconID                uint32   `json:"iconId"`
+	AvatarHash            string   `json:"avatarHash,omitempty"`
 	Version               string   `json:"version,omitempty"`
 	Platform              string   `json:"platform,omitempty"`
 	ConnectionsTotal      uint32   `json:"connectionsTotal,omitempty"`
@@ -1081,6 +1082,7 @@ type BookmarkDTO struct {
 	Host               string     `json:"host"`
 	Port               uint16     `json:"port"`
 	Address            string     `json:"address"`
+	ServerUID          string     `json:"serverUid,omitempty"`
 	HasServerPassword  bool       `json:"hasServerPassword"`
 	DefaultChannel     string     `json:"defaultChannel,omitempty"`
 	HasChannelPassword bool       `json:"hasChannelPassword"`
@@ -1136,6 +1138,7 @@ type UpdateBookmarkReq struct {
 
 type DeleteBookmarkReq struct {
 	IDOrName string `json:"idOrName"`
+	ExactID  bool   `json:"exactId,omitempty"` // Never fall back to a name for a stale ID.
 }
 
 type SaveCurrentSessionBookmarkReq struct {

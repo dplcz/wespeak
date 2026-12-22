@@ -15,6 +15,11 @@ import (
 
 func newMobileTestStore(t *testing.T, connected bool) *store.AppStore {
 	t.Helper()
+	return newMobileTestStoreWithDispatch(t, connected, nil)
+}
+
+func newMobileTestStoreWithDispatch(t *testing.T, connected bool, dispatch func(func())) *store.AppStore {
+	t.Helper()
 	app, err := service.NewApp(service.AppOptions{
 		ConfigDir:     t.TempDir(),
 		DeviceManager: ts3mock.NewAudioDeviceManager(),
@@ -40,6 +45,7 @@ func newMobileTestStore(t *testing.T, connected bool) *store.AppStore {
 
 	st := store.NewAppStore(app)
 	t.Cleanup(func() { st.Shutdown() })
+	st.Dispatch = dispatch
 	st.Bootstrap()
 
 	if connected {

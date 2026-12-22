@@ -202,6 +202,7 @@ func toBookmarkDTO(b storage.Bookmark) BookmarkDTO {
 		Host:               b.Host,
 		Port:               b.Port,
 		Address:            b.Address(),
+		ServerUID:          b.ServerUID,
 		HasServerPassword:  b.ServerPassword != "",
 		DefaultChannel:     b.DefaultChannel,
 		HasChannelPassword: b.ChannelPassword != "",
@@ -537,6 +538,7 @@ func toClientDTO(cl *book.Client) ClientDTO {
 		ServerGroups:          groups,
 		ChannelGroupID:        uint64(cl.ChannelGroup),
 		IconID:                uint32(cl.Icon),
+		AvatarHash:            cl.AvatarHash,
 	}
 	if cl.Uid != nil {
 		dto.UID = string(*cl.Uid)

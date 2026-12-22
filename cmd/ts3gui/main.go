@@ -300,7 +300,7 @@ func main() {
 				Parent: win,
 				Title:  title,
 				Filters: []mygo.FileFilter{
-					{Name: "身份文件", Extensions: exts},
+					{Name: title, Extensions: exts},
 				},
 			})
 			if err != nil || len(paths) == 0 {

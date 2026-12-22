@@ -85,7 +85,7 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 
 	// Hero profile header
 	ui.Column(c).AlignItems(ui.Center).Gap(8).Padding(8, 0).Children(func() {
-		AvatarBadge(c, p, cl.UID, cl.IconID, cl.Name, 58, talking, whispering)
+		AvatarBadge(c, p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, 58, talking, whispering)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, cl.Name).FontSize(16).Bold().TextColor(p.Text)
 			if cl.CountryCode != "" {

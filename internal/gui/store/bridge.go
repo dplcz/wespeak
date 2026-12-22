@@ -295,6 +295,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		}
 		sess.State = p.NewState
 		sess.Connecting = p.NewState == service.ConnectionStateConnecting
+		if p.NewState != service.ConnectionStateConnected {
+			s.resetSessionOperations(p.SessionID)
+		}
 		if p.NewState == service.ConnectionStateConnected {
 			sess.StatusBanner = ""
 			sess.ReconnectAttempt = 0
@@ -317,10 +320,10 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if p.Address != "" {
 			sess.Address = p.Address
 		}
-		if p.BookmarkID != "" {
+		// An automatic reconnect carries the original metadata even if the
+		// user has since saved or deleted a bookmark in this session.
+		if !p.Reconnected {
 			sess.BookmarkID = p.BookmarkID
-		}
-		if p.BookmarkName != "" {
 			sess.BookmarkName = p.BookmarkName
 		}
 		sess.OwnClientID = p.OwnClientID
@@ -329,6 +332,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess.ReconnectAttempt = 0
 		sess.ReadyAt = time.Now()
 		if p.Reconnected {
+			s.resetSessionOperations(p.SessionID)
 			sess.LatestStats = nil
 			sess.BytesSentTotal = 0
 			sess.BytesRecvTotal = 0
@@ -356,6 +360,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
+		s.resetSessionOperations(p.SessionID)
 		sess.State = service.ConnectionStateReconnecting
 		sess.ReconnectAttempt = p.Attempt
 		sess.ReconnectDelayMs = p.DelayMs
@@ -390,6 +395,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			sess = s.SessionByID(p.SessionID)
 		}
 		if p.WillReconnect {
+			s.resetSessionOperations(p.SessionID)
 			sess.State = service.ConnectionStateReconnecting
 			sess.StatusBanner = "连接意外中断，正在准备自动重连…"
 			s.AppendActivity(sess, "warn", "连接中断，正在自动重连")

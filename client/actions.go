@@ -193,12 +193,46 @@ func (c *Client) UsePrivilegeKey(ctx context.Context, token string) error {
 	if key == "" {
 		return fmt.Errorf("client: privilege key is empty")
 	}
-	err := c.SendMessageAndWait(ctx, &protocol.TokenUse{Token: key})
-	var tsErr *protocol.TS3Error
-	if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrCommandNotFound {
-		return c.SendMessageAndWait(ctx, &protocol.PrivilegeKeyUse{Token: key})
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return err
+	// Keep the fallback on the original connection if we reconnect mid-request.
+	tr, err := c.activeTransport()
+	if err != nil {
+		return err
+	}
+	err = tr.SendMessageAndWait(ctx, &protocol.TokenUse{Token: key})
+	if isTS3ErrorCode(err, protocol.ErrCommandNotFound) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err = tr.SendMessageAndWait(ctx, &protocol.PrivilegeKeyUse{Token: key})
+	}
+	if err != nil {
+		return privilegeKeyError(err)
+	}
+	c.mu.Lock()
+	if c.tr == tr {
+		c.book.ClearPrivilegeKeyPrompt()
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// The server may echo the submitted secret in msg or extra_msg. Preserve
+// structured error handling and flood backoff without surfacing arbitrary text.
+func privilegeKeyError(err error) error {
+	var tsErr *protocol.TS3Error
+	if !errors.As(err, &tsErr) {
+		return err
+	}
+	safe := *tsErr
+	safe.Message = tsErr.Code.Description()
+	safe.ExtraMessage = ""
+	if retry, ok := tsErr.FloodRetryAfter(); ok {
+		safe.ExtraMessage = fmt.Sprintf("retry in %d ms", retry.Milliseconds())
+	}
+	return &safe
 }
 
 // --- Moderation & Channel Administration ---

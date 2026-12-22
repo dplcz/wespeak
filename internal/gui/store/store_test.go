@@ -285,6 +285,7 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 
 	var uiMu sync.Mutex
 	st := NewAppStore(app)
+	defer st.Shutdown()
 	st.Dispatch = func(fn func()) {
 		uiMu.Lock()
 		defer uiMu.Unlock()
@@ -320,7 +321,7 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	uiMu.Unlock()
 
 	waitUntil("connected to srv1", func() bool {
-		return st.IsConnected() && st.ActiveSessionID != ""
+		return st.IsConnected() && !st.DefaultSession.Connecting && st.ActiveSessionID != ""
 	})
 	uiMu.Lock()
 	firstSessID := st.ActiveSessionID
@@ -366,7 +367,7 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	uiMu.Unlock()
 
 	waitUntil("reconnected srv1 tab in place while retaining srv2 tab as disconnected", func() bool {
-		if !st.IsConnected() || st.ActiveSessionID == "" || st.ActiveSessionID == secondSessID {
+		if !st.IsConnected() || st.DefaultSession.Connecting || st.ActiveSessionID == "" || st.ActiveSessionID == secondSessID {
 			return false
 		}
 		tabs := st.SessionTabs()
@@ -396,7 +397,8 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 	uiMu.Unlock()
 
 	waitUntil("reconnect to srv2 succeeds after failed switch", func() bool {
-		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 2
+		// Ready can arrive before Connect finishes persisting bookmark metadata.
+		return st.IsConnected() && !st.DefaultSession.Connecting && st.Session().BookmarkID == bmResp.ID && len(st.SessionTabs()) == 2
 	})
 }
 

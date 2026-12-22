@@ -7,14 +7,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"ts3client/internal/gui/store"
 	"ts3client/internal/gui/theme"
 )
 
-// AvatarBadge renders a circular user avatar with initials and optional speaking/whispering ring.
-// M7 Extension Slot: uid and iconID are accepted here so TCP 30033 avatar/icon caching can swap in
-// decoded ui.Bitmap images globally without touching callers.
-func AvatarBadge(c *ui.Context, p *theme.Palette, uid string, iconID uint32, name string, size float32, talking, whispering bool) ui.Element {
-	_ = iconID // Reserved for M7 icon/avatar cache lookup.
+// AvatarBadge preserves the speaking ring and falls back to initials while loading.
+func AvatarBadge(c *ui.Context, p *theme.Palette, uid string, bitmap *ui.Bitmap, name string, size float32, talking, whispering bool) ui.Element {
 	seed := uid
 	if seed == "" {
 		seed = name
@@ -34,9 +32,58 @@ func AvatarBadge(c *ui.Context, p *theme.Palette, uid string, iconID uint32, nam
 		fontSize = 10
 	}
 	outer.Children(func() {
+		if bitmap != nil {
+			side := size
+			if talking || whispering {
+				side -= 4
+			}
+			ui.Avatar(c, name, bitmap).Size(side, side).Radius(side / 2)
+			return
+		}
 		ui.Text(c, initial).FontSize(fontSize).Bold().TextColor(ui.RGB(255, 255, 255)).SingleLine()
 	})
 	return outer
+}
+
+func profileAvatar(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+	d := st.ProfileModal.Avatar
+	me, ok := st.OwnClient()
+	if d == nil || !ok || !st.IsConnected() || st.OpenFileDialog == nil {
+		return
+	}
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		bitmap := d.Preview
+		if bitmap == nil {
+			bitmap = st.ClientAvatar(me.ID, me.UID)
+		}
+		AvatarBadge(c, p, me.UID, bitmap, me.Name, 50, false, false)
+		ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
+			switch {
+			case st.AvatarUploading():
+				ui.Text(c, "正在上传头像…").FontSize(13).TextColor(p.TextSecondary)
+			case d.Preview != nil:
+				ui.Row(c).Gap(6).Children(func() {
+					if ui.PrimaryButton(c, "确认上传").Height(30).Clicked() {
+						st.UploadAvatar()
+					}
+					if ui.Button(c, "放弃").Height(30).Clicked() {
+						d.Discard()
+					}
+				})
+				ui.Text(c, "上传后立即在当前服务器生效").FontSize(12).TextColor(p.TextMuted)
+			default:
+				ui.Row(c).Children(func() {
+					if ui.Button(c, "选择头像").Height(30).Disabled(d.Choosing).Clicked() {
+						st.ChooseAvatar()
+					}
+				})
+				ui.Text(c, "PNG、JPEG 或 GIF，最大 8 MB").FontSize(12).TextColor(p.TextMuted)
+			}
+		})
+	})
+	if d.Error != "" {
+		ui.Text(c, d.Error).FontSize(12.5).TextColor(p.Danger)
+	}
 }
 
 func firstInitial(name string) string {

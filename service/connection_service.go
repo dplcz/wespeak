@@ -367,12 +367,11 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 		return ConnectResp{}, mapError(err)
 	}
 
-	if bookmark != nil {
-		_ = s.app.store.Bookmarks.MarkConnected(bookmark.ID, time.Now())
-	}
-
 	b := cli.Book()
 	srv := b.Server()
+	if bookmark != nil {
+		_ = s.app.store.Bookmarks.MarkServerConnected(bookmark.ID, address, string(srv.Uid()), time.Now())
+	}
 	finalNick := nickname
 	if me, ok := b.OwnClient(); ok && me.Name != "" {
 		finalNick = me.Name

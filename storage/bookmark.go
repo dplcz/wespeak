@@ -18,6 +18,7 @@ type Bookmark struct {
 	Name             string     `json:"name"`
 	Host             string     `json:"host"`
 	Port             uint16     `json:"port"`
+	ServerUID        string     `json:"server_uid,omitempty"`
 	ServerPassword   string     `json:"server_password,omitempty"`
 	DefaultChannel   string     `json:"default_channel,omitempty"`
 	ChannelPassword  string     `json:"channel_password,omitempty"`
@@ -89,6 +90,7 @@ type persistedBookmark struct {
 	Name             string         `json:"name"`
 	Host             string         `json:"host"`
 	Port             uint16         `json:"port"`
+	ServerUID        string         `json:"server_uid,omitempty"`
 	ServerPassword   SecretEnvelope `json:"server_password,omitempty"`
 	DefaultChannel   string         `json:"default_channel,omitempty"`
 	ChannelPassword  SecretEnvelope `json:"channel_password,omitempty"`
@@ -168,6 +170,7 @@ func (s *BookmarkStore) sealBookmark(b Bookmark) (persistedBookmark, error) {
 		Name:             b.Name,
 		Host:             b.Host,
 		Port:             b.Port,
+		ServerUID:        b.ServerUID,
 		ServerPassword:   srvPw,
 		DefaultChannel:   b.DefaultChannel,
 		ChannelPassword:  chPw,
@@ -209,6 +212,7 @@ func (s *BookmarkStore) openBookmark(p persistedBookmark) (Bookmark, error) {
 		Name:             p.Name,
 		Host:             p.Host,
 		Port:             port,
+		ServerUID:        p.ServerUID,
 		ServerPassword:   srvPw,
 		DefaultChannel:   p.DefaultChannel,
 		ChannelPassword:  chPw,
@@ -385,9 +389,16 @@ func (s *BookmarkStore) Update(b Bookmark) (Bookmark, error) {
 		return Bookmark{}, fmt.Errorf("%w: bookmark named %q", ErrAlreadyExists, b.Name)
 	}
 
-	b.CreatedAt = doc.Bookmarks[idx].CreatedAt
-	if b.LastConnectedAt == nil && doc.Bookmarks[idx].LastConnectedAt != nil {
-		t := *doc.Bookmarks[idx].LastConnectedAt
+	// Only a successful connection can teach us the UID. A stale edit must
+	// neither lose a newly learned UID nor carry it over to another address.
+	old := &doc.Bookmarks[idx]
+	b.ServerUID = ""
+	if strings.EqualFold(old.Host, b.Host) && old.Port == b.Port {
+		b.ServerUID = old.ServerUID
+	}
+	b.CreatedAt = old.CreatedAt
+	if b.LastConnectedAt == nil && old.LastConnectedAt != nil {
+		t := *old.LastConnectedAt
 		b.LastConnectedAt = &t
 	}
 	b.UpdatedAt = time.Now().UTC()
@@ -428,6 +439,12 @@ func (s *BookmarkStore) Delete(id string) error {
 
 // MarkConnected records the last connection timestamp for an existing bookmark.
 func (s *BookmarkStore) MarkConnected(id string, at time.Time) error {
+	return s.MarkServerConnected(id, "", "", at)
+}
+
+// MarkServerConnected records a successful bookmark connection and learns
+// the handshake UID for a new or legacy bookmark without changing its secrets.
+func (s *BookmarkStore) MarkServerConnected(id, address, serverUID string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -445,8 +462,18 @@ func (s *BookmarkStore) MarkConnected(id string, at time.Time) error {
 	if idx < 0 {
 		return fmt.Errorf("%w: bookmark %q", ErrNotFound, id)
 	}
+	rec := &doc.Bookmarks[idx]
+	// An explicit address override, a concurrent edit, or a different
+	// server at the old address must not silently rebind the bookmark.
+	if serverUID != "" {
+		saved := Bookmark{Host: rec.Host, Port: rec.Port}
+		if address != saved.Address() || (rec.ServerUID != "" && rec.ServerUID != serverUID) {
+			return nil
+		}
+		rec.ServerUID = serverUID
+	}
 	t := at.UTC()
-	doc.Bookmarks[idx].LastConnectedAt = &t
-	doc.Bookmarks[idx].UpdatedAt = t
+	rec.LastConnectedAt = &t
+	rec.UpdatedAt = t
 	return s.saveUnlocked(doc)
 }

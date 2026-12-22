@@ -265,9 +265,17 @@ func channelPasswordModal(c *ui.Context, st *store.AppStore) {
 }
 
 func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
-	p := st.PaletteTokens()
 	m := &st.PrivilegeKeyModal
-	ui.Modal(c, &m.Open, func() {
+	if !m.Open {
+		return
+	}
+	if m.SessionID != st.ActiveSessionID || !st.IsConnected() {
+		st.ClosePrivilegeKeyModal()
+		return
+	}
+	p := st.PaletteTokens()
+	pending := st.PrivilegeKeyPending()
+	panel := ui.Modal(c, &m.Open, func() {
 		modalBody(c, st, 380, 12, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconKey).Size(18, 18).TextColor(p.Accent)
@@ -278,25 +286,34 @@ func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
 				hint = "当前服务器提示需要输入权限密钥以完成权限授予"
 			}
 			ui.Text(c, hint).FontSize(13).TextColor(p.TextSecondary)
-			in := ui.TextInput(c, &m.Token).Password().Placeholder("请输入权限密钥").AutoFocus().WidthPercent(100)
+			in := ui.TextInput(c, &m.Token).Password().ReadOnly(m.Submitting).Placeholder("请输入权限密钥").AutoFocus().WidthPercent(100)
+			if in.Changed() {
+				m.Error = ""
+			}
 			if m.Error != "" {
 				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				closeLabel := "取消"
+				if m.Submitting {
+					closeLabel = "关闭"
+				}
+				if ui.Button(c, closeLabel).Clicked() {
 					m.Open = false
-					m.Error = ""
 				}
 				label := "兑换"
-				if m.Submitting {
+				if pending {
 					label = "正在兑换…"
 				}
-				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
+				if (ui.PrimaryButton(c, label).Disabled(pending).Clicked() || in.Submitted()) && !pending {
 					st.SubmitPrivilegeKeyModal()
 				}
 			})
 		})
 	})
+	if !m.Open || (st.PhoneMode && panel.OverlayShortcut(0, ui.KeyBack)) {
+		st.ClosePrivilegeKeyModal()
+	}
 }
 
 func clientModerationModal(c *ui.Context, st *store.AppStore) {
@@ -561,6 +578,7 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 	ui.Modal(c, &m.Open, func() {
 		modalBody(c, st, 400, 12, func() {
 			ui.Text(c, "个人资料与状态").FontSize(17).Bold()
+			profileAvatar(c, st, p)
 			labeledField(c, p, "昵称", func() {
 				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
 			})
@@ -583,7 +601,7 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 				if ui.Button(c, "取消").Clicked() {
 					m.Open = false
 				}
-				if ui.PrimaryButton(c, "保存").Clicked() {
+				if ui.PrimaryButton(c, "保存").Disabled(m.Avatar.Pending()).Clicked() {
 					st.SubmitProfileModal()
 				}
 			})

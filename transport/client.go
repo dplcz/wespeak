@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -249,6 +250,14 @@ func (c *Client) ServerInfo() ServerInfo {
 	defer c.mu.Unlock()
 	return c.serverInfo
 }
+
+// RemoteIP returns the connected UDP peer, including any IPv6 interface zone.
+func (c *Client) RemoteIP() netip.Addr {
+	return c.conn.RemoteAddr().(*net.UDPAddr).AddrPort().Addr()
+}
+
+// Done closes when this particular transport shuts down, including on reconnect.
+func (c *Client) Done() <-chan struct{} { return c.stopCh }
 
 // ClientID returns the assigned client ID learned from initserver.
 func (c *Client) ClientID() uint16 {
@@ -1188,19 +1197,37 @@ func (c *Client) decryptS2CAdaptive(pkt *packet.S2CPacket, genID uint32) ([]byte
 	return c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, true)
 }
 
+// Inspect every row before truncation. Even errors can echo a supplied key in free text.
+func commandLogPreview(cmd *command.Command, raw string) string {
+	switch cmd.Name {
+	case "error":
+		return fmt.Sprintf("error id=%d", cmd.First().GetInt("id"))
+	case "notifystatusfiletransfer":
+		return fmt.Sprintf("notifystatusfiletransfer status=%d", cmd.First().GetInt("status"))
+	}
+	for _, row := range cmd.Rows {
+		for _, field := range row {
+			key := strings.ToLower(field.Key)
+			if key == "ftkey" || key == "privilegekey" || strings.Contains(key, "token") || strings.HasSuffix(key, "password") {
+				return cmd.Name + " [redacted]"
+			}
+		}
+	}
+	if len(raw) > 220 {
+		return raw[:220] + "...(truncated)"
+	}
+	return raw
+}
+
 func (c *Client) dispatchCommand(raw string, isLow bool) {
 	cmd := command.Parse(raw)
 	cmd.IsLow = isLow
 	if c.cfg.DebugPackets {
-		preview := raw
-		if len(preview) > 220 {
-			preview = preview[:220] + "...(truncated)"
-		}
 		tag := "cmd"
 		if isLow {
 			tag = "cmdlow"
 		}
-		c.cfg.Logger.Printf("[%s <-] %s", tag, preview)
+		c.cfg.Logger.Printf("[%s <-] %s", tag, commandLogPreview(cmd, raw))
 	}
 
 	switch cmd.Name {

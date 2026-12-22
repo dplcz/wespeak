@@ -156,6 +156,12 @@ func (s *AppStore) SelectSessionTab(sessionID string) {
 	if _, ok := s.Sessions[sessionID]; !ok {
 		return
 	}
+	if s.PrivilegeKeyModal.SessionID != sessionID {
+		s.ClosePrivilegeKeyModal()
+	}
+	if s.ActiveSessionID != sessionID {
+		s.ProfileModal = ProfileModalState{}
+	}
 	s.ActiveSessionID = sessionID
 	s.ActivePage = PageWorkspace
 	s.notifyTrayDirty()
@@ -807,6 +813,7 @@ func (s *AppStore) InspectServer() {
 func (s *AppStore) OpenProfileModal() {
 	me, _ := s.OwnClient()
 	s.ProfileModal = ProfileModalState{
+		Avatar:      &AvatarDraft{sessionID: s.ActiveSessionID, uid: me.UID},
 		Open:        true,
 		Nickname:    me.Name,
 		Description: me.Description,
@@ -817,6 +824,9 @@ func (s *AppStore) OpenProfileModal() {
 
 // SubmitProfileModal applies nickname, description, and away changes to the active session.
 func (s *AppStore) SubmitProfileModal() {
+	if draft := s.ProfileModal.Avatar; draft != nil && (!s.currentDraft(draft) || draft.Pending()) {
+		return
+	}
 	nick := strings.TrimSpace(s.ProfileModal.Nickname)
 	if nick == "" {
 		s.ProfileModal.Error = "昵称不能为空"
@@ -1008,7 +1018,10 @@ func (s *AppStore) OpenPrivilegeKeyModal(sessionID string, fromServerHint bool) 
 	if targetID == "" {
 		targetID = s.ActiveSessionID
 	}
-	if targetID == "" {
+	if targetID == "" || targetID != s.ActiveSessionID || !s.IsConnected() {
+		return
+	}
+	if s.PrivilegeKeyModal.Open && s.PrivilegeKeyModal.SessionID == targetID {
 		return
 	}
 	s.PrivilegeKeyModal = PrivilegeKeyModalState{
@@ -1018,10 +1031,36 @@ func (s *AppStore) OpenPrivilegeKeyModal(sessionID string, fromServerHint bool) 
 	}
 }
 
+// ClosePrivilegeKeyModal forgets the entered key, even when dismissed by Escape or Back.
+func (s *AppStore) ClosePrivilegeKeyModal() {
+	s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+}
+
+// PrivilegeKeyPending also covers a previous dialog awaiting a server response.
+func (s *AppStore) PrivilegeKeyPending() bool {
+	return s.privilegeRedemption != nil && s.privilegeRedemption.sessionID == s.PrivilegeKeyModal.SessionID
+}
+
+func (s *AppStore) resetPrivilegeKeySession(sessionID string) {
+	if s.PrivilegeKeyModal.SessionID == sessionID {
+		s.ClosePrivilegeKeyModal()
+	}
+	if req := s.privilegeRedemption; req != nil && req.sessionID == sessionID {
+		req.cancel()
+		s.privilegeRedemption = nil
+	}
+}
+
 // SubmitPrivilegeKeyModal redeems the entered privilege key on the target session.
 func (s *AppStore) SubmitPrivilegeKeyModal() {
 	m := &s.PrivilegeKeyModal
-	if m.Submitting {
+	if !m.Open || s.PrivilegeKeyPending() {
+		return
+	}
+	sessID := m.SessionID
+	sess := s.Sessions[sessID]
+	if sessID == "" || sessID != s.ActiveSessionID || sess == nil || sess.State != service.ConnectionStateConnected {
+		s.ClosePrivilegeKeyModal()
 		return
 	}
 	token := strings.TrimSpace(m.Token)
@@ -1029,54 +1068,46 @@ func (s *AppStore) SubmitPrivilegeKeyModal() {
 		m.Error = "请输入权限密钥"
 		return
 	}
-	sessID := m.SessionID
-	if sessID == "" {
-		sessID = s.ActiveSessionID
-	}
-	sess, ok := s.Sessions[sessID]
-	if !ok || sess == nil || sess.State != service.ConnectionStateConnected {
-		m.Error = "当前未连接到服务器"
-		return
-	}
-	m.SessionID = sessID
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	req := &privilegeKeyRedemption{sessionID: sessID, cancel: cancel}
+	s.privilegeRedemption = req
 	m.Submitting = true
 	m.Error = ""
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		_, err := s.App.Connection.UsePrivilegeKey(ctx, service.UsePrivilegeKeyReq{
 			SessionID: sessID,
 			Token:     token,
 		})
 		s.DispatchUI(func() {
-			if s.IsSessionClosed(sessID) {
-				if s.PrivilegeKeyModal.SessionID == sessID {
-					s.PrivilegeKeyModal = PrivilegeKeyModalState{}
-				}
+			if s.privilegeRedemption != req {
 				return
 			}
-			sameModal := s.PrivilegeKeyModal.SessionID == sessID
-			if sameModal {
-				s.PrivilegeKeyModal.Submitting = false
+			s.privilegeRedemption = nil
+			if s.IsSessionClosed(sessID) || s.Sessions[sessID] != sess || sess.State != service.ConnectionStateConnected {
+				s.resetPrivilegeKeySession(sessID)
+				return
 			}
+			// A reopened dialog cannot submit until this request completes.
+			sameModal := m.Open && m.SessionID == sessID && m.Submitting && s.ActiveSessionID == sessID
 			if err != nil {
 				if sameModal {
-					s.PrivilegeKeyModal.Error = theme.FriendlyError(err)
-				} else {
-					s.PushErrorToast(err)
+					m.Submitting = false
+					m.Error = theme.FriendlyError(err)
+					if service.CodeOf(err) == service.ErrCodeTimeout {
+						m.Error = "未收到兑换结果，请先检查当前权限再重试"
+					}
 				}
 				return
 			}
-			if cur, exists := s.Sessions[sessID]; exists && cur != nil {
-				cur.Server.AskForPrivilegekey = false
-				cur.PrivilegeKeyPrompted = true
-				s.AppendActivity(cur, "server", "已兑换权限密钥")
-			}
+			sess.Server.AskForPrivilegekey = false
+			sess.PrivilegeKeyPrompted = true
+			s.AppendActivity(sess, "server", "已兑换权限密钥")
 			if sameModal {
-				s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+				s.ClosePrivilegeKeyModal()
+				s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
 			}
-			s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
 		})
 	}()
 }
@@ -2103,12 +2134,17 @@ func (s *AppStore) ToggleMicTestLoopback(enabled bool) {
 
 // RefreshBookmarks reloads saved bookmarks from storage.
 func (s *AppStore) RefreshBookmarks() {
+	s.bookmarkRefreshID++
+	refreshID := s.bookmarkRefreshID
 	go func() {
 		resp, err := s.App.Bookmark.List(context.Background(), service.ListBookmarksReq{})
 		if err != nil {
 			return
 		}
 		s.DispatchUI(func() {
+			if refreshID != s.bookmarkRefreshID {
+				return
+			}
 			s.Bookmarks = resp.Bookmarks
 			s.notifyTrayDirty()
 		})
@@ -2226,11 +2262,28 @@ func (s *AppStore) SubmitBookmarkModal() {
 // DeleteBookmark removes a bookmark by ID.
 func (s *AppStore) DeleteBookmark(id string) {
 	go func() {
-		_, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id})
+		_, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id, ExactID: true})
 		s.DispatchUI(func() {
-			if err != nil {
+			if err != nil && service.CodeOf(err) != service.ErrCodeNotFound {
 				s.PushErrorToast(err)
 				return
+			}
+			s.Bookmarks = slices.DeleteFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool {
+				return bm.ID == id
+			})
+			for _, sess := range s.Sessions {
+				if sess == nil || sess.BookmarkID != id {
+					continue
+				}
+				sess.BookmarkID, sess.BookmarkName = "", ""
+				if sess.ConnectReq != nil && sess.ConnectReq.BookmarkIDOrName != "" {
+					req := *sess.ConnectReq
+					req.BookmarkIDOrName = ""
+					if req.Address == "" {
+						req.Address = sess.Address
+					}
+					sess.ConnectReq = &req
+				}
 			}
 			s.PushToast(ToastNotice{Title: "书签已删除", Type: "info"})
 			s.RefreshBookmarks()
@@ -2263,117 +2316,85 @@ func (s *AppStore) bookmarkMatchesSession(sess *SessionState, bm service.Bookmar
 	if sess == nil {
 		return false
 	}
-	if sess.BookmarkID != "" && bm.ID == sess.BookmarkID {
-		return true
+	if sess.Server.UID != "" && bm.ServerUID != "" {
+		return sess.Server.UID == bm.ServerUID
 	}
 	sessHost, sessPort := normalizeHostPort(sess.Address, 9987)
 	if sessHost == "" {
-		return false
+		return sess.BookmarkID != "" && bm.ID == sess.BookmarkID
 	}
 	bmHost, bmPort := normalizeHostPort(bm.Host, bm.Port)
-	if bmPort == 0 {
-		bmPort = 9987
-	}
 	return strings.EqualFold(bmHost, sessHost) && bmPort == sessPort
 }
 
-func (s *AppStore) matchingBookmarksForCurrentServer() []service.BookmarkDTO {
+// A filled star means at least one matching server. Only an explicit
+// matching ID or an unambiguous quick connection selects a profile.
+func (s *AppStore) currentServerBookmark() (id string, found bool) {
 	if !s.IsConnected() {
-		return nil
+		return "", false
 	}
 	sess := s.Session()
-	var matches []service.BookmarkDTO
 	for _, bm := range s.Bookmarks {
-		if s.bookmarkMatchesSession(sess, bm) {
-			matches = append(matches, bm)
+		if !s.bookmarkMatchesSession(sess, bm) {
+			continue
 		}
+		if sess.BookmarkID != "" {
+			if bm.ID == sess.BookmarkID {
+				return bm.ID, true
+			}
+			found = true
+			continue
+		}
+		if found {
+			return "", true
+		}
+		id, found = bm.ID, true
 	}
-	return matches
+	return id, found
 }
 
-// IsBookmarkCurrent reports whether bm matches the currently connected server session.
+// IsBookmarkCurrent marks only the selected profile, keeping the other
+// channels and identities on this server available to connect.
 func (s *AppStore) IsBookmarkCurrent(bm service.BookmarkDTO) bool {
-	return s.IsConnected() && s.bookmarkMatchesSession(s.Session(), bm)
+	if !s.IsConnected() || !s.bookmarkMatchesSession(s.Session(), bm) {
+		return false
+	}
+	if id := s.Session().BookmarkID; id != "" {
+		return bm.ID == id
+	}
+	id, _ := s.currentServerBookmark()
+	return id != "" && bm.ID == id
 }
 
 // IsCurrentServerBookmarked reports whether the active connected server matches a saved bookmark.
 func (s *AppStore) IsCurrentServerBookmarked() bool {
-	return len(s.matchingBookmarksForCurrentServer()) > 0
+	_, found := s.currentServerBookmark()
+	return found
 }
 
-// ToggleCurrentServerBookmark bookmarks the active server or removes matching bookmarks if already saved.
+// ToggleCurrentServerBookmark adds the active server or removes at most one profile.
 func (s *AppStore) ToggleCurrentServerBookmark() {
 	if !s.IsConnected() {
 		return
 	}
-	matches := s.matchingBookmarksForCurrentServer()
-	if len(matches) == 0 {
+	id, found := s.currentServerBookmark()
+	switch {
+	case !found:
 		s.SaveCurrentServerAsBookmark()
-		return
+	case id == "":
+		s.PushToast(ToastNotice{Title: "请在「服务器书签」中选择要删除的书签", Type: "info"})
+	default:
+		s.DeleteBookmark(id)
 	}
-	sessID := s.ActiveSessionID
-	ids := make([]string, 0, len(matches))
-	for _, bm := range matches {
-		ids = append(ids, bm.ID)
-	}
-	go func() {
-		var firstErr error
-		deleted := make(map[string]bool, len(ids))
-		for _, id := range ids {
-			if _, err := s.App.Bookmark.Delete(context.Background(), service.DeleteBookmarkReq{IDOrName: id}); err != nil {
-				if service.CodeOf(err) == service.ErrCodeNotFound {
-					deleted[id] = true
-					continue
-				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			deleted[id] = true
-		}
-		s.DispatchUI(func() {
-			if len(deleted) > 0 {
-				s.Bookmarks = slices.DeleteFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool {
-					return deleted[bm.ID]
-				})
-				if cur, ok := s.Sessions[sessID]; ok && cur != nil && deleted[cur.BookmarkID] {
-					cur.BookmarkID = ""
-					cur.BookmarkName = ""
-					if cur.ConnectReq != nil && cur.ConnectReq.BookmarkIDOrName != "" {
-						reqCopy := *cur.ConnectReq
-						reqCopy.BookmarkIDOrName = ""
-						if reqCopy.Address == "" {
-							reqCopy.Address = cur.Address
-						}
-						cur.ConnectReq = &reqCopy
-					}
-				}
-			}
-			if firstErr != nil && len(deleted) == 0 {
-				s.PushErrorToast(firstErr)
-			} else if firstErr != nil {
-				s.PushErrorToast(firstErr)
-				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
-			} else {
-				s.PushToast(ToastNotice{Title: "已取消收藏", Type: "info"})
-			}
-			s.RefreshBookmarks()
-		})
-	}()
 }
 
 // SaveCurrentServerAsBookmark saves the active connected server into bookmarks.
 func (s *AppStore) SaveCurrentServerAsBookmark() {
-	if !s.IsConnected() {
+	if !s.IsConnected() || s.bookmarkSaving {
 		return
 	}
 	sess := s.Session()
-	if matches := s.matchingBookmarksForCurrentServer(); len(matches) > 0 {
-		if sess.BookmarkID == "" {
-			sess.BookmarkID = matches[0].ID
-			sess.BookmarkName = matches[0].Name
-		}
+	if s.IsCurrentServerBookmarked() {
 		s.PushToast(ToastNotice{Title: "当前服务器已在书签中", Type: "info"})
 		return
 	}
@@ -2381,8 +2402,10 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 	if baseName == "" {
 		baseName = "收藏服务器"
 	}
-	name := s.uniqueBookmarkName(baseName, sess.Address)
+	address := sess.Address
+	name := s.uniqueBookmarkName(baseName, address)
 	sessID := s.ActiveSessionID
+	s.bookmarkSaving = true
 	go func() {
 		saved, err := s.App.Bookmark.SaveCurrentSession(context.Background(), service.SaveCurrentSessionBookmarkReq{
 			SessionID: sessID,
@@ -2390,7 +2413,7 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 		})
 		if service.CodeOf(err) == service.ErrCodeAlreadyExists {
 			// Retry once with an explicit host/port suffix if a concurrent/stale list caused a name collision.
-			host, port := normalizeHostPort(sess.Address, 9987)
+			host, port := normalizeHostPort(address, 9987)
 			if host != "" {
 				alt := fmt.Sprintf("%s (%s)", baseName, net.JoinHostPort(host, strconv.Itoa(int(port))))
 				if !strings.EqualFold(alt, name) {
@@ -2402,6 +2425,7 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 			}
 		}
 		s.DispatchUI(func() {
+			s.bookmarkSaving = false
 			if err != nil {
 				s.PushErrorToast(err)
 				return
@@ -2409,9 +2433,9 @@ func (s *AppStore) SaveCurrentServerAsBookmark() {
 			if !slices.ContainsFunc(s.Bookmarks, func(bm service.BookmarkDTO) bool { return bm.ID == saved.ID }) {
 				s.Bookmarks = append(s.Bookmarks, saved)
 			}
-			if s.ActiveSessionID == sessID {
-				s.Session().BookmarkID = saved.ID
-				s.Session().BookmarkName = saved.Name
+			if cur := s.Sessions[sessID]; cur != nil && s.bookmarkMatchesSession(cur, saved) {
+				cur.BookmarkID = saved.ID
+				cur.BookmarkName = saved.Name
 			}
 			s.PushToast(ToastNotice{Title: "已收藏当前服务器", Type: "success"})
 			s.RefreshBookmarks()

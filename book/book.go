@@ -42,6 +42,13 @@ func (b *Book) SetServerPublicKey(pub *ecdsa.PublicKey, omega string, uid protoc
 	b.mu.Unlock()
 }
 
+// ClearPrivilegeKeyPrompt consumes the initserver hint after successful redemption.
+func (b *Book) ClearPrivilegeKeyPrompt() {
+	b.mu.Lock()
+	b.conn.Server.AskForPrivilegekey = false
+	b.mu.Unlock()
+}
+
 // Apply applies a single decoded S2C protocol message to the Book.
 func (b *Book) Apply(msg protocol.S2CMessage) ApplyResult {
 	b.mu.Lock()

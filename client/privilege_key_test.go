@@ -44,10 +44,21 @@ func TestUsePrivilegeKeyAndFallback(t *testing.T) {
 	if err := c.UsePrivilegeKey(ctx, "   "); err == nil {
 		t.Fatal("expected error for empty privilege key")
 	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if err := c.UsePrivilegeKey(canceled, "ADMIN-KEY-99"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation before sending key, got %v", err)
+	}
+	if cmd, _ := srv.LastTokenUsed(); cmd != "" {
+		t.Fatal("sent an empty or canceled key")
+	}
 
 	// Invalid key propagates ErrPrivilegeKeyInvalid.
 	if err := c.UsePrivilegeKey(ctx, "BAD-KEY"); !errors.Is(err, protocol.ErrPrivilegeKeyInvalid) {
 		t.Fatalf("expected ErrPrivilegeKeyInvalid, got %v", err)
+	}
+	if !c.Server().AskForPrivilegekey {
+		t.Fatal("rejected key cleared the server hint")
 	}
 
 	// Valid key uses tokenuse by default.
@@ -56,6 +67,9 @@ func TestUsePrivilegeKeyAndFallback(t *testing.T) {
 	}
 	if cmd, tok := srv.LastTokenUsed(); cmd != "tokenuse" || tok != "ADMIN-KEY-99" {
 		t.Fatalf("expected tokenuse ADMIN-KEY-99, got cmd=%q tok=%q", cmd, tok)
+	}
+	if c.Server().AskForPrivilegekey {
+		t.Fatal("subsequent server snapshots would restore the redeemed privilege key hint")
 	}
 
 	// When server rejects tokenuse with ErrCommandNotFound, falls back to privilegekeyuse.
