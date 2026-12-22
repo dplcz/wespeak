@@ -164,10 +164,20 @@ func serveUpdate(t *testing.T, platform, name string, payload []byte) (*UpdateSe
 	s.currentVerFn = func() string { return "v1.1.0" }
 	info, err := s.Check(t.Context(), CheckUpdateReq{})
 	requireUpdateOK(t, err)
-	if !info.CanSelfUpdate || !info.HasUpdate {
+	if !info.HasUpdate || info.AssetName != name || info.CanSelfUpdate != (platform != "android-arm64") {
 		t.Fatalf("not offered: %+v", info)
 	}
 	return s, exe, DownloadUpdateReq{Version: info.LatestVersion, AssetName: info.AssetName, ExpectedHash: info.AssetSHA256, ExpectedSize: info.AssetSize}
+}
+
+func TestAndroidManifestAssetIsManualOnly(t *testing.T) {
+	s, _, req := serveUpdate(t, "android-arm64", "WeSpeak-v1.2.0-android-arm64.apk", []byte("test apk"))
+	if s.offer.CanSelfUpdate || s.offer.ReleaseURL != s.repoBase+"/releases/tag/v1.2.0" {
+		t.Fatalf("Android should link to the release page: %+v", s.offer)
+	}
+	if _, err := s.Download(t.Context(), req); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("unexpected Android download result: %v", err)
+	}
 }
 
 func TestSignedUpdateOnly(t *testing.T) {

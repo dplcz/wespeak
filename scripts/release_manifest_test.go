@@ -17,10 +17,11 @@ import (
 
 const testTag = "v1.2.3-rc.1"
 
-var desktopFiles = map[string]string{
+var releaseFiles = map[string]string{
 	"windows-amd64": "WeSpeak-v1.2.3-rc.1-windows-amd64.exe",
 	"darwin-arm64":  "WeSpeak-v1.2.3-rc.1-macos-arm64.zip",
 	"linux-amd64":   "WeSpeak-v1.2.3-rc.1-linux-amd64.tar.gz",
+	"android-arm64": "WeSpeak-v1.2.3-rc.1-android-arm64.apk",
 }
 
 func writeArtifact(t *testing.T, dir, name, contents string) {
@@ -30,12 +31,12 @@ func writeArtifact(t *testing.T, dir, name, contents string) {
 	}
 }
 
-func TestSignedDesktopManifest(t *testing.T) {
+func TestSignedReleaseManifest(t *testing.T) {
 	dir := t.TempDir()
-	for platform, name := range desktopFiles {
+	for platform, name := range releaseFiles {
 		writeArtifact(t, dir, name, platform)
 	}
-	writeArtifact(t, dir, "WeSpeak-v1.2.3-rc.1-android-arm64.apk", "apk")
+	writeArtifact(t, dir, "WeSpeak-v1.2.3-rc.1-android-arm64.apk.idsig", "sidecar")
 	writeArtifact(t, dir, "ts3cli-v1.2.3-rc.1-linux-amd64.tar.gz", "cli")
 
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -61,10 +62,10 @@ func TestSignedDesktopManifest(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != testTag || got.Notes != "notes" || len(got.Assets) != len(desktopFiles) {
+	if got.Version != testTag || got.Notes != "notes" || len(got.Assets) != len(releaseFiles) {
 		t.Fatalf("unexpected manifest: %+v", got)
 	}
-	for platform, name := range desktopFiles {
+	for platform, name := range releaseFiles {
 		want := ManifestAsset{Name: name, Size: int64(len(platform)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(platform)))}
 		if asset := got.Assets[platform]; asset != want {
 			t.Errorf("asset %s = %+v, want %+v", platform, asset, want)
@@ -72,15 +73,15 @@ func TestSignedDesktopManifest(t *testing.T) {
 	}
 }
 
-func TestIncompleteDesktopReleaseIsNotSigned(t *testing.T) {
+func TestIncompleteReleaseIsNotSigned(t *testing.T) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for platform, name := range desktopFiles {
+	for platform, name := range releaseFiles {
 		t.Run(platform, func(t *testing.T) {
 			dir := t.TempDir()
-			for other, file := range desktopFiles {
+			for other, file := range releaseFiles {
 				if other != platform {
 					writeArtifact(t, dir, file, other)
 				}

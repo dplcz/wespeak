@@ -90,6 +90,7 @@ func writeSignedManifest(dir, ver, notes string, key ed25519.PrivateKey) error {
 		"windows-amd64": fmt.Sprintf("WeSpeak-%s-windows-amd64.exe", ver),
 		"darwin-arm64":  fmt.Sprintf("WeSpeak-%s-macos-arm64.zip", ver),
 		"linux-amd64":   fmt.Sprintf("WeSpeak-%s-linux-amd64.tar.gz", ver),
+		"android-arm64": fmt.Sprintf("WeSpeak-%s-android-arm64.apk", ver),
 	}
 
 	assets := make(map[string]ManifestAsset, len(required))
