@@ -246,13 +246,14 @@ jobs:
           path: release
           merge-multiple: true
 
+      - name: Test desktop manifest signing with ephemeral keys
+        run: go test -count=1 ./scripts/release_manifest.go ./scripts/release_manifest_test.go
+
       - name: Generate & sign latest.json manifest
         shell: pwsh
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          go run ./scripts/release_manifest.go -version $tag -dir release
+        run: go run ./scripts/release_manifest.go -version "$env:GITHUB_REF_NAME" -dir release
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh

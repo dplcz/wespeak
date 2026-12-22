@@ -265,7 +265,7 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 				}
 				busy := st.Update.Phase == store.UpdatePhaseChecking ||
 					st.Update.Phase == store.UpdatePhaseDownloading ||
-					st.Update.Phase == store.UpdatePhaseVerifying
+					st.Update.Phase == store.UpdatePhaseVerifying || st.Update.Phase == store.UpdatePhaseInstalling
 
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
@@ -348,7 +348,7 @@ func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palet
 					Padding(10, 12).Radius(8).Background(p.Elevated).Border(1, p.BorderSubtle)
 			}
 			if !u.CanSelfUpdate {
-				hint := "当前目录不支持应用内直接替换，请前往发布页手动下载替换。"
+				hint := "当前平台或安装目录不支持应用内更新，请前往发布页手动下载。"
 				if runtime.GOOS == "android" {
 					hint = "请前往发布页下载新版安装包并覆盖安装。"
 				}
@@ -398,6 +398,11 @@ func renderUpdateStatusSection(c *ui.Context, st *store.AppStore, p *theme.Palet
 			})
 		})
 
+	case store.UpdatePhaseInstalling:
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, "正在安装更新，请稍候…").FontSize(12.5).TextColor(p.TextSecondary)
+		})
 	case store.UpdatePhaseReady:
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Grow(1).Children(func() {

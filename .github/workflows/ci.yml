@@ -67,6 +67,8 @@ jobs:
       - name: Package and upload macOS app bundle artifact
         run: |
           ditto -c -k --sequesterRsrc --keepParent dist/WeSpeak.app "$RUNNER_TEMP/WeSpeak-macos-arm64.zip"
+      - name: Install and roll back the signed app bundle in a temporary directory
+        run: WESPEAK_UPDATE_ARCHIVE="$RUNNER_TEMP/WeSpeak-macos-arm64.zip" go test -count=1 -v -run '^TestPackagedDesktopUpdate$' ./service
       - name: Upload macOS app bundle
         uses: actions/upload-artifact@v4
         with:
@@ -97,6 +99,9 @@ jobs:
 
       - name: Run all tests
         run: go test -count=1 ./...
+
+      - name: Check desktop update manifest generation and signing
+        run: go test -count=1 ./scripts/release_manifest.go ./scripts/release_manifest_test.go
 
       - name: Verify Windows GUI build
         shell: pwsh
@@ -168,6 +173,7 @@ jobs:
         run: |
           go vet ./cmd/ts3gui/... ./internal/gui/...
           sh scripts/build-linux.sh
+          xvfb-run -a env WESPEAK_UPDATE_ARCHIVE="$PWD/dist/WeSpeak-linux-amd64.tar.gz" go test -count=1 -v -run '^TestPackagedDesktopUpdate$' ./service
           tar -xzf dist/WeSpeak-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           desktop-file-validate "$RUNNER_TEMP/share/applications/WeSpeak.desktop"
           xvfb-run -a go test -count=1 ./cmd/ts3gui/... ./internal/gui/...
