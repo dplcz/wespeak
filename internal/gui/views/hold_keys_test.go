@@ -9,13 +9,12 @@ import (
 	"ts3client/internal/gui/store"
 	"ts3client/internal/ts3mock"
 	"ts3client/service"
-	"ts3client/voice/btaudio"
 )
 
 func TestFocusedHoldFallback(t *testing.T) {
 	app, err := service.NewApp(service.AppOptions{
 		ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager(),
-		BluetoothAudioBackend: btaudio.NewFakeBackend(),
+		BluetoothAudioBackend: ts3mock.NewFakeBackend(),
 	})
 	if err != nil {
 		t.Fatal(err)

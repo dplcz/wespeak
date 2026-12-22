@@ -435,12 +435,20 @@ WeSpeak 的桌面端、Android 端与终端客户端均采用零依赖本地 JSO
 
 ### 离线单测与静态检查
 
-项目通过 `internal/ts3mock`、`btaudio.FakeBackend` 与 `mygo/ui` 无 GPU 测试器在离线环境下覆盖握手、状态同步、语音回环、并发重连、更新验签、反射契约与 UI 渲染回归测试（所有真机测试均由 `//go:build live` 标签隔离）：
+项目通过 `internal/ts3mock` 和 `mygo/ui` 无 GPU 测试器离线验证握手、状态同步、语音回环、并发重连、更新验签、反射契约和 UI 渲染。真机测试使用 `live` 标签。
+
+原 `btaudio.NewFakeBackend`、`FakeBackend` 和 `FakeSession` 已移至 `internal/ts3mock`。仓库内的测试改用 `ts3mock.NewFakeBackend`。外部模块无法直接导入这个内部包，可自行实现并注入 `btaudio.Backend` 和 `btaudio.Session`。
+
+AAudio 转换代码仅在 Android 启用 CGO 时参与常规构建。桌面开发者可以用 `aaudio_test` 标签离线测试采样率转换、部分写入和零分配等行为，无需 Android NDK。
 
 ```bash
-# 运行全量静态检查与离线单测（Windows 环境，含 cmd/ts3gui 与 internal/gui，纯 Go 零 CGO）
+# 运行常规静态检查与离线单测（Windows 环境，含 cmd/ts3gui 与 internal/gui，纯 Go 零 CGO）
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
+
+# 在桌面执行 Android AAudio 转换测试
+CGO_ENABLED=0 go vet -tags=aaudio_test ./voice/audio
+CGO_ENABLED=0 go test -count=1 -tags=aaudio_test -v -run '^TestAAudio' ./voice/audio
 
 # 跨平台非 Windows 核心包检查（Linux / macOS）
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/ts3cli

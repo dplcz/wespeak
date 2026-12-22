@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"ts3client/internal/ts3mock"
 	"ts3client/service"
 	"ts3client/voice/btaudio"
 )
 
 func TestBluetoothAudioStoreActionsAndEventBridge(t *testing.T) {
-	fb := btaudio.NewFakeBackend(
+	fb := ts3mock.NewFakeBackend(
 		btaudio.Device{ID: "bt-mate90", Name: "Mate 90 Pro Max", IsEnabled: true},
 		btaudio.Device{ID: "bt-iphone", Name: "iPhone 16", IsEnabled: true},
 	)
