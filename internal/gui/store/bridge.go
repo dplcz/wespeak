@@ -809,8 +809,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			s.Update.DownloadedBytes = p.DownloadedBytes
 			s.Update.TotalBytes = p.TotalBytes
 			s.Update.Percent = p.Percent
-			if p.Stage == "verifying" {
-				s.Update.Phase = UpdatePhaseVerifying
+			switch p.Stage {
+			case UpdatePhaseDownloading, UpdatePhaseVerifying:
+				s.Update.Phase = p.Stage
 			}
 		}
 

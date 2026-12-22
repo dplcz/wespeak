@@ -61,6 +61,9 @@ type ImportIdentityOptions struct {
 	PhoneticNickname string
 	// SetDefault marks the imported identity as the default identity.
 	SetDefault bool
+	// RejectDuplicateUID prevents repeated QR imports. File imports keep
+	// their existing behavior unless explicitly requested.
+	RejectDuplicateUID bool
 }
 
 type identitiesFile struct {
@@ -600,6 +603,13 @@ func (s *IdentityStore) ImportTS3INI(data []byte, opts ImportIdentityOptions) (I
 	rec, err := s.buildPersistedIdentity(cryptoID, name, nick, phonetic)
 	if err != nil {
 		return IdentityProfile{}, err
+	}
+	if opts.RejectDuplicateUID {
+		for _, existing := range doc.Identities {
+			if existing.UID == rec.UID {
+				return IdentityProfile{}, fmt.Errorf("%w: identity already imported", ErrAlreadyExists)
+			}
+		}
 	}
 	doc.Identities = append(doc.Identities, rec)
 	if opts.SetDefault || doc.DefaultIdentityID == "" {

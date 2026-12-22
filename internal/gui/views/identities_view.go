@@ -107,6 +107,7 @@ func mobileIdentitiesView(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 				st.ImportIdentityINIFromDialog()
 			}
 		})
+		scanIdentityButton(c, st)
 
 		ui.Scroll(c).Grow(1).MinHeight(0).Gap(10).Children(func() {
 			for _, id := range st.Identities {
@@ -129,7 +130,14 @@ func renderEmptyIdentities(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 				st.ImportIdentityINIFromDialog()
 			}
 		})
+		scanIdentityButton(c, st)
 	})
+}
+
+func scanIdentityButton(c *ui.Context, st *store.AppStore) {
+	if st.ScanIdentityQR != nil && ui.Button(c, "扫码导入身份").Height(36).Disabled(st.IdentityQR != nil).Clicked() {
+		st.StartIdentityScan()
+	}
 }
 
 func renderIdentityListCard(c *ui.Context, st *store.AppStore, p *theme.Palette, id service.IdentityDTO, phone bool) {
@@ -199,6 +207,9 @@ func renderIdentityDetailCards(c *ui.Context, st *store.AppStore, p *theme.Palet
 		})
 
 		ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			if runtime.GOOS != "android" && ui.Button(c, "身份二维码").Height(32).Clicked() {
+				st.IdentityQR = &store.IdentityQRState{Open: true, Account: sel}
+			}
 			if ui.PrimaryButton(c, "保存修改").Height(32).Clicked() {
 				st.SaveSelectedIdentity()
 			}

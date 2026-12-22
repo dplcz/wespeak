@@ -60,7 +60,7 @@
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
   * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；手动重连原地复用槽位、重置流量计数并进入默认频道（断线自动重连仍恢复原频道），并通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
   * **在线权限密钥与服务器管理界面**：内置权限密钥兑换/生成/列表/删除弹窗（含一键复制、`Ctrl+K` 与服务器详情入口），以及成员管控、成员分组分配、频道编辑/删除、服务器设置编辑与封禁记录管理弹窗及右键/移动端详情卡操作入口。
-  * **应用内手动更新（`UpdateService`）**：直连静态 GitHub Releases `latest.json` + Ed25519 `.sig` 验签（防篡改与防降级），绕开 API 限流；自动识别 Windows 系统代理（兼容 Clash / v2rayN 等及 `ProxyOverride` 规则），支持可配置 HTTPS 下载加速镜像前缀与直连自动回退、SHA-256 校验、原地原子替换及 `-wait-pid` 自动重启清理。
+  * **应用内手动更新（`UpdateService`）** 支持 Windows、macOS 和 Linux。客户端从 GitHub Releases 获取 `latest.json`，验证 Ed25519 签名和版本。可使用 Windows 系统代理或配置 HTTPS 加速镜像，镜像失败时自动尝试直连。下载和安装前均核对文件大小及 SHA-256，替换后若无法启动新进程会尝试恢复旧版。
   * **桌面集成**：提供系统托盘、全局快捷键、按住说话与密语、29 类提示音。Windows 支持单文件图标打包，macOS 可构建临时签名的 `.app`，Linux 可生成含启动器和图标的 `tar.gz`。
 
 ### 4. Android 原生客户端 (`cmd/ts3android/` · `internal/androidvoice/`)
@@ -233,16 +233,19 @@ wespeak/
 
 * **近期已验收（`已完成`）**：
   * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），已确认完成。
-  * **分组、密钥与服务器设置管理 (`FEAT-009`)**：分支 `feat/admin-groups-tokens-server`（`889a2bf`）已完成测试验收，待合入 `main`。
+  * **分组、密钥与服务器设置管理 (`FEAT-009`)** 已通过测试并合入 `main`（PR #16）。
 * **待回归验证（`待测试`）**：
+  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端确认后限时展示，Android 离线扫码并核对 UID 后导入。待实机验证相机授权、取消与跨设备导入。
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
+  * **提示音压缩 (`TASK-007`)** 将 29 个 WAV 无损压缩，从 3.96 MiB 减至 2.06 MiB。播放器按需解压并缓存 PCM，待四端回归。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
-  * **CI 稳定性跟进 (`TASK-001`)**：观察 `v0.2.0` 四端发布构建与 `macos-audio` BlackHole 回环/冒烟日志，稳定后移除 `ci.yml` 中的 `continue-on-error: true`。
+  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
+  * **桌面更新 (`TASK-004`)** 支持 Windows、macOS 和 Linux，待通过正式发布包验证下载、安装和重启。
+  * **音频编译边界 (`TASK-009`)** 将蓝牙模拟后端移到测试包，隔离 Android AAudio 辅助代码，保留离线转换测试。
+  * **Android 发布 (`TASK-011`)** 已接入 APK 重签名、证书指纹校验和四端发布清单。待配置正式密钥并完成多机型通话验收。
 * **近期计划（`未完成`）**：
-  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
-  * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
+  * **macOS 发布签名 (`TASK-003`)** 接入 Developer ID 签名与 Apple 公证。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
-  * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
 * **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
 
 ---
@@ -250,9 +253,21 @@ wespeak/
 ## ⚡ 快速开始
 
 ### 直接下载预编译版本
-* 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
+* 在本仓库 **Releases** 页面下载 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk` 或三平台 `ts3cli` 归档包。发布附件包括 `SHA256SUMS.txt`、四端发布清单 `latest.json` 和 Ed25519 签名 `latest.json.sig`。
+* 在「设置」中手动检查更新。Windows amd64 替换单个程序，Linux amd64 仅替换名为 `WeSpeak` 的可执行文件，保留桌面快捷方式和图标。macOS arm64 校验代码签名后整体替换 `.app`，请将配置目录放在应用包外。程序或应用包的上级目录需可写，文件系统需支持替换操作。无法原地更新时请从 Releases 手动安装。
+* `v0.2.0` 的清单只有 Windows 版本。macOS 和 Linux 用户需先手动安装包含新更新器的版本，后续发布的清单包含对应平台时才能使用应用内更新。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
-* Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
+* Android 从发布页手动安装 APK，签名类型见发布说明。CI 提供的 APK 为调试签名。切换证书前请备份身份和配置，卸载旧版会清除本机应用数据。另见[正式签名配置](docs/ANDROID_INTEGRATION_PLAN.md#正式-apk-签名配置)与[后台通话设置](docs/ANDROID_BACKGROUND_CALLS.md)。
+
+### 用 Android 手机扫码导入桌面身份
+
+**身份二维码包含私钥，拿到截图的人也能使用你的身份。** 请先关闭屏幕共享，避免旁人看到二维码。自动隐藏无法让截图失效。
+
+1. 在桌面端进入「身份」，选择已保存的身份，点击「身份二维码」并「确认展示」。二维码将在 60 秒后或窗口失焦时隐藏，也可随时手动隐藏。
+2. 在 Android 端进入「身份」→「扫码导入身份」，按提示允许使用相机，用应用内的扫码页对准电脑屏幕。扫码在本机完成。
+3. 对照两端的身份名称和 UID，确认无误后点击「确认导入」。取消或预览超时不会保存身份，重复导入相同 UID 会被阻止。
+
+二维码沿用 TS3 的 `.ini` 身份格式。若身份内容超过 768 字节，或设备无法使用相机，可改用 `.ini` 文件导入。请同样妥善保管该文件。
 
 ### 环境要求（源码编译）
 * **Go `1.27.4+`**（无需安装 GCC / MinGW / CMake，全程 `CGO_ENABLED=0`）
@@ -422,12 +437,20 @@ WeSpeak 的桌面端、Android 端与终端客户端均采用零依赖本地 JSO
 
 ### 离线单测与静态检查
 
-项目通过 `internal/ts3mock`、`btaudio.FakeBackend` 与 `mygo/ui` 无 GPU 测试器在离线环境下覆盖握手、状态同步、语音回环、并发重连、更新验签、反射契约与 UI 渲染回归测试（所有真机测试均由 `//go:build live` 标签隔离）：
+项目通过 `internal/ts3mock` 和 `mygo/ui` 无 GPU 测试器离线验证握手、状态同步、语音回环、并发重连、更新验签、反射契约和 UI 渲染。真机测试使用 `live` 标签。
+
+原 `btaudio.NewFakeBackend`、`FakeBackend` 和 `FakeSession` 已移至 `internal/ts3mock`。仓库内的测试改用 `ts3mock.NewFakeBackend`。外部模块无法直接导入这个内部包，可自行实现并注入 `btaudio.Backend` 和 `btaudio.Session`。
+
+AAudio 转换代码仅在 Android 启用 CGO 时参与常规构建。桌面开发者可以用 `aaudio_test` 标签离线测试采样率转换、部分写入和零分配等行为，无需 Android NDK。
 
 ```bash
-# 运行全量静态检查与离线单测（Windows 环境，含 cmd/ts3gui 与 internal/gui，纯 Go 零 CGO）
+# 运行常规静态检查与离线单测（Windows 环境，含 cmd/ts3gui 与 internal/gui，纯 Go 零 CGO）
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
+
+# 在桌面执行 Android AAudio 转换测试
+CGO_ENABLED=0 go vet -tags=aaudio_test ./voice/audio
+CGO_ENABLED=0 go test -count=1 -tags=aaudio_test -v -run '^TestAAudio' ./voice/audio
 
 # 跨平台非 Windows 核心包检查（Linux / macOS）
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/ts3cli
@@ -450,7 +473,7 @@ WESPEAK_PULSE_TEST_SINK=wespeak_ci CGO_ENABLED=0 go test -count=1 -v -run '^Test
 
 ### macOS 声卡测试
 
-没有 Mac 时，可在 GitHub Actions 的 `CI` 工作流中选择目标分支，查看 `Core Audio & app bundle (macOS)` 任务：其中的 `TestVerifyAudioQueueOffline` 会通过 Audio Queue 离线渲染左右声道 500 Hz / 1000 Hz 测试音并检查波形，无需麦克风权限；工作流同时包含基于 `BlackHole 2ch` 的 `TestCoreAudioLoopback` 虚拟回环检查与应用启动冒烟（当前标注 `continue-on-error: true`，待稳定后转正）。
+没有 Mac 时，可在 GitHub Actions 的 `CI` 工作流中选择目标分支，查看 `Core Audio & app bundle (macOS)` 任务。`TestVerifyAudioQueueOffline` 通过 Audio Queue 离线渲染左右声道 500 Hz / 1000 Hz 测试音并检查波形，无需麦克风权限。常规单测会跳过 `TestCoreAudioLoopback`，安装 `BlackHole 2ch` 后的专项步骤则必须看到该测试通过。应用启动后若在 3 秒内退出，即使退出码为 0，CI 也会输出日志并报错。
 
 在配有麦克风和输出设备的 Mac 上运行。测试会申请麦克风权限，读取单声道和双声道 PCM，并向默认输出设备写入静音，检查播放队列能否排空。测试不保存录音，也不连接服务器。实际听感和设备热插拔仍需在客户端验证。
 
@@ -512,6 +535,7 @@ WeSpeak 的纯 Go 核心架构（桌面端零 CGO）离不开以下优秀开源�
 * [`github.com/moutend/go-wca`](https://github.com/moutend/go-wca) — Windows Core Audio (WASAPI) 纯 Go COM 封装
 * [`github.com/ebitengine/purego`](https://github.com/ebitengine/purego) — Core Audio、Quartz、libpulse 和 X11 原生接口绑定
 * [`github.com/godbus/dbus/v5`](https://github.com/godbus/dbus) — Linux BlueZ 系统总线和 Wayland 桌面快捷键授权
+* [`go-qrcode`](https://github.com/skip2/go-qrcode) 与 [`ZXing Android Embedded`](https://github.com/journeyapps/zxing-android-embedded) — 桌面端二维码生成和 Android 端离线扫码
 * [`edwards25519`](https://github.com/FiloSottile/edwards25519) — 纯 Go 椭圆曲线运算库
 
 ---

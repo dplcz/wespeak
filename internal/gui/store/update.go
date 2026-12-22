@@ -17,6 +17,7 @@ const (
 	UpdatePhaseDownloading = "downloading"
 	UpdatePhaseVerifying   = "verifying"
 	UpdatePhaseReady       = "ready"
+	UpdatePhaseInstalling  = "installing"
 	UpdatePhaseError       = "error"
 )
 
@@ -75,7 +76,7 @@ func (s *AppStore) ClearUpdateMirrorPrefix() {
 func (s *AppStore) CheckForUpdate() {
 	if s.Update.Phase == UpdatePhaseChecking ||
 		s.Update.Phase == UpdatePhaseDownloading ||
-		s.Update.Phase == UpdatePhaseVerifying {
+		s.Update.Phase == UpdatePhaseVerifying || s.Update.Phase == UpdatePhaseInstalling {
 		return
 	}
 	mirror := strings.TrimSpace(s.UpdateMirrorInput)
@@ -126,7 +127,7 @@ func (s *AppStore) StartDownloadUpdate() {
 	if s.Update.Phase != UpdatePhaseAvailable && s.Update.Phase != UpdatePhaseError {
 		return
 	}
-	if s.Update.LatestVersion == "" || s.Update.AssetName == "" || s.Update.AssetSHA256 == "" {
+	if !s.Update.CanSelfUpdate || s.Update.LatestVersion == "" || s.Update.AssetName == "" || s.Update.AssetSHA256 == "" {
 		return
 	}
 
@@ -202,31 +203,33 @@ func (s *AppStore) ApplyUpdateAndRestart() {
 
 func (s *AppStore) applyStagedUpdateNow() {
 	staged := s.Update.StagedPath
-	if staged == "" {
+	if staged == "" || s.Update.Phase != UpdatePhaseReady {
 		return
 	}
-	resp, err := s.App.Update.Apply(context.Background(), service.ApplyUpdateReq{StagedPath: staged})
-	if err != nil {
-		s.Update.Phase = UpdatePhaseError
-		s.Update.ErrorMessage = theme.FriendlyError(err)
-		s.PushToast(ToastNotice{Title: "应用更新失败", Description: s.Update.ErrorMessage, Type: "error"})
-		return
+	s.Update.Phase = UpdatePhaseInstalling
+	s.Update.StagedPath = ""
+	start, dispatch := s.RelaunchAfterUpdate, s.Dispatch
+	if dispatch == nil {
+		dispatch = func(f func()) { f() }
 	}
-	if s.RelaunchAfterUpdate == nil {
-		s.PushToast(ToastNotice{
-			Title:       "更新文件已替换完成",
-			Description: "请手动重新打开 WeSpeak 以使用新版本",
-			Type:        "success",
+	// Hashing, unpacking and macOS signature verification must not block rendering.
+	go func() {
+		_, err := s.App.ApplyUpdateAndRestart(context.Background(), service.ApplyUpdateReq{StagedPath: staged}, start)
+		dispatch(func() {
+			if err != nil {
+				s.Update.Phase = UpdatePhaseError
+				s.Update.ErrorMessage = theme.FriendlyError(err)
+				s.PushToast(ToastNotice{Title: "应用更新失败", Description: s.Update.ErrorMessage, Type: "error"})
+				return
+			}
+			if start != nil && s.QuitAfterUpdate != nil {
+				s.QuitAfterUpdate()
+				return
+			}
+			s.Update.Phase = UpdatePhaseIdle
+			s.PushToast(ToastNotice{Title: "更新已安装", Description: "请重新打开 WeSpeak 以使用新版本", Type: "success"})
 		})
-		return
-	}
-	if err := s.RelaunchAfterUpdate(resp.ExecutablePath); err != nil {
-		s.PushToast(ToastNotice{
-			Title:       "自动重启失败，请手动重新打开应用",
-			Description: err.Error(),
-			Type:        "warning",
-		})
-	}
+	}()
 }
 
 // OpenUpdateReleasePage opens the latest release page in the system browser.

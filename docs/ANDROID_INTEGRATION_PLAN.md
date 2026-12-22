@@ -238,7 +238,7 @@ Android NDK 的 `libaaudio.so`（API 26+）提供两种 I/O 模式：
   3. 身份导入导出：Android 端 `mygo.Dialog.Open` 会返回可读的临时拷贝，Phase A1 已直接打通 `.ini` 身份导入；而 `mygo.Dialog.Save` 在 Android 下仅返回缓存临时路径而非系统保存弹窗，故 Phase A1 故意将 `SaveFileDialog` 留空，待 Phase A3 改用 `mygo.Dialog.SaveData` / `SaveCopy` 接入系统文档导出。
 
 #### 3.4.2 应用更新与进程生命周期
-- `service/update_service.go` 现有实现已通过 `strings.HasPrefix(platformKey, "windows-")` 门控 `CanSelfUpdate`，Android 下天然保持 `CanSelfUpdate = false`（仅展示检查结果与发布页链接），无需额外改动。
+- `latest.json` 中的 `android-arm64` 记录发布 APK 的名称、大小和 SHA-256。`service/update_install.go` 仅允许支持的桌面安装形式原地更新。Android 的 `CanSelfUpdate` 保持为 `false`，客户端拒绝使用桌面下载和替换接口。
 - UI 层展示新版本日志并提供「前往下载页」按钮，点击后调用 `mygo.Shell.OpenExternal` 跳转系统浏览器下载新版 APK。
 - 桌面专属的 `cleanupStaleUpdateFiles()`、`waitForParentExit()`、`RelaunchWithConfigDir`、`RelaunchAfterUpdate` 仅保留在 `cmd/ts3gui/`，Android 入口 `cmd/ts3android/main.go` 完全隔离不引用。
 
@@ -318,11 +318,30 @@ Android NDK 的 `libaaudio.so`（API 26+）提供两种 I/O 模式：
 ### Phase A4：CI 自动化、签名发布与机型兼容验收（CI/发布已接入，正式签名与指南见 `TASK-011`）
 - **任务清单**：
   1. [x] 在 `.github/workflows/ci.yml` 增加 `android-build` Job（配置 JDK / Android SDK / NDK 缓存，执行 `GOOS=android GOARCH=arm64 go vet ./...` 交叉检查与 APK 构建）；并在 `.github/workflows/release.yml` 纳入 `build-android` 自动发布 APK。
-  2. [ ] 配置 Release Keystore 签名 secrets，纳入 `scripts/release_manifest.go` 输出带 SHA256 的 APK 制品。
-  3. [ ] 完成多机型兼容验证（原生 Android / MIUI / HyperOS / ColorOS / HarmonyOS 兼容层）并补充《Android 后台保活设置指南》。
-- **验收标准**：
-  - Tag 发布自动附带已签名 `WeSpeak-android-arm64.apk` 及校验和。
-  - 主流机型前后台通话、蓝牙耳机、Wi-Fi↔5G 切换均通过真机验收清单。
+  2. [x] 将最终 APK 纳入四端签名清单，在 CI 中使用一次性密钥检查签名流程和错误证书拒绝。
+  3. [ ] 由发布维护者配置正式 Keystore、固定证书指纹，验证正式发布及后续覆盖安装。
+  4. [ ] 按[后台通话设置与验收](ANDROID_BACKGROUND_CALLS.md)逐项记录原生 Android、MIUI、HyperOS、ColorOS 和 HarmonyOS 兼容层的实测结果。
+
+#### 正式 APK 签名配置
+
+普通 CI 只对临时副本执行签名测试，上传的仍是原始开发包。仅 `release.yml` 的打包步骤读取发布凭据，构建步骤无需接触密钥。维护者需保管长期使用的签名密钥及其离线备份。不要将密钥、密码或其 Base64 文本提交至仓库。
+
+| GitHub Actions 配置 | 类型 | 内容 |
+| --- | --- | --- |
+| `ANDROID_RELEASE_CERT_SHA256` | Variable | 用可信渠道核对的发布证书 SHA-256，64 位十六进制，可含冒号。使用 `keytool -list -v -keystore <文件> -alias <别名>` 查看证书。 |
+| `ANDROID_KEYSTORE_BASE64` | Secret | Keystore 文件的单行 Base64 编码。 |
+| `ANDROID_KEYSTORE_PASSWORD` | Secret | 密钥库密码。 |
+| `ANDROID_KEY_ALIAS` | Secret | 发布密钥别名。 |
+| `ANDROID_KEY_PASSWORD` | Secret | 该别名的私钥密码。若与库密码相同仍需配置。 |
+
+五项全未配置时保留既有调试签名流程，输出警告并在发布说明中标注。设置任意一项即要求完整配置。启用正式签名后请保留证书指纹变量，即使密钥临时不可用也能阻止退回调试签名。使用 SDK Build Tools 36.0.0 的 [apksigner](https://developer.android.com/tools/apksigner) 重签并验证 APK，仅当唯一签名证书的指纹一致时才上传。配置缺失、签名失败或证书不符均会中止发布。
+
+首次切换证书前，请导出身份并备份配置。签名不兼容时需卸载旧版，卸载会清除应用私有数据。后续测试需验证同一发布证书的新版可覆盖安装，且身份与书签保留。发布后比对实际下载 APK 的 SHA-256 与 `latest.json` 中的 `android-arm64` 条目，并用 `apksigner verify --verbose --print-certs` 复核证书。
+
+#### Phase A4 验收标准
+
+- 正式发布附带经固定证书签名的 `WeSpeak-<version>-android-arm64.apk` 及校验和。
+- 主流机型前后台通话、蓝牙耳机、Wi-Fi↔5G 切换均通过真机验收清单。
 
 ---
 

@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -39,7 +38,7 @@ func main() {
 	flag.Parse()
 
 	if *waitPID > 0 {
-		waitForParentExit(*waitPID, 5*time.Second)
+		waitForParentExit(*waitPID, 10*time.Second)
 	}
 	cleanupStaleUpdateFiles()
 
@@ -52,6 +51,7 @@ func main() {
 
 	svcApp, err := service.NewApp(service.AppOptions{
 		ConfigDir: resolvedConfigDir,
+		LoadSound: sounds.Load,
 	})
 	if err != nil {
 		log.Fatalf("ts3gui: failed to initialize service app: %v", err)
@@ -86,6 +86,7 @@ func main() {
 		closeOnce.Do(func() {
 			stopProf()
 			// Detach UI/tray/hotkey callbacks first so teardown never posts late frames.
+			st.IdentityQR = nil
 			st.Dispatch = nil
 			st.OnTrayDirty = nil
 			st.OnHotkeysDirty = nil
@@ -94,6 +95,7 @@ func main() {
 			st.OnThemeDirty = nil
 			st.OpenExternalURL = nil
 			st.RelaunchAfterUpdate = nil
+			st.QuitAfterUpdate = nil
 			saveWindowSize()
 			st.Shutdown()
 			bridge.Stop()
@@ -170,6 +172,8 @@ func main() {
 
 		quitting = true
 		closingFlow = true
+		// Dismiss private content on the UI thread before background disconnect.
+		st.IdentityQR = nil
 		saveWindowSize()
 		st.Session().StatusBanner = "正在断开连接…"
 		if win != nil && !win.IsDestroyed() {
@@ -188,16 +192,14 @@ func main() {
 			discCancel()
 
 			// Step 2: Play disconnect sound cue and wait for it to finish playing out.
-			if wav := sounds.Bytes(sounds.CueDisconnected); len(wav) > 0 {
-				playCtx, playCancel := context.WithTimeout(context.Background(), 4*time.Second)
-				_, _ = svcApp.AudioDevice.PlaySound(playCtx, service.PlaySoundReq{
-					WAVData:          wav,
-					Volume:           vol,
-					IgnoreOutputMute: true,
-					Wait:             true,
-				})
-				playCancel()
-			}
+			playCtx, playCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			_, _ = svcApp.AudioDevice.PlaySound(playCtx, service.PlaySoundReq{
+				CueName:          string(sounds.CueDisconnected),
+				Volume:           vol,
+				IgnoreOutputMute: true,
+				Wait:             true,
+			})
+			playCancel()
 
 			// Step 3: Release remaining resources and close the window & app on the main thread.
 			mygo.RunOnMain(func() {
@@ -361,13 +363,9 @@ func main() {
 			if *configDir != "" {
 				args = append(args, "-config-dir", *configDir)
 			}
-			cmd := exec.Command(exePath, args...)
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			mygo.RunOnMain(beginGracefulQuit)
-			return nil
+			return exec.Command(exePath, args...).Start()
 		}
+		st.QuitAfterUpdate = beginGracefulQuit
 
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if readyToExit {
@@ -446,16 +444,4 @@ func main() {
 		log.Fatalf("ts3gui: app exited with error: %v", err)
 	}
 	cleanup()
-}
-
-func cleanupStaleUpdateFiles() {
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
-	_ = os.Remove(exe + ".old")
-	_ = os.Remove(exe + ".new")
 }

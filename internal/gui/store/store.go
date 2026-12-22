@@ -550,6 +550,7 @@ type AppStore struct {
 	PokeModal             PokeModalState
 	WhisperModal          WhisperModalState
 	IdentityCreateModal   IdentityCreateModalState
+	IdentityQR            *IdentityQRState
 	DeleteConfirm         DeleteConfirmState
 	NetPopoverOpen        bool
 	QuickAudioPopoverOpen bool
@@ -577,6 +578,7 @@ type AppStore struct {
 	OpenDirDialog            func(title string) (string, error)
 	SaveFileDialog           func(title, defaultName string, exts []string) (string, error)
 	SaveDataDialog           func(title, defaultName string, data []byte, exts []string) (string, error)
+	ScanIdentityQR           func(context.Context) (string, error)
 	LogStatus                func() string
 	ExportLogs               func()
 	ClearLogs                func()
@@ -584,6 +586,7 @@ type AppStore struct {
 	OpenExternalURL          func(rawURL string)
 	RelaunchWithConfigDir    func(dir string) error
 	RelaunchAfterUpdate      func(exePath string) error
+	QuitAfterUpdate          func()
 
 	msgSeq atomic.Uint64
 	actSeq atomic.Uint64
@@ -652,6 +655,7 @@ func NewAppStore(app *service.App) *AppStore {
 // SetWindowVisible updates both the UI-thread visibility flag and the atomic mirror read by background loops.
 func (s *AppStore) SetWindowVisible(visible bool) {
 	if !visible && s.WindowVisible {
+		s.DismissIdentityQR()
 		// The hidden window may never receive a key-up or another UI frame.
 		if s.FocusedPTT {
 			s.SetPTT(false)
@@ -963,14 +967,11 @@ func (s *AppStore) playCueInternal(cue sounds.Cue, ignoreOutputMute bool) {
 	if s == nil || s.App == nil || !s.Prefs.EnableSoundEffects || s.Prefs.SoundEffectsVolume <= 0 {
 		return
 	}
-	wav := sounds.Bytes(cue)
-	if len(wav) == 0 {
-		return
-	}
 	vol := s.Prefs.SoundEffectsVolume
+	device := s.App.AudioDevice
 	go func() {
-		_, _ = s.App.AudioDevice.PlaySound(context.Background(), service.PlaySoundReq{
-			WAVData:          wav,
+		_, _ = device.PlaySound(context.Background(), service.PlaySoundReq{
+			CueName:          string(cue),
 			Volume:           vol,
 			IgnoreOutputMute: ignoreOutputMute,
 		})
@@ -1023,6 +1024,7 @@ func (s *AppStore) Navigate(p Page) {
 		}
 	}
 	if p != PageIdentities {
+		s.DismissIdentityQR()
 		s.MobileIdentityEditing = false
 	}
 	s.ActivePage = p

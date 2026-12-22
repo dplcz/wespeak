@@ -1,3 +1,5 @@
+//go:build (android && cgo) || aaudio_test
+
 package audio
 
 import (

@@ -65,4 +65,18 @@ func TestUpdateMirrorPrefixValidationAndPersistence(t *testing.T) {
 	if st.Update.Phase != UpdatePhaseVerifying {
 		t.Fatalf("expected UpdatePhaseVerifying, got %q", st.Update.Phase)
 	}
+
+	// When a mirror fails verification, a direct retry must show cancelable progress again.
+	st.ApplyEvent(service.Event{
+		Name: service.EventUpdateProgress,
+		Payload: service.UpdateProgressEvent{
+			Stage:           "downloading",
+			DownloadedBytes: 1024 * 1024,
+			TotalBytes:      10 * 1024 * 1024,
+			Percent:         10,
+		},
+	})
+	if st.Update.Phase != UpdatePhaseDownloading || st.Update.Percent != 10 {
+		t.Fatalf("expected direct retry progress, got %+v", st.Update)
+	}
 }

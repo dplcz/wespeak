@@ -74,23 +74,38 @@ func main() {
 		notesText = strings.TrimSpace(string(rawNotes))
 	}
 
-	candidates := map[string]string{
+	if err := writeSignedManifest(*dir, ver, notesText, ed25519.PrivateKey(privBytes)); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Generated signed latest.json & latest.json.sig for %s\n", ver)
+}
+
+func writeSignedManifest(dir, ver, notes string, key ed25519.PrivateKey) error {
+	if strings.ContainsAny(ver, `/\`) {
+		return fmt.Errorf("invalid release tag %q", ver)
+	}
+	// These GUI artifacts are all required. Keep the platform keys in GOOS-GOARCH
+	// form, even when release.yml uses a different name for the archive.
+	required := map[string]string{
 		"windows-amd64": fmt.Sprintf("WeSpeak-%s-windows-amd64.exe", ver),
+		"darwin-arm64":  fmt.Sprintf("WeSpeak-%s-macos-arm64.zip", ver),
+		"linux-amd64":   fmt.Sprintf("WeSpeak-%s-linux-amd64.tar.gz", ver),
+		"android-arm64": fmt.Sprintf("WeSpeak-%s-android-arm64.apk", ver),
 	}
 
-	assets := make(map[string]ManifestAsset)
-	for platform, name := range candidates {
-		fullPath := filepath.Join(*dir, name)
-		info, err := os.Stat(fullPath)
+	assets := make(map[string]ManifestAsset, len(required))
+	for platform, name := range required {
+		fullPath := filepath.Join(dir, name)
+		info, err := os.Lstat(fullPath)
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			log.Fatalf("stat %s: %v", fullPath, err)
+			return fmt.Errorf("required %s artifact: %w", platform, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("required %s artifact %s must be a non-empty regular file", platform, name)
 		}
 		sum, err := fileSHA256(fullPath)
 		if err != nil {
-			log.Fatalf("sha256 %s: %v", fullPath, err)
+			return fmt.Errorf("sha256 %s: %w", fullPath, err)
 		}
 		assets[platform] = ManifestAsset{
 			Name:   name,
@@ -98,32 +113,29 @@ func main() {
 			SHA256: sum,
 		}
 	}
-	if len(assets) == 0 {
-		log.Fatalf("no release assets found in %s for version %s", *dir, ver)
-	}
 
 	m := Manifest{
 		Version:     ver,
 		PublishedAt: time.Now().UTC().Format(time.RFC3339),
-		Notes:       notesText,
+		Notes:       notes,
 		Assets:      assets,
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		log.Fatalf("marshal manifest: %v", err)
+		return fmt.Errorf("marshal manifest: %w", err)
 	}
 	raw = append(raw, '\n')
 
-	sig := ed25519.Sign(ed25519.PrivateKey(privBytes), raw)
+	sig := ed25519.Sign(key, raw)
 	sigB64 := base64.StdEncoding.EncodeToString(sig) + "\n"
 
-	if err := os.WriteFile(filepath.Join(*dir, "latest.json"), raw, 0o644); err != nil {
-		log.Fatalf("write latest.json: %v", err)
+	if err := os.WriteFile(filepath.Join(dir, "latest.json"), raw, 0o644); err != nil {
+		return fmt.Errorf("write latest.json: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(*dir, "latest.json.sig"), []byte(sigB64), 0o644); err != nil {
-		log.Fatalf("write latest.json.sig: %v", err)
+	if err := os.WriteFile(filepath.Join(dir, "latest.json.sig"), []byte(sigB64), 0o644); err != nil {
+		return fmt.Errorf("write latest.json.sig: %w", err)
 	}
-	fmt.Printf("Generated signed latest.json & latest.json.sig for %s (%d assets)\n", ver, len(assets))
+	return nil
 }
 
 func fileSHA256(path string) (string, error) {

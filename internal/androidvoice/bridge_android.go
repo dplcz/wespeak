@@ -5,7 +5,9 @@ package androidvoice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -95,6 +97,29 @@ func Install() {
 // Uninstall detaches the Android plugin bridge from voice/audio.
 func Uninstall() {
 	audio.SetAndroidBridge(nil)
+}
+
+// ScanIdentity runs the embedded scanner. Back returns an empty result. Never
+// propagate plugin diagnostics or the scanned payload as an error.
+func ScanIdentity(ctx context.Context) (string, error) {
+	var res struct {
+		Code    string `json:"code"`
+		Denied  bool   `json:"denied"`
+		Timeout bool   `json:"timeout"`
+	}
+	if err := mygo.Native(pluginID).Call(ctx, "scanIdentity", nil, &res); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", errors.New("identity scanner unavailable")
+	}
+	if res.Denied {
+		return "", os.ErrPermission
+	}
+	if res.Timeout {
+		return "", context.DeadlineExceeded
+	}
+	return res.Code, nil
 }
 
 // CheckPermissions queries current microphone and notification permission states
