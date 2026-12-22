@@ -572,6 +572,7 @@ type AppStore struct {
 	OpenExternalURL          func(rawURL string)
 	RelaunchWithConfigDir    func(dir string) error
 	RelaunchAfterUpdate      func(exePath string) error
+	QuitAfterUpdate          func()
 
 	msgSeq atomic.Uint64
 	actSeq atomic.Uint64

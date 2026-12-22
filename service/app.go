@@ -234,7 +234,7 @@ func (a *App) Close() error {
 
 	var firstErr error
 	if a.Update != nil {
-		a.Update.cancel()
+		a.Update.close()
 	}
 	if a.BluetoothAudio != nil {
 		if err := a.BluetoothAudio.close(); err != nil && firstErr == nil {

@@ -79,8 +79,15 @@ type UpdateService struct {
 	currentVerFn func() string
 	exePathFn    func() (string, error)
 
+	// Serialize the signed offer, staged download and installation. Cancellation
+	// uses a separate mutex so it can interrupt a blocked HTTP read.
+	op           sync.Mutex
+	offer        UpdateInfoDTO
+	staged       string
+	installed    installedTarget
 	mu           sync.Mutex
 	cancelActive context.CancelFunc
+	closed       bool
 }
 
 func newUpdateService(app *App) *UpdateService {
@@ -105,14 +112,42 @@ func (s *UpdateService) cancel() bool {
 	return false
 }
 
+func (s *UpdateService) close() {
+	s.mu.Lock()
+	s.closed = true
+	if s.cancelActive != nil {
+		s.cancelActive()
+	}
+	s.mu.Unlock()
+	// Wait for an exchange or rollback before exiting the old process.
+	s.op.Lock()
+	s.discardStage()
+	s.op.Unlock()
+}
+
 // Check fetches latest.json and latest.json.sig from GitHub Releases (optionally via MirrorPrefix
 // with automatic fallback to direct GitHub), verifies the Ed25519 signature, and compares versions.
 func (s *UpdateService) Check(ctx context.Context, req CheckUpdateReq) (UpdateInfoDTO, error) {
+	s.op.Lock()
+	defer s.op.Unlock()
+	s.discardStage()
+	s.offer = UpdateInfoDTO{}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	s.mu.Lock()
+	if s.closed {
+		cancel()
+	}
+	s.cancelActive = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.cancelActive = nil
+		s.mu.Unlock()
+	}()
 
 	client, cleanup := newUpdateHTTPClient(15 * time.Second)
 	defer cleanup()
@@ -173,20 +208,10 @@ func (s *UpdateService) Check(ctx context.Context, req CheckUpdateReq) (UpdateIn
 	isDev := curVer == "" || curVer == "dev"
 	hasUpdate := isDev || compareSemver(manifest.Version, curVer) > 0
 
-	platformKey := s.platformKey
-	if platformKey == "" {
-		platformKey = runtime.GOOS + "-" + runtime.GOARCH
-	}
-	asset, hasAsset := manifest.Assets[platformKey]
-
-	canSelf := false
-	if hasAsset && strings.HasPrefix(platformKey, "windows-") {
-		if exePath, err := s.exePath(); err == nil && isDirWritable(filepath.Dir(exePath)) {
-			canSelf = true
-		}
-	}
-
-	return UpdateInfoDTO{
+	asset, hasAsset := manifest.Assets[s.platformKey]
+	target, targetErr := s.installTarget()
+	canSelf := hasAsset && validUpdateAsset(asset) && targetErr == nil && isDirWritable(filepath.Dir(target))
+	s.offer = UpdateInfoDTO{
 		CurrentVersion: curVer,
 		LatestVersion:  manifest.Version,
 		HasUpdate:      hasUpdate,
@@ -199,12 +224,22 @@ func (s *UpdateService) Check(ctx context.Context, req CheckUpdateReq) (UpdateIn
 		AssetSHA256:    asset.SHA256,
 		CanSelfUpdate:  canSelf,
 		UsedMirror:     usedMirror,
-	}, nil
+	}
+	return s.offer, nil
 }
 
-// Download streams the release binary into <exe>.new alongside the current executable
-// and verifies its SHA-256 digest against the verified manifest hash.
+func (s *UpdateService) discardStage() {
+	if s.staged != "" {
+		_ = os.Remove(s.staged)
+		s.staged = ""
+		s.installed = installedTarget{}
+	}
+}
+
+// Download accepts only the asset from the last verified, newer release.
 func (s *UpdateService) Download(ctx context.Context, req DownloadUpdateReq) (DownloadUpdateResp, error) {
+	s.op.Lock()
+	defer s.op.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -212,18 +247,30 @@ func (s *UpdateService) Download(ctx context.Context, req DownloadUpdateReq) (Do
 		return DownloadUpdateResp{}, invalidArg("version, assetName, and expectedHash are required")
 	}
 
-	exePath, err := s.exePath()
+	offer := s.offer
+	if !offer.HasUpdate || !offer.CanSelfUpdate || req.Version != offer.LatestVersion ||
+		req.AssetName != offer.AssetName || !strings.EqualFold(req.ExpectedHash, offer.AssetSHA256) ||
+		(req.ExpectedSize != 0 && req.ExpectedSize != offer.AssetSize) {
+		return DownloadUpdateResp{}, invalidArg("request does not match the verified update")
+	}
+	req.ExpectedSize = offer.AssetSize
+	target, err := s.installTarget()
 	if err != nil {
 		return DownloadUpdateResp{}, newError(ErrCodeUpdateDownloadFailed, err.Error(), err)
 	}
-	if !isDirWritable(filepath.Dir(exePath)) {
+	if !isDirWritable(filepath.Dir(target)) {
 		return DownloadUpdateResp{}, newError(ErrCodeUpdateDirReadOnly, "executable directory is not writable", nil)
 	}
+	installed, err := inspectTarget(target, s.platformKey == "darwin-arm64")
+	if err != nil {
+		return DownloadUpdateResp{}, newError(ErrCodeUpdateDownloadFailed, err.Error(), err)
+	}
 
-	dlCtx, cancel := context.WithCancel(ctx)
+	s.discardStage()
+	dlCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	s.mu.Lock()
-	if s.cancelActive != nil {
-		s.cancelActive()
+	if s.closed {
+		cancel()
 	}
 	s.cancelActive = cancel
 	s.mu.Unlock()
@@ -241,17 +288,27 @@ func (s *UpdateService) Download(ctx context.Context, req DownloadUpdateReq) (Do
 		return DownloadUpdateResp{}, newError(ErrCodeInvalidArgument, err.Error(), err)
 	}
 
-	stagedPath := exePath + ".new"
 	client, cleanup := newUpdateHTTPClient(0)
 	defer cleanup()
 
 	var lastErr error
 	for _, cand := range candidates {
 		if dlCtx.Err() != nil {
-			_ = os.Remove(stagedPath)
 			return DownloadUpdateResp{}, mapError(dlCtx.Err())
 		}
-		if err := s.downloadAndVerifyOne(dlCtx, client, cand.url, stagedPath, req.ExpectedSize, req.ExpectedHash); err != nil {
+		f, err := os.CreateTemp(filepath.Dir(target), ".wespeak-download-*")
+		if err != nil {
+			return DownloadUpdateResp{}, newError(ErrCodeUpdateDownloadFailed, err.Error(), err)
+		}
+		stagedPath := f.Name()
+		err = s.downloadAndVerifyOne(dlCtx, client, cand.url, f, req.ExpectedSize, req.ExpectedHash)
+		if err == nil && s.platformKey == "windows-amd64" {
+			err = os.Rename(stagedPath, target+".new")
+			if err == nil {
+				stagedPath = target + ".new"
+			}
+		}
+		if err != nil || dlCtx.Err() != nil {
 			_ = os.Remove(stagedPath)
 			if dlCtx.Err() != nil {
 				return DownloadUpdateResp{}, mapError(dlCtx.Err())
@@ -259,6 +316,8 @@ func (s *UpdateService) Download(ctx context.Context, req DownloadUpdateReq) (Do
 			lastErr = err
 			continue
 		}
+		s.staged = stagedPath
+		s.installed = installed
 		s.emitProgress(UpdateProgressEvent{
 			Stage:           "ready",
 			DownloadedBytes: req.ExpectedSize,
@@ -286,40 +345,8 @@ func (s *UpdateService) CancelDownload(_ context.Context, _ CancelUpdateReq) (Ca
 	return CancelUpdateResp{Canceled: s.cancel()}, nil
 }
 
-// Apply atomically swaps the running executable with the verified staged binary.
-// On Windows NTFS, renaming a running .exe is natively permitted without shell scripts.
-func (s *UpdateService) Apply(_ context.Context, req ApplyUpdateReq) (ApplyUpdateResp, error) {
-	stagedPath := strings.TrimSpace(req.StagedPath)
-	if stagedPath == "" {
-		return ApplyUpdateResp{}, invalidArg("stagedPath is required")
-	}
-	exePath, err := s.exePath()
-	if err != nil {
-		return ApplyUpdateResp{}, newError(ErrCodeUpdateApplyFailed, err.Error(), err)
-	}
-	cleanStaged := filepath.Clean(stagedPath)
-	cleanExe := filepath.Clean(exePath)
-	if !strings.EqualFold(filepath.Dir(cleanStaged), filepath.Dir(cleanExe)) || !strings.HasSuffix(strings.ToLower(cleanStaged), ".new") {
-		return ApplyUpdateResp{}, invalidArg("stagedPath must be a .new file alongside the running executable")
-	}
-	if _, err := os.Stat(cleanStaged); err != nil {
-		return ApplyUpdateResp{}, newError(ErrCodeUpdateApplyFailed, fmt.Sprintf("staged binary missing: %v", err), err)
-	}
-
-	backupPath := cleanExe + ".old"
-	_ = os.Remove(backupPath)
-
-	if err := os.Rename(cleanExe, backupPath); err != nil {
-		return ApplyUpdateResp{}, newError(ErrCodeUpdateApplyFailed, fmt.Sprintf("backup current executable: %v", err), err)
-	}
-	if err := os.Rename(cleanStaged, cleanExe); err != nil {
-		_ = os.Rename(backupPath, cleanExe)
-		return ApplyUpdateResp{}, newError(ErrCodeUpdateApplyFailed, fmt.Sprintf("promote staged executable: %v", err), err)
-	}
-	return ApplyUpdateResp{ExecutablePath: cleanExe}, nil
-}
-
-func (s *UpdateService) downloadAndVerifyOne(ctx context.Context, client *http.Client, targetURL, dstPath string, expectedSize int64, expectedHash string) error {
+func (s *UpdateService) downloadAndVerifyOne(ctx context.Context, client *http.Client, targetURL string, f *os.File, expectedSize int64, expectedHash string) error {
+	defer f.Close()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
@@ -335,21 +362,10 @@ func (s *UpdateService) downloadAndVerifyOne(ctx context.Context, client *http.C
 		return fmt.Errorf("http %d", resp.StatusCode)
 	}
 
+	if resp.ContentLength >= 0 && resp.ContentLength != expectedSize {
+		return fmt.Errorf("%w: unexpected content length", errUpdateVerify)
+	}
 	total := expectedSize
-	if resp.ContentLength > 0 {
-		total = resp.ContentLength
-	}
-
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-	}()
 
 	hasher := sha256.New()
 	buf := make([]byte, 32*1024)
@@ -359,6 +375,9 @@ func (s *UpdateService) downloadAndVerifyOne(ctx context.Context, client *http.C
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if downloaded+int64(n) > expectedSize {
+				return fmt.Errorf("%w: oversized asset", errUpdateVerify)
+			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return werr
 			}
@@ -393,10 +412,9 @@ func (s *UpdateService) downloadAndVerifyOne(ctx context.Context, client *http.C
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if downloaded != expectedSize {
+		return fmt.Errorf("%w: truncated asset", errUpdateVerify)
 	}
-	closed = true
 
 	s.emitProgress(UpdateProgressEvent{
 		Stage:           "verifying",

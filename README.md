@@ -59,7 +59,7 @@
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
   * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；手动重连原地复用槽位、重置流量计数并进入默认频道（断线自动重连仍恢复原频道），并通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
   * **在线权限密钥与服务器管理界面**：内置权限密钥兑换/生成/列表/删除弹窗（含一键复制、`Ctrl+K` 与服务器详情入口），以及成员管控、成员分组分配、频道编辑/删除、服务器设置编辑与封禁记录管理弹窗及右键/移动端详情卡操作入口。
-  * **应用内手动更新（`UpdateService`）**：直连静态 GitHub Releases `latest.json` + Ed25519 `.sig` 验签（防篡改与防降级），绕开 API 限流；自动识别 Windows 系统代理（兼容 Clash / v2rayN 等及 `ProxyOverride` 规则），支持可配置 HTTPS 下载加速镜像前缀与直连自动回退、SHA-256 校验、原地原子替换及 `-wait-pid` 自动重启清理。
+  * **应用内手动更新（`UpdateService`）** 支持 Windows、macOS 和 Linux。客户端从 GitHub Releases 获取 `latest.json`，验证 Ed25519 签名和版本。可使用 Windows 系统代理或配置 HTTPS 加速镜像，镜像失败时自动尝试直连。下载和安装前均核对文件大小及 SHA-256，替换后若无法启动新进程会尝试恢复旧版。
   * **桌面集成**：提供系统托盘、全局快捷键、按住说话与密语、29 类提示音。Windows 支持单文件图标打包，macOS 可构建临时签名的 `.app`，Linux 可生成含启动器和图标的 `tar.gz`。
 
 ### 4. Android 原生客户端 (`cmd/ts3android/` · `internal/androidvoice/`)
@@ -240,6 +240,7 @@ wespeak/
 * **近期计划（`未完成`）**：
   * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
+    * `TASK-004` 已进入待测试阶段。三端签名清单和客户端安装流程已实现，待通过正式发布包验证下载、安装和重启。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
   * **体积与包边界优化 (`TASK-007` / `TASK-009`)**：压缩或按平台裁剪 29 个内嵌未压缩 WAV 提示音（约 `4 MB`），清理跨平台辅助/测试文件边界。
 * **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
@@ -249,7 +250,9 @@ wespeak/
 ## ⚡ 快速开始
 
 ### 直接下载预编译版本
-* 前往本仓库 **Releases** 页面获取各平台预编译包：包含 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk`（`v0.2.0-rc.2` 起纳入）及三平台 `ts3cli` 归档包；每次发布均附带 `SHA256SUMS.txt` 以及经过 Ed25519 签名的 `latest.json` / `latest.json.sig`（当前应用内自更新清单暂仅收录 `windows-amd64`）。
+* 在本仓库 **Releases** 页面下载 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk` 或三平台 `ts3cli` 归档包。发布附件包括 `SHA256SUMS.txt`、桌面更新清单 `latest.json` 和 Ed25519 签名 `latest.json.sig`。
+* 在「设置」中手动检查更新。Windows amd64 替换单个程序，Linux amd64 仅替换名为 `WeSpeak` 的可执行文件，保留桌面快捷方式和图标。macOS arm64 校验代码签名后整体替换 `.app`，请将配置目录放在应用包外。程序或应用包的上级目录需可写，文件系统需支持替换操作。无法原地更新时请从 Releases 手动安装。
+* `v0.2.0` 的清单只有 Windows 版本。macOS 和 Linux 用户需先手动安装包含新更新器的版本，后续发布的清单包含对应平台时才能使用应用内更新。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
 * Android APK 当前使用 debug 密钥签名（`TASK-011` / Phase A4 切换正式 Keystore 后，旧包需卸载重装）；日常开发构建也可从 GitHub Actions `CI` 工作流的 `android-build` 任务下载 `WeSpeak-android-arm64` Artifact。
 

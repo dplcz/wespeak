@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -39,7 +38,7 @@ func main() {
 	flag.Parse()
 
 	if *waitPID > 0 {
-		waitForParentExit(*waitPID, 5*time.Second)
+		waitForParentExit(*waitPID, 10*time.Second)
 	}
 	cleanupStaleUpdateFiles()
 
@@ -94,6 +93,7 @@ func main() {
 			st.OnThemeDirty = nil
 			st.OpenExternalURL = nil
 			st.RelaunchAfterUpdate = nil
+			st.QuitAfterUpdate = nil
 			saveWindowSize()
 			st.Shutdown()
 			bridge.Stop()
@@ -361,13 +361,9 @@ func main() {
 			if *configDir != "" {
 				args = append(args, "-config-dir", *configDir)
 			}
-			cmd := exec.Command(exePath, args...)
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			mygo.RunOnMain(beginGracefulQuit)
-			return nil
+			return exec.Command(exePath, args...).Start()
 		}
+		st.QuitAfterUpdate = beginGracefulQuit
 
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if readyToExit {
@@ -446,16 +442,4 @@ func main() {
 		log.Fatalf("ts3gui: app exited with error: %v", err)
 	}
 	cleanup()
-}
-
-func cleanupStaleUpdateFiles() {
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
-	_ = os.Remove(exe + ".old")
-	_ = os.Remove(exe + ".new")
 }
