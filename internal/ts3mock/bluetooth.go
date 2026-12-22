@@ -1,18 +1,19 @@
-package btaudio
+package ts3mock
 
 import (
 	"context"
 	"sync"
 	"time"
+
+	"ts3client/voice/btaudio"
 )
 
-// FakeBackend is a thread-safe in-memory Backend implementation for offline
-// unit tests in voice/btaudio and service.
+// FakeBackend implements btaudio.Backend for offline service and GUI tests.
 type FakeBackend struct {
 	mu           sync.Mutex
 	unsupported  bool
 	closed       bool
-	devices      []Device
+	devices      []btaudio.Device
 	listErr      error
 	connectErr   error
 	stateErr     error
@@ -27,8 +28,8 @@ type FakeBackend struct {
 }
 
 // NewFakeBackend creates a FakeBackend pre-populated with the given devices.
-func NewFakeBackend(devices ...Device) *FakeBackend {
-	copied := append([]Device(nil), devices...)
+func NewFakeBackend(devices ...btaudio.Device) *FakeBackend {
+	copied := append([]btaudio.Device(nil), devices...)
 	return &FakeBackend{devices: copied}
 }
 
@@ -38,9 +39,9 @@ func (f *FakeBackend) SetUnsupported(v bool) {
 	f.mu.Unlock()
 }
 
-func (f *FakeBackend) SetDevices(devices ...Device) {
+func (f *FakeBackend) SetDevices(devices ...btaudio.Device) {
 	f.mu.Lock()
-	f.devices = append([]Device(nil), devices...)
+	f.devices = append([]btaudio.Device(nil), devices...)
 	f.mu.Unlock()
 }
 
@@ -101,7 +102,7 @@ func (f *FakeBackend) Supported() bool {
 	return !f.unsupported
 }
 
-func (f *FakeBackend) ListDevices(ctx context.Context) ([]Device, error) {
+func (f *FakeBackend) ListDevices(ctx context.Context) ([]btaudio.Device, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -110,29 +111,29 @@ func (f *FakeBackend) ListDevices(ctx context.Context) ([]Device, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return nil, ErrClosed
+		return nil, btaudio.ErrClosed
 	}
 	if f.unsupported {
-		return nil, ErrUnsupported
+		return nil, btaudio.ErrUnsupported
 	}
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return append([]Device(nil), f.devices...), nil
+	return append([]btaudio.Device(nil), f.devices...), nil
 }
 
-func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts ConnectOptions) (Session, error) {
+func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts btaudio.ConnectOptions) (btaudio.Session, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
-		return nil, ErrClosed
+		return nil, btaudio.ErrClosed
 	}
 	if f.unsupported {
 		f.mu.Unlock()
-		return nil, ErrUnsupported
+		return nil, btaudio.ErrUnsupported
 	}
 	delay := f.connectDelay
 	f.mu.Unlock()
@@ -152,14 +153,14 @@ func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts Connect
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return nil, ErrClosed
+		return nil, btaudio.ErrClosed
 	}
 	f.connectCalls++
 	if f.connectErr != nil {
 		return nil, f.connectErr
 	}
 
-	var matched *Device
+	var matched *btaudio.Device
 	for i := range f.devices {
 		if f.devices[i].ID == deviceID {
 			matched = &f.devices[i]
@@ -167,16 +168,16 @@ func (f *FakeBackend) Connect(ctx context.Context, deviceID string, opts Connect
 		}
 	}
 	if matched == nil {
-		return nil, ErrDeviceNotFound
+		return nil, btaudio.ErrDeviceNotFound
 	}
 
 	name := opts.DeviceName
 	if name == "" {
 		name = matched.Name
 	}
-	initialState := StateOpened
+	initialState := btaudio.StateOpened
 	if opts.Passive {
-		initialState = StateClosed
+		initialState = btaudio.StateClosed
 	}
 
 	sess := &FakeSession{
@@ -206,14 +207,14 @@ func (f *FakeBackend) Close() error {
 	return closeErr
 }
 
-// FakeSession is an in-memory Session created by FakeBackend.
+// FakeSession is an in-memory btaudio.Session created by FakeBackend.
 type FakeSession struct {
 	backend    *FakeBackend
 	deviceID   string
 	deviceName string
 
 	mu     sync.Mutex
-	state  ConnectionState
+	state  btaudio.ConnectionState
 	closed bool
 }
 
@@ -221,7 +222,7 @@ func (s *FakeSession) DeviceID() string   { return s.deviceID }
 func (s *FakeSession) DeviceName() string { return s.deviceName }
 
 // SetState simulates an external state change (e.g. phone disconnected or reconnected).
-func (s *FakeSession) SetState(st ConnectionState) {
+func (s *FakeSession) SetState(st btaudio.ConnectionState) {
 	s.mu.Lock()
 	s.state = st
 	s.mu.Unlock()
@@ -233,16 +234,16 @@ func (s *FakeSession) IsClosed() bool {
 	return s.closed
 }
 
-func (s *FakeSession) State(ctx context.Context) (ConnectionState, error) {
+func (s *FakeSession) State(ctx context.Context) (btaudio.ConnectionState, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return StateClosed, err
+			return btaudio.StateClosed, err
 		}
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return StateClosed, ErrClosed
+		return btaudio.StateClosed, btaudio.ErrClosed
 	}
 	st := s.state
 	s.mu.Unlock()
@@ -251,26 +252,26 @@ func (s *FakeSession) State(ctx context.Context) (ConnectionState, error) {
 	stateErr := s.backend.stateErr
 	s.backend.mu.Unlock()
 	if stateErr != nil {
-		return StateClosed, stateErr
+		return btaudio.StateClosed, stateErr
 	}
 	return st, nil
 }
 
-func (s *FakeSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, delay time.Duration) (RouteBounceResult, error) {
+func (s *FakeSession) WakeAudioRoute(ctx context.Context, mode btaudio.RouteBounceMode, delay time.Duration) (btaudio.RouteBounceResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if mode == "" {
-		mode = RouteBounceSession
+		mode = btaudio.RouteBounceSession
 	}
-	if mode == RouteBounceNone {
-		return RouteBounceResult{Mode: RouteBounceNone}, nil
+	if mode == btaudio.RouteBounceNone {
+		return btaudio.RouteBounceResult{Mode: btaudio.RouteBounceNone}, nil
 	}
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return RouteBounceResult{Mode: mode}, ErrClosed
+		return btaudio.RouteBounceResult{Mode: mode}, btaudio.ErrClosed
 	}
 	name := s.deviceName
 	s.mu.Unlock()
@@ -286,19 +287,19 @@ func (s *FakeSession) WakeAudioRoute(ctx context.Context, mode RouteBounceMode, 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return RouteBounceResult{Mode: mode}, ctx.Err()
+			return btaudio.RouteBounceResult{Mode: mode}, ctx.Err()
 		case <-timer.C:
 		}
 	} else if err := ctx.Err(); err != nil {
-		return RouteBounceResult{Mode: mode}, err
+		return btaudio.RouteBounceResult{Mode: mode}, err
 	}
 
 	if wakeErr != nil {
-		return RouteBounceResult{Mode: mode}, wakeErr
+		return btaudio.RouteBounceResult{Mode: mode}, wakeErr
 	}
-	return RouteBounceResult{
+	return btaudio.RouteBounceResult{
 		Mode: mode,
-		MatchedSession: AudioSessionInfo{
+		MatchedSession: btaudio.AudioSessionInfo{
 			PID:         4242,
 			DisplayName: name + " A2DP SNK",
 		},
@@ -314,7 +315,7 @@ func (s *FakeSession) Close() error {
 		return nil
 	}
 	s.closed = true
-	s.state = StateClosed
+	s.state = btaudio.StateClosed
 	s.mu.Unlock()
 	return nil
 }

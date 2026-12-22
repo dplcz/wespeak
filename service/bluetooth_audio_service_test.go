@@ -5,12 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"ts3client/internal/ts3mock"
 	"ts3client/voice/audio"
 	"ts3client/voice/btaudio"
 )
 
 func TestBluetoothAudioServiceLifecycleAndEvents(t *testing.T) {
-	fb := btaudio.NewFakeBackend(
+	fb := ts3mock.NewFakeBackend(
 		btaudio.Device{ID: "bt-mate90", Name: "Mate 90 Pro Max", IsEnabled: true},
 		btaudio.Device{ID: "bt-iphone", Name: "iPhone 16", IsEnabled: true},
 	)
@@ -72,7 +73,7 @@ func TestBluetoothAudioServiceLifecycleAndEvents(t *testing.T) {
 
 	// 4. Simulate remote phone disconnect -> monitor goroutine emits disconnected state event.
 	app.BluetoothAudio.mu.RLock()
-	activeSess := app.BluetoothAudio.session.(*btaudio.FakeSession)
+	activeSess := app.BluetoothAudio.session.(*ts3mock.FakeSession)
 	app.BluetoothAudio.mu.RUnlock()
 	activeSess.SetState(btaudio.StateClosed)
 
@@ -104,7 +105,7 @@ func TestBluetoothAudioServiceLifecycleAndEvents(t *testing.T) {
 
 	// 7. App.Close() tears down the active session cleanly.
 	app.BluetoothAudio.mu.RLock()
-	sessBeforeClose := app.BluetoothAudio.session.(*btaudio.FakeSession)
+	sessBeforeClose := app.BluetoothAudio.session.(*ts3mock.FakeSession)
 	app.BluetoothAudio.mu.RUnlock()
 	if err := app.Close(); err != nil {
 		t.Fatalf("App.Close() failed: %v", err)
@@ -115,7 +116,7 @@ func TestBluetoothAudioServiceLifecycleAndEvents(t *testing.T) {
 }
 
 func TestBluetoothAudioServiceNonFatalRouteWarningAndConfig(t *testing.T) {
-	fb := btaudio.NewFakeBackend(
+	fb := ts3mock.NewFakeBackend(
 		btaudio.Device{ID: "bt-1", Name: "Pixel 9", IsEnabled: true},
 	)
 	fb.SetWakeErr(btaudio.ErrRouteBounceSkipped)
@@ -171,7 +172,7 @@ func TestBluetoothAudioServiceNonFatalRouteWarningAndConfig(t *testing.T) {
 }
 
 func TestBluetoothAudioServiceUnsupportedAndHeadsetConflict(t *testing.T) {
-	fb := btaudio.NewFakeBackend()
+	fb := ts3mock.NewFakeBackend()
 	fb.SetUnsupported(true)
 
 	app, err := NewApp(AppOptions{
@@ -206,7 +207,7 @@ type fakeBTHeadsetDeviceManager struct{}
 type systemRoutedBT struct{ btaudio.Backend }
 
 func TestBluetoothAudioSystemRouting(t *testing.T) {
-	fake := btaudio.NewFakeBackend(btaudio.Device{ID: "phone", Name: "Phone", IsEnabled: true})
+	fake := ts3mock.NewFakeBackend(btaudio.Device{ID: "phone", Name: "Phone", IsEnabled: true})
 	defer fake.Close()
 	app, err := NewApp(AppOptions{
 		ConfigDir:             t.TempDir(),

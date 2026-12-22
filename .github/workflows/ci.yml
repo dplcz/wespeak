@@ -123,6 +123,22 @@ jobs:
       - name: Run offline core tests (non-GUI packages)
         run: go test -count=1 ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
 
+      - name: Check production audio dependencies and offline backends
+        shell: bash
+        run: |
+          for target in windows/amd64 linux/amd64 darwin/arm64 android/arm64; do
+            app=ts3gui
+            if [[ "${target%/*}" == android ]]; then app=ts3android; fi
+            deps=$(GOOS="${target%/*}" GOARCH="${target#*/}" go list -deps "./cmd/$app")
+            if grep -Fxq 'ts3client/internal/ts3mock' <<< "$deps"; then
+              echo "::error::$app includes test mocks on $target"
+              exit 1
+            fi
+          done
+          go vet -tags=aaudio_test ./voice/audio
+          go test -count=1 -tags=aaudio_test -v -run '^TestAAudio' ./voice/audio
+          CGO_ENABLED=1 go test -race -count=3 -run '^TestFakeBackend' ./internal/ts3mock
+
       - name: Verify 48 kHz stereo playback and capture on a virtual audio device
         run: |
           sudo apt-get update

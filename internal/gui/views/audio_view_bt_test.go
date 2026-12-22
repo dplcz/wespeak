@@ -13,7 +13,7 @@ import (
 
 func TestAudioViewBluetoothCardHeadlessRender(t *testing.T) {
 	mockAudio := ts3mock.NewAudioDeviceManager()
-	fb := btaudio.NewFakeBackend(
+	fb := ts3mock.NewFakeBackend(
 		btaudio.Device{ID: "bt-1", Name: "Mate 90 Pro Max", IsEnabled: true},
 	)
 	app, err := service.NewApp(service.AppOptions{
