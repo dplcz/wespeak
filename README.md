@@ -236,7 +236,7 @@ wespeak/
 * **待回归验证（`待测试`）**：
   * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
   * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
-  * **CI 稳定性跟进 (`TASK-001`)**：观察 `v0.2.0` 四端发布构建与 `macos-audio` BlackHole 回环/冒烟日志，稳定后移除 `ci.yml` 中的 `continue-on-error: true`。
+  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
 * **近期计划（`未完成`）**：
   * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端展示身份二维码，Android 端扫码快速导入身份。
   * **签名与跨平台更新 (`TASK-003` / `TASK-004` / `TASK-011`)**：macOS Developer ID 签名与公证、自更新清单 `latest.json` 扩展至 macOS / Linux、Android Phase A4 正式 Keystore 签名与多机型后台保活指南。
@@ -449,7 +449,7 @@ WESPEAK_PULSE_TEST_SINK=wespeak_ci CGO_ENABLED=0 go test -count=1 -v -run '^Test
 
 ### macOS 声卡测试
 
-没有 Mac 时，可在 GitHub Actions 的 `CI` 工作流中选择目标分支，查看 `Core Audio & app bundle (macOS)` 任务：其中的 `TestVerifyAudioQueueOffline` 会通过 Audio Queue 离线渲染左右声道 500 Hz / 1000 Hz 测试音并检查波形，无需麦克风权限；工作流同时包含基于 `BlackHole 2ch` 的 `TestCoreAudioLoopback` 虚拟回环检查与应用启动冒烟（当前标注 `continue-on-error: true`，待稳定后转正）。
+没有 Mac 时，可在 GitHub Actions 的 `CI` 工作流中选择目标分支，查看 `Core Audio & app bundle (macOS)` 任务。`TestVerifyAudioQueueOffline` 通过 Audio Queue 离线渲染左右声道 500 Hz / 1000 Hz 测试音并检查波形，无需麦克风权限。常规单测会跳过 `TestCoreAudioLoopback`，安装 `BlackHole 2ch` 后的专项步骤则必须看到该测试通过。应用启动后若在 3 秒内退出，即使退出码为 0，CI 也会输出日志并报错。
 
 在配有麦克风和输出设备的 Mac 上运行。测试会申请麦克风权限，读取单声道和双声道 PCM，并向默认输出设备写入静音，检查播放队列能否排空。测试不保存录音，也不连接服务器。实际听感和设备热插拔仍需在客户端验证。
 
