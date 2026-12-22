@@ -401,6 +401,151 @@ func TestSevenServicesEndToEndAndErrorBranches(t *testing.T) {
 	}
 }
 
+func TestBatch2AdminServices(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+
+	app, err := NewApp(AppOptions{
+		ConfigDir:     t.TempDir(),
+		DeviceManager: ts3mock.NewAudioDeviceManager(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	autoRec := false
+	if _, err := app.Connection.Connect(ctx, ConnectReq{
+		Address:       srv.Addr(),
+		Nickname:      "AdminSvc",
+		NoAudio:       true,
+		AutoReconnect: &autoRec,
+	}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer app.Connection.Disconnect(ctx, DisconnectReq{Reason: "test done"})
+
+	// 1. Groups DTO exposes GroupType and group mutations work by name/ID/DBID.
+	tree, err := app.Channel.GetTree(ctx, GetChannelTreeReq{})
+	if err != nil {
+		t.Fatalf("GetTree: %v", err)
+	}
+	foundTemplate := false
+	foundRegular := false
+	for _, g := range tree.ServerGroups {
+		if g.GroupType == "template" {
+			foundTemplate = true
+		}
+		if g.GroupType == "regular" && g.ID == 6 {
+			foundRegular = true
+		}
+	}
+	if !foundTemplate || !foundRegular {
+		t.Fatalf("expected template and regular server groups, got %+v", tree.ServerGroups)
+	}
+	if _, err := app.Channel.AddClientToServerGroup(ctx, SetClientServerGroupReq{
+		TargetClientName: "Alice",
+		ServerGroupID:    6,
+	}); err != nil {
+		t.Fatalf("AddClientToServerGroup: %v", err)
+	}
+	if _, err := app.Channel.RemoveClientFromServerGroup(ctx, SetClientServerGroupReq{
+		ClientDatabaseID: 200,
+		ServerGroupID:    6,
+	}); err != nil {
+		t.Fatalf("RemoveClientFromServerGroup: %v", err)
+	}
+	if _, err := app.Channel.SetClientChannelGroup(ctx, SetClientChannelGroupReq{
+		TargetClientID: 20,
+		ChannelGroupID: 5,
+	}); err != nil {
+		t.Fatalf("SetClientChannelGroup: %v", err)
+	}
+
+	// 2. Privilege key create / list (with enriched group & channel names) / delete.
+	if _, err := app.Connection.CreatePrivilegeKey(ctx, CreatePrivilegeKeyReq{
+		Type:    "channel_group",
+		GroupID: 5,
+	}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT when channelId missing, got %v", err)
+	}
+	sgKey, err := app.Connection.CreatePrivilegeKey(ctx, CreatePrivilegeKeyReq{
+		Type:        "server_group",
+		GroupID:     6,
+		Description: "Admin key",
+	})
+	if err != nil || sgKey.Token == "" || sgKey.Key.GroupName != "Server Admin" {
+		t.Fatalf("unexpected sgKey: %+v err=%v", sgKey, err)
+	}
+	cgKey, err := app.Connection.CreatePrivilegeKey(ctx, CreatePrivilegeKeyReq{
+		Type:      "channel_group",
+		GroupID:   5,
+		ChannelID: 1,
+	})
+	if err != nil || cgKey.Token == "" || cgKey.Key.ChannelName != "Lobby" {
+		t.Fatalf("unexpected cgKey: %+v err=%v", cgKey, err)
+	}
+	listResp, err := app.Connection.ListPrivilegeKeys(ctx, ListPrivilegeKeysReq{})
+	if err != nil || len(listResp.Keys) != 2 {
+		t.Fatalf("expected 2 privilege keys, got %+v err=%v", listResp, err)
+	}
+	if _, err := app.Connection.DeletePrivilegeKey(ctx, DeletePrivilegeKeyReq{Token: sgKey.Token}); err != nil {
+		t.Fatalf("DeletePrivilegeKey: %v", err)
+	}
+	// Permission denied propagates as TS3_PERMISSION_DENIED.
+	srv.InjectPermissionDenied("tokendelete")
+	if _, err := app.Connection.DeletePrivilegeKey(ctx, DeletePrivilegeKeyReq{Token: cgKey.Token}); CodeOf(err) != ErrCodeTS3PermissionDenied {
+		t.Fatalf("expected TS3_PERMISSION_DENIED, got %v", err)
+	}
+	srv.InjectPermissionDenied("")
+
+	// 3. Server edit validation + live summary refresh.
+	if _, err := app.Connection.EditServer(ctx, EditServerReq{}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for empty EditServerReq, got %v", err)
+	}
+	maxCl := uint16(48)
+	secLvl := uint8(14)
+	info, err := app.Connection.EditServer(ctx, EditServerReq{
+		Name:                        strPtr("Studio Server"),
+		WelcomeMessage:              strPtr("Hello studio"),
+		HostMessage:                 strPtr("Rules updated"),
+		HostMessageMode:             strPtr("log"),
+		Password:                    strPtr("secretpw"),
+		MaxClients:                  &maxCl,
+		NeededIdentitySecurityLevel: &secLvl,
+	})
+	if err != nil {
+		t.Fatalf("EditServer: %v", err)
+	}
+	if info.Server.Name != "Studio Server" || info.Server.WelcomeMessage != "Hello studio" ||
+		info.Server.HostMessage != "Rules updated" || info.Server.HostMessageMode != "log" ||
+		info.Server.MaxClients != 48 || info.Server.HasPassword == nil || !*info.Server.HasPassword ||
+		info.Server.NeededSecurityLevel == nil || *info.Server.NeededSecurityLevel != 14 {
+		t.Fatalf("unexpected edited ServerSummaryDTO: %+v", info.Server)
+	}
+
+	// 4. Bans add / list / delete + validation.
+	if _, err := app.Connection.AddBan(ctx, AddBanReq{Reason: "missing target"}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for empty ban target, got %v", err)
+	}
+	if _, err := app.Connection.AddBan(ctx, AddBanReq{UID: "badUID=", DurationSec: 600, Reason: "abuse"}); err != nil {
+		t.Fatalf("AddBan: %v", err)
+	}
+	bans, err := app.Connection.ListBans(ctx, ListBansReq{})
+	if err != nil || len(bans.Bans) != 1 || bans.Bans[0].UID != "badUID=" {
+		t.Fatalf("unexpected ListBans: %+v err=%v", bans, err)
+	}
+	if _, err := app.Connection.DeleteBan(ctx, DeleteBanReq{BanID: bans.Bans[0].BanID}); err != nil {
+		t.Fatalf("DeleteBan: %v", err)
+	}
+	if _, err := app.Connection.DeleteBan(ctx, DeleteBanReq{BanID: 9999}); CodeOf(err) != ErrCodeNotFound {
+		t.Fatalf("expected NOT_FOUND for invalid ban id, got %v", err)
+	}
+}
+
 func waitForEvent(t *testing.T, ch <-chan Event, timeout time.Duration, pred func(Event) bool) {
 	t.Helper()
 	timer := time.NewTimer(timeout)

@@ -180,7 +180,7 @@ func classifyTS3ErrorCode(code protocol.ErrorCode) ErrorCode {
 		return ErrCodeTS3InvalidPassword
 	case protocol.ErrPrivilegeKeyInvalid:
 		return ErrCodeTS3InvalidPrivilegeKey
-	case protocol.ErrChannelInvalidId, protocol.ErrClientInvalidId, protocol.ErrDatabaseEmptyResult:
+	case protocol.ErrChannelInvalidId, protocol.ErrClientInvalidId, protocol.ErrDatabaseEmptyResult, protocol.ErrBanInvalidId:
 		return ErrCodeNotFound
 	case protocol.ErrChannelNameInuse, protocol.ErrClientNicknameInuse, protocol.ErrDatabaseDuplicateEntry:
 		return ErrCodeAlreadyExists
