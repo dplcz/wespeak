@@ -156,6 +156,12 @@ func (s *AppStore) SelectSessionTab(sessionID string) {
 	if _, ok := s.Sessions[sessionID]; !ok {
 		return
 	}
+	if s.PrivilegeKeyModal.SessionID != sessionID {
+		s.ClosePrivilegeKeyModal()
+	}
+	if s.ActiveSessionID != sessionID {
+		s.ProfileModal = ProfileModalState{}
+	}
 	s.ActiveSessionID = sessionID
 	s.ActivePage = PageWorkspace
 	s.notifyTrayDirty()
@@ -1008,7 +1014,10 @@ func (s *AppStore) OpenPrivilegeKeyModal(sessionID string, fromServerHint bool) 
 	if targetID == "" {
 		targetID = s.ActiveSessionID
 	}
-	if targetID == "" {
+	if targetID == "" || targetID != s.ActiveSessionID || !s.IsConnected() {
+		return
+	}
+	if s.PrivilegeKeyModal.Open && s.PrivilegeKeyModal.SessionID == targetID {
 		return
 	}
 	s.PrivilegeKeyModal = PrivilegeKeyModalState{
@@ -1018,10 +1027,36 @@ func (s *AppStore) OpenPrivilegeKeyModal(sessionID string, fromServerHint bool) 
 	}
 }
 
+// ClosePrivilegeKeyModal forgets the entered key, even when dismissed by Escape or Back.
+func (s *AppStore) ClosePrivilegeKeyModal() {
+	s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+}
+
+// PrivilegeKeyPending also covers a previous dialog awaiting a server response.
+func (s *AppStore) PrivilegeKeyPending() bool {
+	return s.privilegeRedemption != nil && s.privilegeRedemption.sessionID == s.PrivilegeKeyModal.SessionID
+}
+
+func (s *AppStore) resetPrivilegeKeySession(sessionID string) {
+	if s.PrivilegeKeyModal.SessionID == sessionID {
+		s.ClosePrivilegeKeyModal()
+	}
+	if req := s.privilegeRedemption; req != nil && req.sessionID == sessionID {
+		req.cancel()
+		s.privilegeRedemption = nil
+	}
+}
+
 // SubmitPrivilegeKeyModal redeems the entered privilege key on the target session.
 func (s *AppStore) SubmitPrivilegeKeyModal() {
 	m := &s.PrivilegeKeyModal
-	if m.Submitting {
+	if !m.Open || s.PrivilegeKeyPending() {
+		return
+	}
+	sessID := m.SessionID
+	sess := s.Sessions[sessID]
+	if sessID == "" || sessID != s.ActiveSessionID || sess == nil || sess.State != service.ConnectionStateConnected {
+		s.ClosePrivilegeKeyModal()
 		return
 	}
 	token := strings.TrimSpace(m.Token)
@@ -1029,54 +1064,46 @@ func (s *AppStore) SubmitPrivilegeKeyModal() {
 		m.Error = "请输入权限密钥"
 		return
 	}
-	sessID := m.SessionID
-	if sessID == "" {
-		sessID = s.ActiveSessionID
-	}
-	sess, ok := s.Sessions[sessID]
-	if !ok || sess == nil || sess.State != service.ConnectionStateConnected {
-		m.Error = "当前未连接到服务器"
-		return
-	}
-	m.SessionID = sessID
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	req := &privilegeKeyRedemption{sessionID: sessID, cancel: cancel}
+	s.privilegeRedemption = req
 	m.Submitting = true
 	m.Error = ""
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		_, err := s.App.Connection.UsePrivilegeKey(ctx, service.UsePrivilegeKeyReq{
 			SessionID: sessID,
 			Token:     token,
 		})
 		s.DispatchUI(func() {
-			if s.IsSessionClosed(sessID) {
-				if s.PrivilegeKeyModal.SessionID == sessID {
-					s.PrivilegeKeyModal = PrivilegeKeyModalState{}
-				}
+			if s.privilegeRedemption != req {
 				return
 			}
-			sameModal := s.PrivilegeKeyModal.SessionID == sessID
-			if sameModal {
-				s.PrivilegeKeyModal.Submitting = false
+			s.privilegeRedemption = nil
+			if s.IsSessionClosed(sessID) || s.Sessions[sessID] != sess || sess.State != service.ConnectionStateConnected {
+				s.resetPrivilegeKeySession(sessID)
+				return
 			}
+			// A reopened dialog cannot submit until this request completes.
+			sameModal := m.Open && m.SessionID == sessID && m.Submitting && s.ActiveSessionID == sessID
 			if err != nil {
 				if sameModal {
-					s.PrivilegeKeyModal.Error = theme.FriendlyError(err)
-				} else {
-					s.PushErrorToast(err)
+					m.Submitting = false
+					m.Error = theme.FriendlyError(err)
+					if service.CodeOf(err) == service.ErrCodeTimeout {
+						m.Error = "未收到兑换结果，请先检查当前权限再重试"
+					}
 				}
 				return
 			}
-			if cur, exists := s.Sessions[sessID]; exists && cur != nil {
-				cur.Server.AskForPrivilegekey = false
-				cur.PrivilegeKeyPrompted = true
-				s.AppendActivity(cur, "server", "已兑换权限密钥")
-			}
+			sess.Server.AskForPrivilegekey = false
+			sess.PrivilegeKeyPrompted = true
+			s.AppendActivity(sess, "server", "已兑换权限密钥")
 			if sameModal {
-				s.PrivilegeKeyModal = PrivilegeKeyModalState{}
+				s.ClosePrivilegeKeyModal()
+				s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
 			}
-			s.PushToast(ToastNotice{Title: "权限密钥兑换成功", Type: "success"})
 		})
 	}()
 }

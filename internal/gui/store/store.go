@@ -268,6 +268,13 @@ type PrivilegeKeyModalState struct {
 	FromServerHint bool
 }
 
+// A submitted key may already have been consumed when the user closes the
+// dialog. Keep its request separate from the next dialog, without retaining the key.
+type privilegeKeyRedemption struct {
+	sessionID string
+	cancel    context.CancelFunc
+}
+
 // ClientModerationModalState drives kick-from-channel, kick-from-server, and ban confirmations.
 type ClientModerationModalState struct {
 	Open           bool
@@ -528,6 +535,7 @@ type AppStore struct {
 	BookmarkModal         BookmarkModalState
 	ChannelPasswordModal  ChannelPasswordModalState
 	PrivilegeKeyModal     PrivilegeKeyModalState
+	privilegeRedemption   *privilegeKeyRedemption
 	ClientModerationModal ClientModerationModalState
 	MoveClientModal       MoveClientModalState
 	ChannelEditorModal    ChannelEditorModalState
@@ -692,6 +700,7 @@ func (s *AppStore) markSessionClosed(sessionID string) {
 	if sessionID == "" {
 		return
 	}
+	s.resetPrivilegeKeySession(sessionID)
 	if s.ClosedSessions == nil {
 		s.ClosedSessions = make(map[string]bool)
 	}
@@ -821,6 +830,7 @@ func (s *AppStore) markSessionDisconnected(sessionID string) {
 	if sessionID == "" {
 		return
 	}
+	s.resetPrivilegeKeySession(sessionID)
 	sess, ok := s.Sessions[sessionID]
 	if !ok || sess == nil {
 		return
