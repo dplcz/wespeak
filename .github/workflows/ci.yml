@@ -37,33 +37,39 @@ jobs:
           sh scripts/build-macos.sh
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/ts3gui
       - name: Verify Core Audio on virtual loopback device (BlackHole)
-        continue-on-error: true
+        shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           brew install --cask blackhole-2ch
           sudo killall coreaudiod || true
           sleep 3
-          WESPEAK_COREAUDIO_TEST_DEVICE="BlackHole 2ch" go test -v -count=1 -timeout=60s -run '^TestCoreAudioLoopback$' ./voice/audio
+          log="$RUNNER_TEMP/coreaudio-loopback.log"
+          WESPEAK_COREAUDIO_TEST_DEVICE="BlackHole 2ch" go test -v -count=1 -timeout=60s -run '^TestCoreAudioLoopback$' ./voice/audio | tee "$log"
+          # go test also exits successfully for a skipped or missing test.
+          if ! grep -q '^--- PASS: TestCoreAudioLoopback ' "$log"; then
+            echo "::error::TestCoreAudioLoopback did not run to completion on BlackHole 2ch"
+            exit 1
+          fi
       - name: Smoke-launch app bundle and inspect linked frameworks
-        continue-on-error: true
+        timeout-minutes: 2
         run: |
           otool -L dist/WeSpeak.app/Contents/MacOS/WeSpeak
-          dist/WeSpeak.app/Contents/MacOS/WeSpeak > "$RUNNER_TEMP/wespeak-macos.log" 2>&1 &
+          log="$RUNNER_TEMP/wespeak-macos.log"
+          dist/WeSpeak.app/Contents/MacOS/WeSpeak -config-dir "$RUNNER_TEMP/wespeak-profile" > "$log" 2>&1 &
           app_pid=$!
           sleep 3
-          if kill -0 "$app_pid" 2>/dev/null; then
-            echo "WeSpeak.app stayed alive for 3s (pid $app_pid)"
-            kill "$app_pid" 2>/dev/null || true
-            wait "$app_pid" 2>/dev/null || true
-          else
-            wait "$app_pid"
-            status=$?
-            echo "WeSpeak.app exited early with status $status"
-            cat "$RUNNER_TEMP/wespeak-macos.log"
-            exit "$status"
+          if ! kill -0 "$app_pid" 2>/dev/null; then
+            status=0
+            wait "$app_pid" || status=$?
+            echo "::error::WeSpeak.app exited before 3s with status $status"
+            cat "$log"
+            exit 1
           fi
-          cat "$RUNNER_TEMP/wespeak-macos.log"
+          echo "WeSpeak.app stayed alive for 3s (pid $app_pid)"
+          kill "$app_pid" 2>/dev/null || true
+          wait "$app_pid" 2>/dev/null || true
+          cat "$log"
       - name: Package and upload macOS app bundle artifact
         run: |
           ditto -c -k --sequesterRsrc --keepParent dist/WeSpeak.app "$RUNNER_TEMP/WeSpeak-macos-arm64.zip"
