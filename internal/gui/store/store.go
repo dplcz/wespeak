@@ -322,6 +322,68 @@ type ChannelDeleteModalState struct {
 	Submitting  bool
 }
 
+// ClientGroupsModalState manages a member's server groups and channel group in their current channel.
+type ClientGroupsModalState struct {
+	Open             bool
+	ClientID         uint16
+	ClientName       string
+	ClientDatabaseID uint64
+	ChannelID        uint64
+	ChannelName      string
+	SelectedCGID     uint64
+	Busy             bool
+	Error            string
+}
+
+// PrivilegeKeysModalState generates, lists, copies, and deletes unused privilege keys.
+type PrivilegeKeysModalState struct {
+	Open               bool
+	TokenType          string // "server_group" | "channel_group"
+	GroupID            uint64
+	ChannelID          uint64
+	Description        string
+	LastGeneratedToken string
+	Keys               []service.PrivilegeKeyDTO
+	Loading            bool
+	Submitting         bool
+	DeletingToken      string
+	Error              string
+}
+
+// ServerEditModalState edits virtual server name, welcome message, host message, password, max clients, and security level.
+type ServerEditModalState struct {
+	Open             bool
+	Name             string
+	WelcomeMessage   string
+	HostMessage      string
+	HostMessageMode  string // "none" | "log" | "modal" | "modalquit"
+	Password         string
+	ClearPassword    bool
+	HasPassword      bool
+	MaxClientsStr    string
+	SecurityLevelStr string
+	Loading          bool
+	Submitting       bool
+	Dirty            bool
+	LoadSeq          uint64
+	Error            string
+}
+
+// BansModalState lists, adds, and removes server ban rules.
+type BansModalState struct {
+	Open          bool
+	Bans          []service.BanEntryDTO
+	IP            string
+	Name          string
+	UID           string
+	DurationSec   int64
+	Reason        string
+	Loading       bool
+	Submitting    bool
+	DeletingBanID uint32
+	Error         string
+}
+
 // ProfileModalState edits own nickname, description, and away status.
 type ProfileModalState struct {
 	Open        bool
@@ -468,6 +530,10 @@ type AppStore struct {
 	MoveClientModal       MoveClientModalState
 	ChannelEditorModal    ChannelEditorModalState
 	ChannelDeleteModal    ChannelDeleteModalState
+	ClientGroupsModal     ClientGroupsModalState
+	PrivilegeKeysModal    PrivilegeKeysModalState
+	ServerEditModal       ServerEditModalState
+	BansModal             BansModalState
 	ProfileModal          ProfileModalState
 	PokeModal             PokeModalState
 	WhisperModal          WhisperModalState
@@ -1330,6 +1396,38 @@ func (sess *SessionState) OrderedChannelGroups() []service.ChannelGroupDTO {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	return out
+}
+
+// OrderedAssignableServerGroups returns regular (assignable) server groups sorted by SortID then ID.
+// Falls back to including groups with empty GroupType for minimal test fixtures.
+func (sess *SessionState) OrderedAssignableServerGroups() []service.ServerGroupDTO {
+	all := sess.OrderedServerGroups()
+	if len(all) == 0 {
+		return nil
+	}
+	out := make([]service.ServerGroupDTO, 0, len(all))
+	for _, g := range all {
+		if g.GroupType == "" || g.GroupType == "regular" {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// OrderedAssignableChannelGroups returns regular (assignable) channel groups sorted by SortID then ID.
+// Falls back to including groups with empty GroupType for minimal test fixtures.
+func (sess *SessionState) OrderedAssignableChannelGroups() []service.ChannelGroupDTO {
+	all := sess.OrderedChannelGroups()
+	if len(all) == 0 {
+		return nil
+	}
+	out := make([]service.ChannelGroupDTO, 0, len(all))
+	for _, g := range all {
+		if g.GroupType == "" || g.GroupType == "regular" {
+			out = append(out, g)
+		}
+	}
 	return out
 }
 

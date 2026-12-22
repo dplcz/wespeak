@@ -141,18 +141,25 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 	// Groups & roles
 	srvGroups := sess.ClientServerGroupNames(cl)
 	chGroup := sess.ClientChannelGroupName(cl)
-	if len(srvGroups) > 0 || chGroup != "" {
+	if len(srvGroups) > 0 || chGroup != "" || sess.State == service.ConnectionStateConnected {
 		inspectorCard(c, p, "所属分组", func() {
-			ui.Row(c).Wrap().Gap(6).Children(func() {
-				for _, g := range srvGroups {
-					ui.Text(c, g).FontSize(11.5).FontWeight(500).TextColor(p.Accent).
-						Padding(3, 8).Radius(6).Background(p.AccentSoft)
+			if len(srvGroups) > 0 || chGroup != "" {
+				ui.Row(c).Wrap().Gap(6).Children(func() {
+					for _, g := range srvGroups {
+						ui.Text(c, g).FontSize(11.5).FontWeight(500).TextColor(p.Accent).
+							Padding(3, 8).Radius(6).Background(p.AccentSoft)
+					}
+					if chGroup != "" {
+						ui.Text(c, chGroup).FontSize(11.5).TextColor(p.TextSecondary).
+							Padding(3, 8).Radius(6).Background(p.Elevated).Border(1, p.BorderSubtle)
+					}
+				})
+			}
+			if sess.State == service.ConnectionStateConnected {
+				if ui.Button(c, "管理分组").WidthPercent(100).Height(28).Clicked() {
+					st.OpenClientGroupsModal(cl)
 				}
-				if chGroup != "" {
-					ui.Text(c, chGroup).FontSize(11.5).TextColor(p.TextSecondary).
-						Padding(3, 8).Radius(6).Background(p.Elevated).Border(1, p.BorderSubtle)
-				}
-			})
+			}
 		})
 	}
 
@@ -347,6 +354,16 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 		if srv.UptimeMs != nil && *srv.UptimeMs > 0 {
 			kvRow(c, p, "运行时长", theme.FormatDurationShort(*srv.UptimeMs))
 		}
+		if srv.NeededSecurityLevel != nil {
+			kvRow(c, p, "最低等级", fmt.Sprintf("%d", *srv.NeededSecurityLevel))
+		}
+		if srv.HasPassword != nil {
+			pwLbl := "未设置"
+			if *srv.HasPassword {
+				pwLbl = "已设置"
+			}
+			kvRow(c, p, "服务器密码", pwLbl)
+		}
 		ping := srv.PingMs
 		if sess.LatestStats != nil && sess.LatestStats.Local.PingMs > 0 {
 			ping = sess.LatestStats.Local.PingMs
@@ -355,9 +372,6 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 	})
 
 	if sess.State == service.ConnectionStateConnected {
-		if ui.Button(c, "新建频道").WidthPercent(100).Height(32).Clicked() {
-			st.OpenCreateChannelModal(nil)
-		}
 		if srv.AskForPrivilegekey {
 			inspectorCard(c, p, "权限提示", func() {
 				ui.Text(c, "服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").FontSize(12.5).TextColor(p.TextSecondary)
@@ -365,11 +379,30 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 					st.OpenPrivilegeKeyModal(sess.SessionID, true)
 				}
 			})
-		} else {
-			if ui.Button(c, "兑换权限密钥").WidthPercent(100).Height(32).Clicked() {
-				st.OpenPrivilegeKeyModal(sess.SessionID, false)
-			}
 		}
+		inspectorCard(c, p, "服务器管理", func() {
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "新建频道").Grow(1).Height(30).Clicked() {
+					st.OpenCreateChannelModal(nil)
+				}
+				if ui.Button(c, "编辑服务器").Grow(1).Height(30).Clicked() {
+					st.OpenServerEditModal()
+				}
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "管理密钥").Grow(1).Height(30).Clicked() {
+					st.OpenPrivilegeKeysModal()
+				}
+				if ui.Button(c, "封禁管理").Grow(1).Height(30).Clicked() {
+					st.OpenBansModal()
+				}
+			})
+			if !srv.AskForPrivilegekey {
+				if ui.Button(c, "兑换权限密钥").WidthPercent(100).Height(30).Clicked() {
+					st.OpenPrivilegeKeyModal(sess.SessionID, false)
+				}
+			}
+		})
 	}
 
 	if strings.TrimSpace(srv.WelcomeMessage) != "" {

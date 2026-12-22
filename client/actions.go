@@ -382,6 +382,308 @@ func (c *Client) DeleteChannel(ctx context.Context, channelID protocol.ChannelId
 	})
 }
 
+// --- Group Assignment, Privilege Keys, Server Settings & Bans (Batch 2) ---
+
+// AddClientToServerGroup assigns clientDBID to serverGroupID.
+func (c *Client) AddClientToServerGroup(ctx context.Context, serverGroupID protocol.ServerGroupId, clientDBID protocol.ClientDbId) error {
+	if serverGroupID == 0 {
+		return fmt.Errorf("client: server group ID is required")
+	}
+	if clientDBID == 0 {
+		return fmt.Errorf("client: client database ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ServerGroupAddClient{
+		ServerGroupId: serverGroupID,
+		ClientDbId:    clientDBID,
+	})
+}
+
+// RemoveClientFromServerGroup removes clientDBID from serverGroupID.
+func (c *Client) RemoveClientFromServerGroup(ctx context.Context, serverGroupID protocol.ServerGroupId, clientDBID protocol.ClientDbId) error {
+	if serverGroupID == 0 {
+		return fmt.Errorf("client: server group ID is required")
+	}
+	if clientDBID == 0 {
+		return fmt.Errorf("client: client database ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.ServerGroupDelClient{
+		ServerGroupId: serverGroupID,
+		ClientDbId:    clientDBID,
+	})
+}
+
+// SetClientChannelGroup assigns channelGroupID to clientDBID in channelID.
+func (c *Client) SetClientChannelGroup(ctx context.Context, channelGroupID protocol.ChannelGroupId, channelID protocol.ChannelId, clientDBID protocol.ClientDbId) error {
+	if channelGroupID == 0 {
+		return fmt.Errorf("client: channel group ID is required")
+	}
+	if channelID == 0 {
+		return fmt.Errorf("client: channel ID is required")
+	}
+	if clientDBID == 0 {
+		return fmt.Errorf("client: client database ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.SetClientChannelGroup{
+		ChannelGroup: channelGroupID,
+		ChannelId:    channelID,
+		ClientDbId:   clientDBID,
+	})
+}
+
+// AddPrivilegeKey generates a new server-group or channel-group privilege key (token).
+// Sends tokenadd first and falls back to privilegekeyadd on ErrCommandNotFound.
+func (c *Client) AddPrivilegeKey(ctx context.Context, tokenType protocol.TokenType, groupID uint64, channelID protocol.ChannelId, description string) (string, error) {
+	if !tokenType.Valid() {
+		return "", fmt.Errorf("client: invalid token type %d", tokenType)
+	}
+	if groupID == 0 {
+		return "", fmt.Errorf("client: group ID is required")
+	}
+	if tokenType == protocol.TokenTypeChannelGroup {
+		if channelID == 0 {
+			return "", fmt.Errorf("client: channel ID is required for channel group privilege key")
+		}
+	} else {
+		channelID = 0
+	}
+	var descPtr *string
+	if d := strings.TrimSpace(description); d != "" {
+		descPtr = protocol.Ptr(d)
+	}
+
+	c.tokenAddMu.Lock()
+	defer c.tokenAddMu.Unlock()
+
+	tokens, err := c.sendTokenAdd(ctx, &protocol.TokenAddRequest{
+		TokenType:        tokenType,
+		TokenId1:         groupID,
+		TokenId2:         channelID,
+		TokenDescription: descPtr,
+	})
+	if isTS3ErrorCode(err, protocol.ErrCommandNotFound) {
+		tokens, err = c.sendTokenAdd(ctx, &protocol.PrivilegeKeyAddRequest{
+			TokenType:        tokenType,
+			TokenId1:         groupID,
+			TokenId2:         channelID,
+			TokenDescription: descPtr,
+		})
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(tokens) == 0 {
+		return "", fmt.Errorf("client: server did not return a generated privilege key")
+	}
+	return tokens[0], nil
+}
+
+func (c *Client) sendTokenAdd(ctx context.Context, msg protocol.C2SMessage) ([]string, error) {
+	c.notifyMu.Lock()
+	c.tokenAddBuf = nil
+	c.tokenAddActive = true
+	c.notifyMu.Unlock()
+
+	err := c.SendMessageAndWait(ctx, msg)
+
+	c.notifyMu.Lock()
+	rows := c.tokenAddBuf
+	c.tokenAddBuf = nil
+	c.tokenAddActive = false
+	c.notifyMu.Unlock()
+
+	return rows, err
+}
+
+// ListPrivilegeKeys lists unused privilege keys on the active virtual server.
+// Sends tokenlist first and falls back to privilegekeylist on ErrCommandNotFound.
+// ErrDatabaseEmptyResult is normalized to an empty slice with nil error.
+func (c *Client) ListPrivilegeKeys(ctx context.Context) ([]protocol.TokenList, error) {
+	c.tokenListMu.Lock()
+	defer c.tokenListMu.Unlock()
+
+	rows, err := c.sendTokenList(ctx, &protocol.TokenListRequest{})
+	if isTS3ErrorCode(err, protocol.ErrCommandNotFound) {
+		rows, err = c.sendTokenList(ctx, &protocol.PrivilegeKeyListRequest{})
+	}
+	if isTS3ErrorCode(err, protocol.ErrDatabaseEmptyResult) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (c *Client) sendTokenList(ctx context.Context, msg protocol.C2SMessage) ([]protocol.TokenList, error) {
+	c.notifyMu.Lock()
+	c.tokenListBuf = nil
+	c.tokenListActive = true
+	c.notifyMu.Unlock()
+
+	err := c.SendMessageAndWait(ctx, msg)
+
+	c.notifyMu.Lock()
+	rows := c.tokenListBuf
+	c.tokenListBuf = nil
+	c.tokenListActive = false
+	c.notifyMu.Unlock()
+
+	return rows, err
+}
+
+// DeletePrivilegeKey deletes an unused privilege key (token).
+// Sends tokendelete first and falls back to privilegekeydelete on ErrCommandNotFound.
+func (c *Client) DeletePrivilegeKey(ctx context.Context, token string) error {
+	key := strings.TrimSpace(token)
+	if key == "" {
+		return fmt.Errorf("client: privilege key is empty")
+	}
+	err := c.SendMessageAndWait(ctx, &protocol.TokenDelete{Token: key})
+	if isTS3ErrorCode(err, protocol.ErrCommandNotFound) {
+		return c.SendMessageAndWait(ctx, &protocol.PrivilegeKeyDelete{Token: key})
+	}
+	return err
+}
+
+// ServerEditParams specifies virtual server fields for EditServer. Nil pointers are left unchanged.
+// Per TS3 wire semantics, Password is transmitted as plaintext over the encrypted command stream;
+// setting Password to an empty string clears the server password.
+type ServerEditParams struct {
+	Name                        *string
+	WelcomeMessage              *string
+	HostMessage                 *string
+	HostMessageMode             *protocol.HostMessageMode
+	Password                    *string
+	MaxClients                  *uint16
+	NeededIdentitySecurityLevel *uint8
+}
+
+// EditServer updates the specified virtual server settings and refreshes OptionalServerData
+// so Book.Server() immediately reflects properties omitted from notifyserveredited.
+func (c *Client) EditServer(ctx context.Context, params ServerEditParams) error {
+	if params.Name == nil &&
+		params.WelcomeMessage == nil &&
+		params.HostMessage == nil &&
+		params.HostMessageMode == nil &&
+		params.Password == nil &&
+		params.MaxClients == nil &&
+		params.NeededIdentitySecurityLevel == nil {
+		return fmt.Errorf("client: at least one server property is required")
+	}
+	msg := &protocol.ServerEdit{
+		WelcomeMessage:              params.WelcomeMessage,
+		Hostmessage:                 params.HostMessage,
+		HostmessageMode:             params.HostMessageMode,
+		Password:                    params.Password,
+		MaxClients:                  params.MaxClients,
+		NeededIdentitySecurityLevel: params.NeededIdentitySecurityLevel,
+	}
+	if params.Name != nil {
+		name := strings.TrimSpace(*params.Name)
+		if name == "" {
+			return fmt.Errorf("client: server name cannot be empty")
+		}
+		msg.Name = protocol.Ptr(name)
+	}
+	if params.HostMessageMode != nil && !params.HostMessageMode.Valid() {
+		return fmt.Errorf("client: invalid host message mode %d", *params.HostMessageMode)
+	}
+	if params.MaxClients != nil && *params.MaxClients == 0 {
+		return fmt.Errorf("client: max clients must be at least 1")
+	}
+	if err := c.SendMessageAndWait(ctx, msg); err != nil {
+		return err
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, defaultNotifyFetchWait)
+	defer cancel()
+	_, _ = c.FetchServerVariables(refreshCtx)
+	return nil
+}
+
+// BanAddParams describes a manual ban rule created via banadd.
+// At least one of IP, Name, or UID must be provided. DurationSec <= 0 creates a permanent ban.
+type BanAddParams struct {
+	IP          string
+	Name        string
+	UID         string
+	DurationSec int64
+	Reason      string
+}
+
+// ListBans fetches all active ban records from the virtual server.
+// ErrDatabaseEmptyResult is normalized to an empty slice with nil error.
+func (c *Client) ListBans(ctx context.Context) ([]protocol.BanList, error) {
+	c.banListMu.Lock()
+	defer c.banListMu.Unlock()
+
+	c.notifyMu.Lock()
+	c.banListBuf = nil
+	c.banListActive = true
+	c.notifyMu.Unlock()
+
+	err := c.SendMessageAndWait(ctx, &protocol.BanListRequest{})
+
+	c.notifyMu.Lock()
+	rows := c.banListBuf
+	c.banListBuf = nil
+	c.banListActive = false
+	c.notifyMu.Unlock()
+
+	if isTS3ErrorCode(err, protocol.ErrDatabaseEmptyResult) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// AddBan creates a ban rule matching IP, Name, and/or UID.
+func (c *Client) AddBan(ctx context.Context, params BanAddParams) error {
+	ip := strings.TrimSpace(params.IP)
+	name := strings.TrimSpace(params.Name)
+	uid := strings.TrimSpace(params.UID)
+	if ip == "" && name == "" && uid == "" {
+		return fmt.Errorf("client: at least one of ip, name, or uid is required")
+	}
+	if params.DurationSec < 0 {
+		return fmt.Errorf("client: ban duration cannot be negative")
+	}
+	msg := &protocol.BanAdd{}
+	if ip != "" {
+		v := protocol.IpAddr(ip)
+		msg.Ip = &v
+	}
+	if name != "" {
+		msg.Name = protocol.Ptr(name)
+	}
+	if uid != "" {
+		v := protocol.Uid(uid)
+		msg.Uid = &v
+	}
+	if params.DurationSec > 0 {
+		d := protocol.DurationSeconds(params.DurationSec)
+		msg.Time = &d
+	}
+	if r := strings.TrimSpace(params.Reason); r != "" {
+		msg.BanReason = protocol.Ptr(r)
+	}
+	return c.SendMessageAndWait(ctx, msg)
+}
+
+// DeleteBan removes the ban rule with banID.
+func (c *Client) DeleteBan(ctx context.Context, banID uint32) error {
+	if banID == 0 {
+		return fmt.Errorf("client: ban ID is required")
+	}
+	return c.SendMessageAndWait(ctx, &protocol.BanDel{BanId: banID})
+}
+
+func isTS3ErrorCode(err error, code protocol.ErrorCode) bool {
+	var tsErr *protocol.TS3Error
+	return errors.As(err, &tsErr) && tsErr.Code == code
+}
+
 func channelTypeFlags(channelType string) (permanent, semiPermanent bool, err error) {
 	switch strings.ToLower(strings.TrimSpace(channelType)) {
 	case "permanent":
