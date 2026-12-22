@@ -79,6 +79,8 @@ class WeSpeakAndroidPlugin : MyGoPlugin {
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
+            "scanIdentity" -> WeSpeakIdentityScanner.launch(reply)
+
             "checkPermissions" -> {
                 val mic = micStatus()
                 val notif = notificationStatus()

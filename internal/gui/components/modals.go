@@ -25,6 +25,7 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	pokeModal(c, st)
 	whisperModal(c, st)
 	identityCreateModal(c, st)
+	identityQRModal(c, st)
 	deleteConfirmAlert(c, st)
 }
 

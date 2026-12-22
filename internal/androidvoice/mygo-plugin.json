@@ -4,7 +4,9 @@
     "android": {
       "sources": ["android/*.kt"],
       "class": "WeSpeakAndroidPlugin",
+      "dependencies": ["com.journeyapps:zxing-android-embedded:4.3.0"],
       "permissions": [
+        "CAMERA",
         "RECORD_AUDIO",
         "MODIFY_AUDIO_SETTINGS",
         "FOREGROUND_SERVICE",
@@ -14,6 +16,7 @@
         "BLUETOOTH_CONNECT"
       ],
       "application": [
+        "        <activity android:name=\"dev.mygo.WeSpeakIdentityScanner\" android:exported=\"false\" android:theme=\"@android:style/Theme.Material.NoActionBar.Fullscreen\" />",
         "        <service android:name=\"dev.mygo.WeSpeakCallService\" android:exported=\"false\" android:stopWithTask=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback\" />",
         "        <receiver android:name=\"dev.mygo.WeSpeakCallActionReceiver\" android:exported=\"false\" />"
       ]

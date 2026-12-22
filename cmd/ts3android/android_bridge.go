@@ -63,6 +63,7 @@ func installAndroidBridge(st *store.AppStore, svcApp *service.App) {
 		doneCh: make(chan struct{}),
 	}
 	activeCallCtrl = ctrl
+	st.ScanIdentityQR = androidvoice.ScanIdentity
 
 	ctrl.unsubs = append(ctrl.unsubs,
 		androidvoice.OnCallAction(ctrl.handleAction),
