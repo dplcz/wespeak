@@ -130,8 +130,8 @@
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- | :---: | :--- |
 | UI-001 | `cmd/ts3gui` | `P2` | 点击收藏后，空心五角星变为金色实心五角星 | `全平台` | `main` | `efcbd4a` | `已完成` | 2026-12-22 实机确认通过（重启持久化修复另见 `BUG-004`） |
 | UI-002 | `cmd/ts3gui` | `P2` | 在设置中添加一个音频设置的入口 | `全平台` | `main` | `efcbd4a` | `已完成` | 2026-12-22 实机确认通过 |
-| UI-003 | `internal/gui/components` / `internal/gui/store` | `P2` | 在频道树中为每个用户显示一个小头像 | `全平台` | `-` | `-` | `未完成` | 2026-12-23 新增；可复用 `AvatarBadge` 与 `AppStore.ClientAvatar`（参见 `channel_tree.go`），保持按需加载并在无头像/加载失败时回退首字 |
-| UI-004 | `internal/gui/components` / `internal/gui/store` | `P2` | 对有管理员权限的用户，将移动其他用户到指定频道的交互改为长按拖动，不再通过右键菜单选择，并移除成员右键菜单中的移动频道相关选项 | `全平台` | `-` | `-` | `未完成` | 2026-12-23 新增；移除 `channel_tree.go` 右键菜单中的「拉到我所在频道」「移动到其他频道…」入口，拖动落点频道后调用现有移动接口（无权时提示权限不足）；实施时确认 `inspector.go` 成员详情面板的移动按钮是否保留作为辅助入口 |
+| UI-003 | `internal/gui/components` / `internal/gui/store` | `P2` | 在频道树中为每个用户显示一个小头像 | `全平台` | `fix/ui-003-004-tree-avatar-drag` | `22b7a5a` | `已完成` | 2026-12-23 在 `channel_tree.go` 成员行复用 `AvatarBadge` + `AppStore.ClientAvatar`（桌面 22px / 移动端 26px，替代原状态圆点，保留说话/悄悄话光环），保持按需加载并在无头像/加载失败时回退首字；2026-12-23 确认实机测试通过（待 PR 合入 `main`） |
+| UI-004 | `internal/gui/components` / `internal/gui/store` | `P2` | 对有管理员权限的用户，将移动其他用户到指定频道的交互改为长按拖动，不再通过右键菜单选择，并移除成员右键菜单中的移动频道相关选项 | `全平台` | `fix/ui-003-004-tree-avatar-drag` | `22b7a5a` | `已完成` | 2026-12-23 移除成员右键菜单中的「拉到我所在频道」「移动到其他频道…」入口；透出 `ClientDTO.CanMove`（基于 `notifyclientpermhints` 的 `ClientPermissionHintMoveClient`，未下发时放行由服务端鉴权并提示「没有执行此操作的权限」）；桌面端直接复用 `ui.Outline` 原生 `DragRows`/`DragLabel` 支持按住拖动（拖至目标频道行或其成员行释放即可移动，`Escape` 取消），移动端长按进入目标频道点选移动模式（不劫持列表纵向滚动）；保留 `inspector.go` 详情面板「拉到当前频道」「移动频道」按钮作为辅助入口；2026-12-23 确认实机测试通过（待 PR 合入 `main`） |
 
 ---
 
