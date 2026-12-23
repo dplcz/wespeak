@@ -6,6 +6,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,11 +61,13 @@ func TestPulseEchoLoopback(t *testing.T) {
 		probe[2*i], probe[2*i+1] = v, v
 	}
 	aec := pipeline.NewEchoCanceller()
+	var writes atomic.Uint64
 	write := func() error {
 		if err := out.WriteFrame(probe); err != nil {
 			return err
 		}
 		aec.PushPlayback(probe, 2)
+		writes.Add(1)
 		return nil
 	}
 	// Give the playback queue three frames of headroom for runner jitter.
@@ -104,6 +107,10 @@ func TestPulseEchoLoopback(t *testing.T) {
 	// frame counts, including any that the canceller fails to attenuate.
 	const warmup, measured = 6, 25
 	var before, after [2]float64
+	// Only report the virtual test signal. Distinguish delayed read
+	// callbacks from signal alignment errors without logging audio.
+	var renderClock [warmup + measured]uint64
+	var residual [warmup + measured]int
 	pcm := make([]float32, len(probe))
 	for n := 0; n < warmup+measured; {
 		if err := in.ReadFrame(ctx, pcm); err != nil {
@@ -116,16 +123,19 @@ func TestPulseEchoLoopback(t *testing.T) {
 			before, after = [2]float64{}, [2]float64{}
 			continue
 		}
+		output := pulseEchoEnergy(pcm)
+		renderClock[n] = writes.Load()
+		residual[n] = int(math.Round(100 * math.Sqrt(output[0]/input[0])))
 		n++
 		if n <= warmup {
 			continue
 		}
-		output := pulseEchoEnergy(pcm)
 		for ch := range 2 {
 			before[ch] += input[ch]
 			after[ch] += output[ch]
 		}
 	}
+	t.Logf("render frame at each read %v, residual RMS (%%) %v, overruns %d, underflows %d", renderClock, residual, in.Overruns(), out.Underflows())
 	for ch := range 2 {
 		reduction := 10 * math.Log10(before[ch]/max(after[ch], 1e-15))
 		t.Logf("PulseAudio channel %d: %d frames, RMS %.5f -> %.5f, echo reduction %.1f dB", ch, measured, math.Sqrt(before[ch]/measured), math.Sqrt(after[ch]/measured), reduction)
