@@ -88,6 +88,9 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 		AvatarBadge(c, p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, 58, talking, whispering)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, cl.Name).FontSize(16).Bold().TextColor(p.Text)
+			if bmp := st.IconBitmap(cl.IconID); bmp != nil {
+				ui.Image(c, bmp).Size(16, 16).Radius(3).Shrink(0).Tooltip("成员图标").Label(cl.Name + "图标")
+			}
 			if cl.CountryCode != "" {
 				ui.Text(c, strings.ToUpper(cl.CountryCode)).FontSize(10.5).Bold().TextColor(p.TextMuted).
 					Padding(1, 5).Radius(4).Background(p.Elevated)
@@ -146,19 +149,31 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 	}
 
 	// Groups & roles
-	srvGroups := sess.ClientServerGroupNames(cl)
-	chGroup := sess.ClientChannelGroupName(cl)
-	if len(srvGroups) > 0 || chGroup != "" || sess.State == service.ConnectionStateConnected {
+	srvGroups := sess.ClientServerGroups(cl)
+	chGroup, hasChGroup := sess.ClientChannelGroup(cl)
+	if len(srvGroups) > 0 || hasChGroup || sess.State == service.ConnectionStateConnected {
 		inspectorCard(c, p, "所属分组", func() {
-			if len(srvGroups) > 0 || chGroup != "" {
+			if len(srvGroups) > 0 || hasChGroup {
 				ui.Row(c).Wrap().Gap(6).Children(func() {
 					for _, g := range srvGroups {
-						ui.Text(c, g).FontSize(11.5).FontWeight(500).TextColor(p.Accent).
-							Padding(3, 8).Radius(6).Background(p.AccentSoft)
+						ui.Row(c).Gap(4).Padding(3, 8).Radius(6).Background(p.AccentSoft).AlignItems(ui.Center).Children(func() {
+							if bmp := st.IconBitmap(g.IconID); bmp != nil {
+								ui.Image(c, bmp).Size(14, 14).Radius(2).Shrink(0).Label(g.Name + "图标")
+							} else if svg, col, ok := builtinGroupIcon(g.IconID, p); ok {
+								ui.Icon(c, svg).Size(12, 12).TextColor(col).Shrink(0).Label(g.Name + "图标")
+							}
+							ui.Text(c, g.Name).FontSize(11.5).FontWeight(500).TextColor(p.Accent).SingleLine()
+						})
 					}
-					if chGroup != "" {
-						ui.Text(c, chGroup).FontSize(11.5).TextColor(p.TextSecondary).
-							Padding(3, 8).Radius(6).Background(p.Elevated).Border(1, p.BorderSubtle)
+					if hasChGroup {
+						ui.Row(c).Gap(4).Padding(3, 8).Radius(6).Background(p.Elevated).Border(1, p.BorderSubtle).AlignItems(ui.Center).Children(func() {
+							if bmp := st.IconBitmap(chGroup.IconID); bmp != nil {
+								ui.Image(c, bmp).Size(14, 14).Radius(2).Shrink(0).Label(chGroup.Name + "图标")
+							} else if svg, col, ok := builtinGroupIcon(chGroup.IconID, p); ok {
+								ui.Icon(c, svg).Size(12, 12).TextColor(col).Shrink(0).Label(chGroup.Name + "图标")
+							}
+							ui.Text(c, chGroup.Name).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+						})
 					}
 				})
 			}
@@ -250,7 +265,11 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, theme.IconChannel).Size(18, 18).TextColor(p.Accent)
+			if bmp := st.IconBitmap(ch.IconID); bmp != nil {
+				ui.Image(c, bmp).Size(18, 18).Radius(4).Shrink(0).Label(ch.Name + "图标")
+			} else {
+				ui.Icon(c, theme.IconChannel).Size(18, 18).TextColor(p.Accent)
+			}
 			ui.Text(c, ch.Name).FontSize(16).Bold().TextColor(p.Text).Grow(1)
 		})
 		if strings.TrimSpace(ch.Topic) != "" {
@@ -314,6 +333,7 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 	}
 
 	if sess.State == service.ConnectionStateConnected {
+		_, _, _, canUp, canDown := sess.ChannelMoveNeighbors(ch.ID)
 		inspectorCard(c, p, "频道管理", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				if ui.Button(c, "新建子频道").Grow(1).Height(30).Clicked() {
@@ -322,6 +342,17 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 				}
 				if ui.Button(c, "编辑频道").Grow(1).Height(30).Clicked() {
 					st.OpenEditChannelModal(ch)
+				}
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "上移").Disabled(!canUp).Grow(1).Height(30).Clicked() {
+					st.MoveChannelStep(ch, -1)
+				}
+				if ui.Button(c, "下移").Disabled(!canDown).Grow(1).Height(30).Clicked() {
+					st.MoveChannelStep(ch, 1)
+				}
+				if ui.Button(c, "移动频道").Grow(1).Height(30).Clicked() {
+					st.OpenMoveChannelModal(ch)
 				}
 			})
 			if ui.Button(c, "删除频道").Disabled(ch.IsDefault).WidthPercent(100).Height(30).Clicked() {
@@ -339,7 +370,11 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 	}
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, theme.IconServer).Size(18, 18).TextColor(p.Accent)
+			if bmp := st.IconBitmap(srv.IconID); bmp != nil {
+				ui.Image(c, bmp).Size(18, 18).Radius(4).Shrink(0).Label("服务器图标")
+			} else {
+				ui.Icon(c, theme.IconServer).Size(18, 18).TextColor(p.Accent)
+			}
 			ui.Text(c, name).FontSize(16).Bold().TextColor(p.Text).Grow(1)
 		})
 		if srv.Platform != "" {

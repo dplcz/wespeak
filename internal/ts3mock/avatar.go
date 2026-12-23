@@ -21,8 +21,24 @@ func mockAvatarPath(uid string) string {
 	}, fmt.Sprintf("%x", raw))
 }
 
+func isMockIconPath(name string) bool {
+	if !strings.HasPrefix(name, "/icon_") {
+		return false
+	}
+	digits := strings.TrimPrefix(name, "/icon_")
+	if digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // Each negotiated transfer uses a one-shot listener with a bounded lifetime.
-// The server stores by UID, while uploads are named after the content hash.
+// Avatars are stored by UID while uploads are named after the content hash; icons are download-only.
 func (m *Server) startAvatarLocked(cmd *command.Command, uid string) {
 	row := cmd.First()
 	id := row.GetString("clientftfid")
@@ -32,12 +48,23 @@ func (m *Server) startAvatarLocked(cmd *command.Command, uid string) {
 		m.sendS2CCommandLocked(packet.TypeCommand, msg.Bytes())
 	}
 	name := row.GetString("name")
-	if row.GetString("cid") != "0" || row.GetInt("proto") != 1 || !strings.HasPrefix(name, "/avatar_") {
+	isAvatar := strings.HasPrefix(name, "/avatar_")
+	isIcon := isMockIconPath(name)
+	if row.GetString("cid") != "0" || row.GetInt("proto") != 1 || (!isAvatar && !isIcon) {
 		fail(protocol.ErrFileInvalidPath)
 		return
 	}
 	upload := cmd.Name == "ftinitupload"
-	data := m.avatars[name]
+	if upload && !isAvatar {
+		fail(protocol.ErrFileInvalidPath)
+		return
+	}
+	var data []byte
+	if isIcon {
+		data = m.icons[name]
+	} else {
+		data = m.avatars[name]
+	}
 	start := "notifystartdownload"
 	if upload {
 		size := row.GetInt("size")

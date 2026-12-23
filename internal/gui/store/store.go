@@ -129,6 +129,7 @@ type SessionState struct {
 	ChannelGroups map[uint64]service.ChannelGroupDTO
 	Talkers       map[uint16]TalkerState
 	avatars       *avatarCache
+	icons         *iconCache
 
 	// Channel tree UI state
 	ChannelFilter     string
@@ -167,6 +168,13 @@ type SessionState struct {
 	ClientDetailsCache  map[uint16]service.ClientDetailDTO
 	ChannelDetail       *service.ChannelDetailDTO
 	ClientContextMenuID uint16
+
+	// Mobile channel tree long-press move-target state (UI-004).
+	MobileMoveClientID uint16
+
+	// Desktop channel drag hover zone cache (FEAT-013, -1=before, 0=inside, 1=after).
+	ChannelDragTargetID uint64
+	ChannelDragZone     int
 
 	// Telemetry
 	LatestStats    *service.ConnectionStatsDTO
@@ -333,6 +341,17 @@ type ChannelDeleteModalState struct {
 	ChannelID   uint64
 	ChannelName string
 	Force       bool
+	Error       string
+	Submitting  bool
+}
+
+// MoveChannelModalState reparents and/or reorders a channel via channelmove.
+type MoveChannelModalState struct {
+	Open        bool
+	ChannelID   uint64
+	ChannelName string
+	ParentID    uint64
+	OrderID     uint64
 	Error       string
 	Submitting  bool
 }
@@ -555,6 +574,7 @@ type AppStore struct {
 	MoveClientModal       MoveClientModalState
 	ChannelEditorModal    ChannelEditorModalState
 	ChannelDeleteModal    ChannelDeleteModalState
+	MoveChannelModal      MoveChannelModalState
 	ClientGroupsModal     ClientGroupsModalState
 	PrivilegeKeysModal    PrivilegeKeysModalState
 	ServerEditModal       ServerEditModalState
@@ -726,6 +746,7 @@ func (s *AppStore) resetSessionOperations(sessionID string) {
 		sess.clearAvatars()
 		sess.Inbox = nil
 		sess.offlineCount = offlineCount{}
+		sess.clearIcons()
 	}
 	if d := s.ProfileModal.Avatar; d != nil && d.sessionID == sessionID {
 		s.ProfileModal = ProfileModalState{}
@@ -890,6 +911,7 @@ func (s *AppStore) removeSessionTab(sessionID string) {
 	}
 	if sess := s.Sessions[sessionID]; sess != nil {
 		sess.clearAvatars()
+		sess.clearIcons()
 	}
 	delete(s.Sessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {
@@ -1483,6 +1505,17 @@ func (sess *SessionState) OrderedAssignableChannelGroups() []service.ChannelGrou
 	return out
 }
 
+// ClientServerGroups resolves server group DTOs assigned to a client.
+func (sess *SessionState) ClientServerGroups(cl service.ClientDTO) []service.ServerGroupDTO {
+	out := make([]service.ServerGroupDTO, 0, len(cl.ServerGroups))
+	for _, gid := range cl.ServerGroups {
+		if g, ok := sess.ServerGroups[gid]; ok && g.Name != "" {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // ClientServerGroupNames resolves human-readable server group labels for a client.
 func (sess *SessionState) ClientServerGroupNames(cl service.ClientDTO) []string {
 	out := make([]string, 0, len(cl.ServerGroups))
@@ -1494,12 +1527,203 @@ func (sess *SessionState) ClientServerGroupNames(cl service.ClientDTO) []string 
 	return out
 }
 
+// ClientChannelGroup resolves the channel group DTO for a client.
+func (sess *SessionState) ClientChannelGroup(cl service.ClientDTO) (service.ChannelGroupDTO, bool) {
+	g, ok := sess.ChannelGroups[cl.ChannelGroupID]
+	if !ok || g.Name == "" {
+		return service.ChannelGroupDTO{}, false
+	}
+	return g, true
+}
+
 // ClientChannelGroupName resolves the channel group label for a client.
 func (sess *SessionState) ClientChannelGroupName(cl service.ClientDTO) string {
 	if g, ok := sess.ChannelGroups[cl.ChannelGroupID]; ok {
 		return g.Name
 	}
 	return ""
+}
+
+// ChannelSiblings returns the ordered child channels under parentID (0 for top-level roots).
+func (sess *SessionState) ChannelSiblings(parentID uint64) []service.ChannelDTO {
+	if sess == nil {
+		return nil
+	}
+	var nodes []service.ChannelTreeNodeDTO
+	if parentID == 0 {
+		nodes = sess.Tree
+	} else {
+		var find func(list []service.ChannelTreeNodeDTO) []service.ChannelTreeNodeDTO
+		find = func(list []service.ChannelTreeNodeDTO) []service.ChannelTreeNodeDTO {
+			for _, n := range list {
+				if n.Channel.ID == parentID {
+					return n.Children
+				}
+				if sub := find(n.Children); sub != nil {
+					return sub
+				}
+			}
+			return nil
+		}
+		nodes = find(sess.Tree)
+	}
+	if len(nodes) > 0 {
+		out := make([]service.ChannelDTO, 0, len(nodes))
+		for _, n := range nodes {
+			if cur, ok := sess.ChannelsByID[n.Channel.ID]; ok {
+				out = append(out, cur)
+			} else {
+				out = append(out, n.Channel)
+			}
+		}
+		return out
+	}
+	// Fallback for fixtures where Tree has not been populated yet.
+	var out []service.ChannelDTO
+	for _, ch := range sess.ChannelsByID {
+		if ch.ParentID == parentID {
+			out = append(out, ch)
+		}
+	}
+	slices.SortFunc(out, func(a, b service.ChannelDTO) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// IsChannelDescendant reports whether candidateID is ancestorID itself or lies beneath it.
+func (sess *SessionState) IsChannelDescendant(candidateID, ancestorID uint64) bool {
+	if sess == nil || candidateID == 0 || ancestorID == 0 {
+		return false
+	}
+	seen := make(map[uint64]bool)
+	cur := candidateID
+	for cur != 0 {
+		if cur == ancestorID {
+			return true
+		}
+		if seen[cur] {
+			return false
+		}
+		seen[cur] = true
+		ch, ok := sess.ChannelsByID[cur]
+		if !ok {
+			return false
+		}
+		cur = ch.ParentID
+	}
+	return false
+}
+
+// ChannelMoveNeighbors returns the orderIDs for moving channelID up or down one slot within its parent.
+func (sess *SessionState) ChannelMoveNeighbors(channelID uint64) (parentID, upOrderID, downOrderID uint64, canUp, canDown bool) {
+	if sess == nil || channelID == 0 {
+		return 0, 0, 0, false, false
+	}
+	ch, ok := sess.ChannelsByID[channelID]
+	if !ok {
+		return 0, 0, 0, false, false
+	}
+	parentID = ch.ParentID
+	siblings := sess.ChannelSiblings(parentID)
+	idx := -1
+	for i, s := range siblings {
+		if s.ID == channelID {
+			idx = i
+			break
+		}
+	}
+	if idx > 0 {
+		canUp = true
+		if idx >= 2 {
+			upOrderID = siblings[idx-2].ID
+		}
+	}
+	if idx >= 0 && idx+1 < len(siblings) {
+		canDown = true
+		downOrderID = siblings[idx+1].ID
+	}
+	return parentID, upOrderID, downOrderID, canUp, canDown
+}
+
+// ChannelParentChoice describes a valid parent target for MoveChannelModal.
+type ChannelParentChoice struct {
+	ID    uint64
+	Label string
+}
+
+// ChannelParentChoices lists valid parent targets (top-level plus all channels outside excludeID's subtree).
+func (sess *SessionState) ChannelParentChoices(excludeID uint64) []ChannelParentChoice {
+	out := []ChannelParentChoice{{ID: 0, Label: "顶层（无上级频道）"}}
+	if sess == nil {
+		return out
+	}
+	seen := make(map[uint64]bool)
+	var walk func(nodes []service.ChannelTreeNodeDTO, depth int)
+	walk = func(nodes []service.ChannelTreeNodeDTO, depth int) {
+		for _, n := range nodes {
+			id := n.Channel.ID
+			if seen[id] || id == excludeID || sess.IsChannelDescendant(id, excludeID) {
+				continue
+			}
+			seen[id] = true
+			name := n.Channel.Name
+			if cur, ok := sess.ChannelsByID[id]; ok {
+				name = cur.Name
+			}
+			prefix := strings.Repeat("  ", depth)
+			out = append(out, ChannelParentChoice{ID: id, Label: prefix + name})
+			if len(n.Children) > 0 {
+				walk(n.Children, depth+1)
+			}
+		}
+	}
+	walk(sess.Tree, 1)
+	if len(seen) < len(sess.ChannelsByID) {
+		var extra []service.ChannelDTO
+		for id, ch := range sess.ChannelsByID {
+			if !seen[id] && id != excludeID && !sess.IsChannelDescendant(id, excludeID) {
+				extra = append(extra, ch)
+			}
+		}
+		slices.SortFunc(extra, func(a, b service.ChannelDTO) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+		for _, ch := range extra {
+			out = append(out, ChannelParentChoice{ID: ch.ID, Label: "  " + ch.Name})
+		}
+	}
+	return out
+}
+
+// ClearClientDrag resets any in-progress mobile move-target state.
+func (sess *SessionState) ClearClientDrag() {
+	if sess == nil {
+		return
+	}
+	sess.MobileMoveClientID = 0
+}
+
+// ClearChannelDrag resets the last hovered desktop channel drop zone.
+func (sess *SessionState) ClearChannelDrag() {
+	if sess == nil {
+		return
+	}
+	sess.ChannelDragTargetID = 0
+	sess.ChannelDragZone = 0
+}
+
+// CanMoveClient reports whether the local user may attempt to drag-move cl to another channel.
+// When the server provides notifyclientpermhints (CanMove != nil), honor it directly;
+// otherwise allow the attempt so the server remains authoritative and returns permission errors.
+func (sess *SessionState) CanMoveClient(cl service.ClientDTO) bool {
+	if sess == nil || sess.State != service.ConnectionStateConnected || cl.ID == 0 || cl.ID == sess.OwnClientID {
+		return false
+	}
+	if cl.CanMove != nil {
+		return *cl.CanMove
+	}
+	return true
 }
 
 // RecordStats stores the latest connection telemetry snapshot and synchronizes

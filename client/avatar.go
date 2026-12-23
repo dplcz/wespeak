@@ -19,6 +19,17 @@ import (
 // MaxAvatarBytes limits both directions, independent of server permissions.
 const MaxAvatarBytes = 200 * 1024
 
+// MaxIconBytes caps custom server/channel/group/client icon downloads.
+const MaxIconBytes = 64 * 1024
+
+// iconPath returns the TS3 file-transfer path for a custom icon ID.
+func iconPath(iconID uint32) (string, error) {
+	if iconID == 0 {
+		return "", errors.New("client: invalid icon ID")
+	}
+	return fmt.Sprintf("/icon_%d", iconID), nil
+}
+
 // TS3 stores avatars in channel 0 under the owner's UID, with each nibble
 // represented by one of the letters a..p instead of hexadecimal digits.
 func avatarPath(uid string) (string, error) {
@@ -43,7 +54,17 @@ func (c *Client) DownloadAvatar(ctx context.Context, uid string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return c.transferAvatar(ctx, name, nil)
+	return c.transferAvatar(ctx, name, nil, MaxAvatarBytes)
+}
+
+// DownloadIcon fetches a custom server/channel/group/client icon from channel 0.
+// Callers should skip built-in TS3 icon IDs (1..1000) and validate decoded dimensions.
+func (c *Client) DownloadIcon(ctx context.Context, iconID uint32) ([]byte, error) {
+	name, err := iconPath(iconID)
+	if err != nil {
+		return nil, err
+	}
+	return c.transferAvatar(ctx, name, nil, MaxIconBytes)
 }
 
 // UploadAvatar uploads an encoded image for our own identity and returns its
@@ -54,7 +75,7 @@ func (c *Client) UploadAvatar(ctx context.Context, data []byte) (string, error) 
 	}
 	// This is the TS3 image identifier, not an authentication mechanism.
 	hash := fmt.Sprintf("%x", md5.Sum(data))
-	if _, err := c.transferAvatar(ctx, "/avatar_"+hash, data); err != nil {
+	if _, err := c.transferAvatar(ctx, "/avatar_"+hash, data, MaxAvatarBytes); err != nil {
 		return "", err
 	}
 	return hash, nil
@@ -146,7 +167,7 @@ func (c *Client) handleAvatar(gen uint64, msgs []protocol.S2CMessage) {
 	}
 }
 
-func (c *Client) transferAvatar(ctx context.Context, name string, data []byte) (out []byte, err error) {
+func (c *Client) transferAvatar(ctx context.Context, name string, data []byte, maxBytes uint64) (out []byte, err error) {
 	ctx, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -196,7 +217,7 @@ func (c *Client) transferAvatar(ctx context.Context, name string, data []byte) (
 			if data != nil || m.Protocol > 1 {
 				return nil, errors.New("client: unexpected avatar download response")
 			}
-			if m.Size == 0 || m.Size > MaxAvatarBytes {
+			if m.Size == 0 || m.Size > maxBytes {
 				return nil, protocol.ErrFileInvalidSize
 			}
 			buf := make([]byte, m.Size)

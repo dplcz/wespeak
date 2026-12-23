@@ -888,6 +888,14 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 				})
 			}
 
+		case *protocol.ClientPermissionHints:
+			if cl, ok := c.book.Client(m.ClientId); ok {
+				c.bus.publish(ClientUpdatedEvent{
+					BaseEvent: nowBase(),
+					Client:    cl,
+				})
+			}
+
 		case *protocol.ServerEdited:
 			if m.CodecEncryptionMode != nil {
 				c.syncVoiceChannelState(false)

@@ -595,6 +595,40 @@ func (s *ChannelService) DeleteChannel(ctx context.Context, req DeleteChannelReq
 	return AckResp{OK: true}, nil
 }
 
+// MoveChannel reparents and/or reorders an existing channel.
+func (s *ChannelService) MoveChannel(ctx context.Context, req MoveChannelReq) (AckResp, error) {
+	if req.ChannelID == 0 {
+		return AckResp{}, invalidArg("channelId is required")
+	}
+	if req.ChannelID == req.ParentID {
+		return AckResp{}, invalidArg("cannot move channel into itself")
+	}
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if req.ParentID != 0 {
+		b := sess.cli.Book()
+		seen := map[protocol.ChannelId]bool{protocol.ChannelId(req.ChannelID): true}
+		cur := protocol.ChannelId(req.ParentID)
+		for cur != 0 {
+			if seen[cur] {
+				return AckResp{}, invalidArg("cannot move channel into its own descendant")
+			}
+			seen[cur] = true
+			ch, ok := b.Channel(cur)
+			if !ok {
+				break
+			}
+			cur = ch.Parent
+		}
+	}
+	if err := sess.cli.MoveChannel(ctx, protocol.ChannelId(req.ChannelID), protocol.ChannelId(req.ParentID), protocol.ChannelId(req.OrderID)); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
+}
+
 func resolveAdminClientID(b *book.Book, id uint16, name string) (protocol.ClientId, error) {
 	if id != 0 {
 		return protocol.ClientId(id), nil

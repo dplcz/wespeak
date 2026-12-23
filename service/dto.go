@@ -185,7 +185,7 @@ type ServerSummaryDTO struct {
 	HostButtonTooltip             string  `json:"hostButtonTooltip,omitempty"`
 	HostButtonURL                 string  `json:"hostButtonUrl,omitempty"`
 	HostButtonGfxURL              string  `json:"hostButtonGfxUrl,omitempty"`
-	IconID                        uint32  `json:"iconId,omitempty"`
+	IconID                        uint32  `json:"iconId"`
 	DefaultServerGroupID          uint64  `json:"defaultServerGroupId,omitempty"`
 	DefaultChannelGroupID         uint64  `json:"defaultChannelGroupId,omitempty"`
 	DefaultChannelAdminGroupID    *uint64 `json:"defaultChannelAdminGroupId,omitempty"`
@@ -568,6 +568,7 @@ type ClientDTO struct {
 	OutputHardwareEnabled bool     `json:"outputHardwareEnabled"`
 	TalkPower             int32    `json:"talkPower"`
 	TalkPowerGranted      bool     `json:"talkPowerGranted"`
+	CanMove               *bool    `json:"canMove,omitempty"`
 	TalkPowerRequesting   bool     `json:"talkPowerRequesting"`
 	TalkPowerRequestMsg   string   `json:"talkPowerRequestMsg,omitempty"`
 	IsAway                bool     `json:"isAway"`
@@ -790,6 +791,15 @@ type DeleteChannelReq struct {
 	ChannelID   uint64 `json:"channelId,omitempty"`
 	ChannelName string `json:"channelName,omitempty"`
 	Force       bool   `json:"force,omitempty"`
+}
+
+// MoveChannelReq reparents and/or reorders an existing channel.
+// OrderID is the preceding sibling channel ID under ParentID (0 moves it to the top).
+type MoveChannelReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	ChannelID uint64 `json:"channelId"`
+	ParentID  uint64 `json:"parentId"`
+	OrderID   uint64 `json:"orderId"`
 }
 
 // --- Chat DTOs ---

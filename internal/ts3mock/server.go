@@ -133,6 +133,12 @@ type Server struct {
 	lastEditedChannelPw   string
 	lastDeletedChannelID  uint64
 	lastDeletedForce      bool
+	lastMovedChID         uint64
+	lastMovedChParent     uint64
+	lastMovedChOrder      uint64
+	lastEditedChOrderID   uint64
+	lastEditedChOrder     uint64
+	chParents             map[uint64]uint64
 	rejectTokenAdminCmd   bool
 	lastTokenAdminCmd     string
 	nextTokenSeq          uint64
@@ -151,6 +157,7 @@ type Server struct {
 	setConnInfoSeen       int
 	rxVoices              []VoiceRx
 	avatars               map[string][]byte
+	icons                 map[string][]byte
 
 	curAddr      *net.UDPAddr
 	curSharedIV  [64]byte
@@ -338,6 +345,32 @@ func (m *Server) LastChannelAdmin() (createdName string, editedID uint64, edited
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.lastCreatedChannel, m.lastEditedChannelID, m.lastEditedChannelName, m.lastEditedChannelPw, m.lastDeletedChannelID, m.lastDeletedForce
+}
+
+// LastChannelMove returns the last channelmove command parameters received by the mock server.
+func (m *Server) LastChannelMove() (cid, cpid, order uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastMovedChID, m.lastMovedChParent, m.lastMovedChOrder
+}
+
+// LastChannelEditOrder returns the last channeledit channel_order update received by the mock server.
+func (m *Server) LastChannelEditOrder() (cid, order uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastEditedChOrderID, m.lastEditedChOrder
+}
+
+// SetIcon seeds a custom icon file served at /icon_<iconID> by the mock file-transfer listener.
+func (m *Server) SetIcon(iconID uint32, data []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.icons == nil {
+		m.icons = make(map[string][]byte)
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	m.icons[fmt.Sprintf("/icon_%d", iconID)] = cp
 }
 
 // SetRejectTokenAdminCmd makes tokenadd/tokenlist/tokendelete return ErrCommandNotFound
@@ -1128,6 +1161,10 @@ func (m *Server) serve() {
 				name := row.GetString("channel_name")
 				m.lastCreatedChannel = name
 				cpid := uint64(row.GetInt("cpid"))
+				if m.chParents == nil {
+					m.chParents = make(map[uint64]uint64)
+				}
+				m.chParents[cid] = cpid
 				topic := row.GetString("channel_topic")
 				codec := row.GetInt("channel_codec")
 				if codec == 0 {
@@ -1209,6 +1246,11 @@ func (m *Server) serve() {
 				if v, ok := row.Get("channel_flag_semi_permanent"); ok {
 					eb.Param("channel_flag_semi_permanent", v)
 				}
+				if v, ok := row.Get("channel_order"); ok {
+					m.lastEditedChOrderID = cid
+					m.lastEditedChOrder = uint64(row.GetInt("channel_order"))
+					eb.Param("channel_order", v)
+				}
 				m.sendS2CCommandLocked(packet.TypeCommand, eb.Bytes())
 				sendAckAndErr(protocol.ErrOk, "ok")
 
@@ -1226,6 +1268,30 @@ func (m *Server) serve() {
 			case "messagelist", "messageget", "messageadd", "messageupdateflag", "messagedel":
 				code := m.handleMailLocked(cmd, curUID, curClientID)
 				sendAckAndErr(code, code.Description())
+			case "channelmove":
+				row := cmd.First()
+				cid := uint64(row.GetInt("cid"))
+				cpid := uint64(row.GetInt("cpid"))
+				order := uint64(row.GetInt("order"))
+				curParent := uint64(0)
+				if m.chParents != nil {
+					curParent = m.chParents[cid]
+				}
+				if cpid == curParent {
+					sendAckAndErr(protocol.ErrChannelAlreadyIn, "already member of channel")
+					break
+				}
+				if m.chParents == nil {
+					m.chParents = make(map[uint64]uint64)
+				}
+				m.chParents[cid] = cpid
+				m.lastMovedChID = cid
+				m.lastMovedChParent = cpid
+				m.lastMovedChOrder = order
+				ev := fmt.Sprintf(`notifychannelmoved cid=%d cpid=%d order=%d reasonid=1 invokerid=%d invokername=%s invokeruid=%s`,
+					cid, cpid, order, curClientID, command.Escape(curNick), command.Escape(curUID))
+				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
+				sendAckAndErr(protocol.ErrOk, "ok")
 
 			case "sendtextmessage":
 				mode := int(cmd.First().GetInt("targetmode"))

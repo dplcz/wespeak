@@ -494,6 +494,15 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess := s.SessionByID(p.SessionID)
 		sess.ChannelsByID[p.Channel.ID] = p.Channel
 
+	case service.EventChannelMoved:
+		p, ok := ev.Payload.(service.ChannelMovedEvent)
+		if !ok || s.IsSessionClosed(p.SessionID) {
+			return
+		}
+		sess := s.SessionByID(p.SessionID)
+		sess.ChannelsByID[p.Channel.ID] = p.Channel
+		s.AppendActivity(sess, "channel", fmt.Sprintf("频道「%s」位置已调整", p.Channel.Name))
+
 	case service.EventChannelRemoved:
 		p, ok := ev.Payload.(service.ChannelRemovedEvent)
 		if !ok || s.IsSessionClosed(p.SessionID) {
@@ -548,6 +557,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		delete(sess.ClientsByID, p.ClientID)
 		delete(sess.Talkers, p.ClientID)
 		delete(sess.Composing, p.ClientID)
+		if sess.MobileMoveClientID == p.ClientID {
+			sess.ClearClientDrag()
+		}
 		if p.ClientID != sess.OwnClientID && p.Reason != "Subscription" && wasInMyChannel && sess.OwnChannelID != 0 {
 			if p.Reason == "LostConnection" {
 				s.PlayCue(sounds.CueUserLostCurrentChannel)
