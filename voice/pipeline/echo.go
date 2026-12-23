@@ -161,24 +161,36 @@ func (a *echoAlignment) locate(history, mic []float32, written int64) (start int
 			return 0, false, false
 		}
 		best, score := followEcho(history, mic, expected, first, last)
+		// A partial device write may splice two phases into one frame.
+		// Even a wrong position can still correlate on repetitive audio.
+		// Compare the best alternative right away, and again on the next
+		// complete frame. Back off during sustained double talk.
+		if score >= 0.96 {
+			a.misses = 0
+		} else {
+			a.misses++
+			if newPlayback && (a.misses <= 2 || a.misses%4 == 0) {
+				pos, alt := findEcho(history, mic, first, last)
+				if alt >= 0.94 && alt > score+0.02 {
+					a.next = base + int64(pos+echoFrame)
+					a.locked, a.candidate, a.misses = true, false, 0
+					return pos, true, true
+				}
+				if score < 0.32 && a.misses >= 2 && alt >= 0.50 {
+					a.next = base + int64(pos+echoFrame)
+					a.locked, a.candidate, a.misses = false, true, 0
+					return 0, true, false
+				}
+			}
+		}
 		if score >= 0.32 {
 			a.next = base + int64(best+echoFrame)
-			a.locked, a.candidate, a.misses = true, false, 0
+			a.locked, a.candidate = true, false
 			return best, false, true
 		}
 		if a.locked {
-			// During double talk the reference may be much quieter than
-			// the mic. Keep using the learned model, subject to its gate.
-			// Search again after three misses, at most once every four frames.
-			a.misses++
-			if !newPlayback || a.misses%4 != 3 {
-				return expected, false, true
-			}
-			if pos, score := findEcho(history, mic, first, last); score >= 0.50 {
-				a.next = base + int64(pos+echoFrame)
-				a.locked, a.candidate = false, true
-				return 0, true, false
-			}
+			// Keep the learned model during double talk. The output gate
+			// still rejects an estimate unrelated to the microphone.
 			return expected, false, true
 		}
 	}
@@ -241,7 +253,7 @@ func echoMatch(x, y []float32) float64 {
 func absEchoDistance(x int) int { return max(x, -x) }
 
 // A short box filter before decimation preserves narrow speech bands while
-// allowing a bounded full delay search. Refine the winning bin at 48 kHz.
+// allowing a bounded full delay search. Refine competing peaks at 48 kHz.
 func findEcho(history, mic []float32, first, last int) (int, float64) {
 	const step = 6
 	const n = echoFrame / step
@@ -275,7 +287,13 @@ func findEcho(history, mic []float32, first, last int) (int, float64) {
 	// if the OS delivers a burst. Prefer earlier samples in a tie, keeping
 	// a few frames free for playback that advances ahead of capture.
 	preferred := first + (last-first)/5
-	best, bestScore := last, 0.0
+	// Decimation can rank a nearby harmonic above the actual path.
+	// Keep four distinct scores so repeats cannot crowd out other delays.
+	type peak struct {
+		pos   int
+		score float64
+	}
+	var peaks [4]peak
 	for i := last / step; i >= first/step; i-- {
 		power := xx - sx*sx/n
 		if power > echoMinPower*n {
@@ -285,9 +303,21 @@ func findEcho(history, mic []float32, first, last int) (int, float64) {
 			}
 			cross -= sx * sy / n
 			score := cross * cross / (power * yy)
-			nearer := absEchoDistance(i*step-preferred) < absEchoDistance(best-preferred)
-			if score > bestScore+1e-9 || (math.Abs(score-bestScore) <= 1e-9 && nearer) {
-				best, bestScore = i*step, score
+			if score >= 0.08 && score >= peaks[len(peaks)-1].score-1e-9 {
+				pos := i * step
+				for k, p := range peaks {
+					if math.Abs(score-p.score) <= 1e-9 {
+						if absEchoDistance(pos-preferred) < absEchoDistance(p.pos-preferred) {
+							peaks[k].pos = pos
+						}
+						break
+					}
+					if score > p.score {
+						copy(peaks[k+1:], peaks[k:])
+						peaks[k] = peak{pos, score}
+						break
+					}
+				}
 			}
 		}
 		if i > first/step {
@@ -296,14 +326,15 @@ func findEcho(history, mic []float32, first, last int) (int, float64) {
 			xx += add*add - drop*drop
 		}
 	}
-	if bestScore < 0.08 {
-		return 0, 0
-	}
-	pos, score := best, 0.0
-	for i := max(first, best-step); i <= min(last, best+step); i++ {
-		s := echoMatch(history[i:i+echoFrame], mic)
-		if s > score {
-			pos, score = i, s
+	pos, score := 0, 0.0
+	for _, p := range peaks {
+		if p.score == 0 || score >= 0.9999 {
+			break
+		}
+		for i := max(first, p.pos-step); i <= min(last, p.pos+step); i++ {
+			if s := echoMatch(history[i:i+echoFrame], mic); s > score {
+				pos, score = i, s
+			}
 		}
 	}
 	return pos, score
