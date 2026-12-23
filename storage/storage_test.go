@@ -586,6 +586,10 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
+	if def.Audio.EchoCancellation {
+		t.Fatal("software echo cancellation must be opt-in")
+	}
+
 	// Save full customized settings.
 	def.Audio.InputDevice = "USB Mic"
 	def.Audio.OutputDevice = "Studio Headphones"
@@ -597,6 +601,7 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 	def.Audio.NoiseSuppression = NoiseSuppressionHigh
 	def.Audio.InputGainDB = -4.5
 	def.Audio.SpeechDSPEnabled = true
+	def.Audio.EchoCancellation = true
 	def.Audio.MasterVolume = 1.25
 	def.Hotkeys.PushToTalk = "CapsLock"
 	def.Hotkeys.ToggleInputMute = "Ctrl+M"
@@ -642,6 +647,7 @@ func TestSettingsLoadSaveValidationAndUserVolumes(t *testing.T) {
 		got.Audio.NoiseSuppression != NoiseSuppressionHigh ||
 		got.Audio.InputGainDB != -4.5 ||
 		!got.Audio.SpeechDSPEnabled ||
+		!got.Audio.EchoCancellation ||
 		got.Audio.MasterVolume != 1.25 ||
 		got.Audio.UserVolumes["uid_friend_1"] != 1.5 ||
 		len(got.Audio.UserVolumes) != 1 ||

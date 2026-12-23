@@ -78,6 +78,9 @@ type Client struct {
 	tokenListMu sync.Mutex
 	banListMu   sync.Mutex
 
+	directory      directoryCollector
+	pendingOffline *offlineRead // protected by mu
+
 	stopCh         chan struct{}
 	reconnectNowCh chan struct{}
 	wg             sync.WaitGroup
@@ -562,6 +565,10 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 		return
 	}
 
+	if c.collectDirectory(gen, cmd) {
+		return
+	}
+
 	msgs, known, err := protocol.DecodeS2C(cmd)
 	if err != nil {
 		c.cfg.Logger.Printf("[client] DecodeS2C(%q) tolerant skip: %v", cmd.Name, err)
@@ -575,6 +582,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 	switch msgs[0].(type) {
 	case *protocol.FileDownload, *protocol.FileUpload, *protocol.FiletransferStatus, *protocol.FileInfo:
 		c.handleAvatar(gen, msgs)
+		return
+	case *protocol.OfflineMessageList, *protocol.OfflineMessage:
+		c.collectOffline(gen, msgs)
 		return
 	case *protocol.TokenAdd:
 		c.notifyMu.Lock()

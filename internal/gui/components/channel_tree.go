@@ -607,6 +607,8 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 			nameEl.TextColor(p.TextSecondary)
 		}
 
+		// Keep recording and commander distinct from the acoustic activity dot.
+		clientFlags(c, p, cl, false)
 		// Right concise status icons & role badge
 		if cl.IsAway {
 			ui.Icon(c, theme.IconAway).Size(12, 12).TextColor(p.Away).Tooltip("离开")

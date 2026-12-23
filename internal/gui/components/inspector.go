@@ -98,6 +98,9 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 		})
 		status := clientStatusLine(cl, talking, whispering)
 		ui.Text(c, status).FontSize(12).TextColor(p.TextMuted)
+		if cl.IsRecording || cl.IsChannelCommander {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() { clientFlags(c, p, cl, true) })
+		}
 	})
 
 	// Quick actions
@@ -113,6 +116,10 @@ func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 				st.QuickSetWhisperClient(cl)
 			}
 		})
+
+		if ui.Button(c, "发离线消息").Height(30).Disabled(!st.IsConnected() || cl.UID == "").Clicked() {
+			st.ComposeOfflineMessage(cl.UID)
+		}
 
 		// Per-user playback volume slider (0% ~ 400% + Reset)
 		inspectorCard(c, p, "TA 的通话音量", func() {
@@ -437,6 +444,9 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 					st.OpenBansModal()
 				}
 			})
+			if ui.Button(c, "成员数据库与检索").WidthPercent(100).Height(30).Clicked() {
+				st.OpenClientDBModal()
+			}
 			if !srv.AskForPrivilegekey {
 				if ui.Button(c, "兑换权限密钥").WidthPercent(100).Height(30).Clicked() {
 					st.OpenPrivilegeKeyModal(sess.SessionID, false)

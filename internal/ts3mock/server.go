@@ -102,6 +102,7 @@ type Server struct {
 	lastChatTarget        uint16
 	lastChatMsg           string
 	lastPokeMsg           string
+	mail                  mockMailbox
 	lastMoveCpw           string
 	subscribedAll         bool
 	dropPackets           atomic.Bool
@@ -145,6 +146,9 @@ type Server struct {
 	nextBanID             uint32
 	bans                  []BanRecord
 	lastGroupOp           GroupOpRecord
+	directoryDescription  string
+	directoryDeleted      bool
+	directoryUnsupported  map[string]bool
 	srvInitCustom         bool
 	srvNameCustom         bool
 	srvState              ServerEditRecord
@@ -1261,6 +1265,9 @@ func (m *Server) serve() {
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(ev))
 				sendAckAndErr(protocol.ErrOk, "ok")
 
+			case "messagelist", "messageget", "messageadd", "messageupdateflag", "messagedel":
+				code := m.handleMailLocked(cmd, curUID, curClientID)
+				sendAckAndErr(code, code.Description())
 			case "channelmove":
 				row := cmd.First()
 				cid := uint64(row.GetInt("cid"))
@@ -1327,6 +1334,12 @@ func (m *Server) serve() {
 				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(poke))
 				sendAckAndErr(protocol.ErrOk, "ok")
 
+			case "clientdblist", "clientdbfind", "clientdbinfo", "clientdbedit", "clientdbdelete",
+				"clientgetnamefromuid", "clientgetnamefromdbid", "clientgetdbidfromuid",
+				"clientgetuidfromclid", "clientgetids", "clientfind", "channelfind":
+				code := m.directoryCommandLocked(cmd, curClientID, curUID, curNick)
+				sendAckAndErr(code, code.Description())
+
 			case "ftinitupload", "ftinitdownload":
 				sendAckAndErr(protocol.ErrOk, "ok")
 				m.startAvatarLocked(cmd, curUID)
@@ -1350,6 +1363,9 @@ func (m *Server) serve() {
 					curNick = nick
 					m.lastNick = nick
 					ub.Param("client_nickname", nick)
+				}
+				if v, ok := row.Get("client_is_channel_commander"); ok {
+					ub.Param("client_is_channel_commander", v)
 				}
 				if v, ok := row.Get("client_away"); ok {
 					ub.Param("client_away", v)

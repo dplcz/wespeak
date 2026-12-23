@@ -26,8 +26,10 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	privilegeKeysModal(c, st)
 	serverEditModal(c, st)
 	bansModal(c, st)
+	clientDBModal(c, st)
 	profileModal(c, st)
 	pokeModal(c, st)
+	offlineModal(c, st)
 	whisperModal(c, st)
 	identityCreateModal(c, st)
 	identityQRModal(c, st)
@@ -450,7 +452,7 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelEditorModal
 	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 430, 12, func() {
+		advancedModalBody(c, 430, func() {
 			title := "新建频道"
 			submitLbl := "创建频道"
 			if m.Editing {
@@ -463,74 +465,85 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 			if !m.Editing && m.ParentName != "" {
 				ui.Text(c, "所属上级频道："+m.ParentName).FontSize(12.5).TextColor(p.TextSecondary)
 			}
-			labeledField(c, p, "频道名称", func() {
-				ui.TextInput(c, &m.Name).Placeholder("例如 开黑大厅").AutoFocus().WidthPercent(100)
-			})
-			labeledField(c, p, "频道话题", func() {
-				ui.TextInput(c, &m.Topic).Placeholder("可选简短说明").WidthPercent(100)
-			})
-			labeledField(c, p, "频道说明", func() {
-				ui.TextInput(c, &m.Description).Placeholder("可选详细说明").WidthPercent(100)
-			})
-			pwHint := "可选，留空表示不设密码"
-			if m.Editing && m.HasPassword {
-				pwHint = "留空保持原密码"
-			}
-			labeledField(c, p, "频道密码", func() {
-				ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100)
-			})
-			if m.Editing && m.HasPassword {
-				ui.Checkbox(c, &m.ClearPassword, "清除现有频道密码")
-			}
-			labeledField(c, p, "频道类型", func() {
-				typeIdx := 0
-				switch m.ChannelType {
-				case "semipermanent":
-					typeIdx = 1
-				case "temporary":
-					typeIdx = 2
-				}
-				if ui.Segmented(c, &typeIdx, "永久", "半永久", "临时").FillEqually().Changed() {
-					switch typeIdx {
-					case 1:
-						m.ChannelType = "semipermanent"
-					case 2:
-						m.ChannelType = "temporary"
-					default:
-						m.ChannelType = "permanent"
+			ui.Segmented(c, &m.Page, "常规", "语音", "高级").FillEqually()
+			adminPage(c, m.Page, func() {
+				switch m.Page {
+				case 0:
+					labeledField(c, p, "频道名称", func() {
+						ui.TextInput(c, &m.Name).Placeholder("例如 开黑大厅").AutoFocus().WidthPercent(100)
+					})
+					labeledField(c, p, "频道话题", func() {
+						ui.TextInput(c, &m.Topic).Placeholder("可选简短说明").WidthPercent(100)
+					})
+					labeledField(c, p, "频道说明", func() {
+						ui.TextInput(c, &m.Description).Placeholder("可选详细说明").WidthPercent(100)
+					})
+					pwHint := "可选，留空表示不设密码"
+					if m.Editing && m.HasPassword {
+						pwHint = "留空保持原密码"
 					}
-				}
-			})
-			labeledField(c, p, "声音模式", func() {
-				codecIdx := 0
-				if m.Codec == "opus_music" {
-					codecIdx = 1
-				}
-				if ui.Segmented(c, &codecIdx, "语音通话", "音乐播放").FillEqually().Changed() {
-					if codecIdx == 1 {
-						m.Codec = "opus_music"
-					} else {
-						m.Codec = "opus_voice"
+					labeledField(c, p, "频道密码", func() {
+						ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100)
+					})
+					if m.Editing && m.HasPassword {
+						ui.Checkbox(c, &m.ClearPassword, "清除现有频道密码")
 					}
+					labeledField(c, p, "频道类型", func() {
+						typeIdx := 0
+						switch m.ChannelType {
+						case "semipermanent":
+							typeIdx = 1
+						case "temporary":
+							typeIdx = 2
+						}
+						if ui.Segmented(c, &typeIdx, "永久", "半永久", "临时").FillEqually().Changed() {
+							switch typeIdx {
+							case 1:
+								m.ChannelType = "semipermanent"
+							case 2:
+								m.ChannelType = "temporary"
+							default:
+								m.ChannelType = "permanent"
+							}
+						}
+					})
+					labeledField(c, p, "人数上限", func() {
+						ui.TextInput(c, &m.MaxClientsStr).Placeholder("留空或 -1 表示不限人数").WidthPercent(100)
+					})
+
+				case 1:
+					labeledField(c, p, "声音模式", func() {
+						codecIdx := 0
+						if m.Codec == "opus_music" {
+							codecIdx = 1
+						}
+						if ui.Segmented(c, &codecIdx, "语音通话", "音乐播放").FillEqually().Changed() {
+							if codecIdx == 1 {
+								m.Codec = "opus_music"
+							} else {
+								m.Codec = "opus_voice"
+							}
+						}
+					})
+					ui.Column(c).Gap(4).Children(func() {
+						ui.Row(c).Children(func() {
+							ui.Text(c, "音质等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+							ui.Textf(c, "%.0f / 10", m.Quality).FontSize(12.5).Bold().FontFeatures("tnum")
+						})
+						ui.Slider(c, &m.Quality, 0, 10).WidthPercent(100)
+					})
+
+					channelVoiceSettings(c, st)
+				case 2:
+					channelAdvancedSettings(c, st)
 				}
-			})
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Row(c).Children(func() {
-					ui.Text(c, "音质等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-					ui.Textf(c, "%.0f / 10", m.Quality).FontSize(12.5).Bold().FontFeatures("tnum")
-				})
-				ui.Slider(c, &m.Quality, 0, 10).WidthPercent(100)
-			})
-			labeledField(c, p, "人数上限", func() {
-				ui.TextInput(c, &m.MaxClientsStr).Placeholder("留空或 -1 表示不限人数").WidthPercent(100)
 			})
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger).Wrap()
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
-					m.Open = false
-					m.Error = ""
+					*m = store.ChannelEditorModalState{}
 				}
 				if m.Submitting {
 					submitLbl = "正在提交…"
@@ -680,6 +693,10 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 			})
 			labeledField(c, p, "个人简介", func() {
 				ui.TextInput(c, &m.Description).Placeholder("向大家介绍一下自己").WidthPercent(100)
+			})
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Switch(c, &m.ChannelCommander).Label("频道指挥官")
+				ui.Text(c, "频道指挥官").FontSize(13.5)
 			})
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Switch(c, &m.Away).Label("离开状态")

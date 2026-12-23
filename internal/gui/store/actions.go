@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -813,16 +814,18 @@ func (s *AppStore) InspectServer() {
 func (s *AppStore) OpenProfileModal() {
 	me, _ := s.OwnClient()
 	s.ProfileModal = ProfileModalState{
-		Avatar:      &AvatarDraft{sessionID: s.ActiveSessionID, uid: me.UID},
-		Open:        true,
-		Nickname:    me.Name,
-		Description: me.Description,
-		Away:        me.IsAway,
-		AwayMessage: me.AwayMessage,
+		ChannelCommander:  me.IsChannelCommander,
+		originalCommander: me.IsChannelCommander,
+		Avatar:            &AvatarDraft{sessionID: s.ActiveSessionID, uid: me.UID},
+		Open:              true,
+		Nickname:          me.Name,
+		Description:       me.Description,
+		Away:              me.IsAway,
+		AwayMessage:       me.AwayMessage,
 	}
 }
 
-// SubmitProfileModal applies nickname, description, and away changes to the active session.
+// SubmitProfileModal sends only changed profile, away and commander fields.
 func (s *AppStore) SubmitProfileModal() {
 	if draft := s.ProfileModal.Avatar; draft != nil && (!s.currentDraft(draft) || draft.Pending()) {
 		return
@@ -835,31 +838,47 @@ func (s *AppStore) SubmitProfileModal() {
 	desc := s.ProfileModal.Description
 	away := s.ProfileModal.Away
 	awayMsg := s.ProfileModal.AwayMessage
-	prevMe, _ := s.OwnClient()
+	prevMe, ok := s.OwnClient()
+	if !ok || !s.IsConnected() {
+		return
+	}
 	prevAway := prevMe.IsAway
 	sessID := s.ActiveSessionID
+	session := s.Session()
+	commander := s.ProfileModal.ChannelCommander
+	changeCommander := commander != s.ProfileModal.originalCommander && commander != prevMe.IsChannelCommander
+	// In particular, toggling commander must not require permission to edit
+	// the client description, or rewrite the user's nickname or away status.
+	profile := service.UpdateProfileReq{SessionID: sessID}
+	if nick != prevMe.Name {
+		profile.Nickname = &nick
+	}
+	if desc != prevMe.Description {
+		profile.Description = &desc
+	}
 	s.ProfileModal.Open = false
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		if _, err := s.App.Connection.UpdateProfile(ctx, service.UpdateProfileReq{
-			SessionID:   sessID,
-			Nickname:    &nick,
-			Description: &desc,
-		}); err != nil {
-			s.DispatchUI(func() { s.PushErrorToast(err) })
-			return
+		var err error
+		if profile.Nickname != nil || profile.Description != nil {
+			_, err = s.App.Connection.UpdateProfile(ctx, profile)
 		}
-		if _, err := s.App.Connection.SetAway(ctx, service.SetAwayReq{
-			SessionID: sessID,
-			Away:      away,
-			Message:   awayMsg,
-		}); err != nil {
-			s.DispatchUI(func() { s.PushErrorToast(err) })
-			return
+		if err == nil && (away != prevAway || (away && awayMsg != prevMe.AwayMessage)) {
+			_, err = s.App.Connection.SetAway(ctx, service.SetAwayReq{SessionID: sessID, Away: away, Message: awayMsg})
+		}
+		if err == nil && changeCommander {
+			_, err = s.App.Connection.SetChannelCommander(ctx, service.SetChannelCommanderReq{SessionID: sessID, Enabled: commander})
 		}
 		s.DispatchUI(func() {
+			if s.ActiveSessionID != sessID || s.Session() != session || !s.IsConnected() {
+				return
+			}
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
 			if away != prevAway {
 				if away {
 					s.PlayCue(sounds.CueAwayActivated)
@@ -1389,6 +1408,8 @@ func (s *AppStore) OpenCreateChannelModal(parent *service.ChannelDTO) {
 		st.ParentID = parent.ID
 		st.ParentName = parent.Name
 	}
+	st.SessionID = s.ActiveSessionID
+	st.initial = new(st)
 	s.ChannelEditorModal = st
 }
 
@@ -1403,7 +1424,7 @@ func (s *AppStore) OpenEditChannelModal(ch service.ChannelDTO) {
 		codec = "opus_music"
 	}
 	maxStr := ""
-	if ch.MaxClients != "" && ch.MaxClients != "-1" && ch.MaxClients != "unlimited" {
+	if ch.MaxClients != "" && ch.MaxClients != "-1" && !strings.EqualFold(ch.MaxClients, "unlimited") {
 		maxStr = ch.MaxClients
 	}
 	desc := ch.Description
@@ -1411,19 +1432,23 @@ func (s *AppStore) OpenEditChannelModal(ch service.ChannelDTO) {
 	if sess.ChannelDetail != nil && sess.ChannelDetail.Channel.ID == ch.ID && sess.ChannelDetail.Channel.Description != "" {
 		desc = sess.ChannelDetail.Channel.Description
 	}
-	s.ChannelEditorModal = ChannelEditorModalState{
-		Open:          true,
-		Editing:       true,
-		ChannelID:     ch.ID,
-		Name:          ch.Name,
-		Topic:         ch.Topic,
-		Description:   desc,
-		HasPassword:   ch.HasPassword,
-		ChannelType:   chType,
-		Codec:         codec,
-		Quality:       float64(ch.CodecQuality),
-		MaxClientsStr: maxStr,
+	st := ChannelEditorModalState{
+		SessionID:           s.ActiveSessionID,
+		ChannelAdvancedForm: channelAdvancedForm(ch),
+		Open:                true,
+		Editing:             true,
+		ChannelID:           ch.ID,
+		Name:                ch.Name,
+		Topic:               ch.Topic,
+		Description:         desc,
+		HasPassword:         ch.HasPassword,
+		ChannelType:         chType,
+		Codec:               codec,
+		Quality:             float64(ch.CodecQuality),
+		MaxClientsStr:       maxStr,
 	}
+	st.initial = new(st)
+	s.ChannelEditorModal = st
 }
 
 // SubmitChannelEditorModal validates and executes channel create or edit.
@@ -1432,37 +1457,18 @@ func (s *AppStore) SubmitChannelEditorModal() {
 	if m.Submitting || !s.IsConnected() {
 		return
 	}
-	name := strings.TrimSpace(m.Name)
-	if name == "" {
-		m.Error = "频道名称不能为空"
+	if m.SessionID != s.ActiveSessionID {
+		m.Error = "服务器已切换，请重新打开频道编辑器"
 		return
 	}
-	maxVal := int32(-1)
-	if rawMax := strings.TrimSpace(m.MaxClientsStr); rawMax != "" {
-		parsed, err := strconv.ParseInt(rawMax, 10, 32)
-		if err != nil || parsed < -1 {
-			m.Error = "人数上限请填写非负整数（留空为不限）"
-			return
-		}
-		maxVal = int32(parsed)
+	req, err := m.channelChanges()
+	if err != nil {
+		m.Error = err.Error()
+		return
 	}
-	qVal := int(m.Quality + 0.5)
-	if qVal < 0 {
-		qVal = 0
-	} else if qVal > 10 {
-		qVal = 10
-	}
-	quality := uint8(qVal)
-	sessID := s.ActiveSessionID
-	editing := m.Editing
-	chID := m.ChannelID
-	parentID := m.ParentID
-	topic := m.Topic
-	desc := m.Description
-	pw := m.Password
-	clearPw := m.ClearPassword
-	chType := m.ChannelType
-	codec := m.Codec
+	sessID, initial := m.SessionID, m.initial
+	editing, name := m.Editing, strings.TrimSpace(m.Name)
+	create := m.createRequest(req)
 	m.Submitting = true
 	m.Error = ""
 
@@ -1472,46 +1478,18 @@ func (s *AppStore) SubmitChannelEditorModal() {
 		var err error
 		var successMsg string
 		if editing {
-			req := service.EditChannelReq{
-				SessionID:    sessID,
-				ChannelID:    chID,
-				Name:         &name,
-				Topic:        &topic,
-				Description:  &desc,
-				ChannelType:  &chType,
-				Codec:        &codec,
-				CodecQuality: &quality,
-				MaxClients:   &maxVal,
-			}
-			if clearPw {
-				empty := ""
-				req.Password = &empty
-			} else if pw != "" {
-				req.Password = &pw
-			}
 			_, err = s.App.Channel.EditChannel(ctx, req)
 			successMsg = fmt.Sprintf("已更新频道「%s」", name)
 		} else {
-			_, err = s.App.Channel.CreateChannel(ctx, service.CreateChannelReq{
-				SessionID:    sessID,
-				ParentID:     parentID,
-				Name:         name,
-				Topic:        topic,
-				Description:  desc,
-				Password:     pw,
-				ChannelType:  chType,
-				Codec:        codec,
-				CodecQuality: &quality,
-				MaxClients:   &maxVal,
-			})
+			_, err = s.App.Channel.CreateChannel(ctx, create)
 			successMsg = fmt.Sprintf("已创建频道「%s」", name)
 		}
 		s.DispatchUI(func() {
-			sameModal := s.ChannelEditorModal.Editing == editing && s.ChannelEditorModal.ChannelID == chID
+			sameModal := s.ChannelEditorModal.initial == initial && s.ChannelEditorModal.Open
 			if sameModal {
 				s.ChannelEditorModal.Submitting = false
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, service.ErrChannelPartiallyUpdated) {
 				if sameModal {
 					s.ChannelEditorModal.Error = theme.FriendlyError(err)
 				} else {
@@ -1527,8 +1505,14 @@ func (s *AppStore) SubmitChannelEditorModal() {
 					s.AppendActivity(cur, "channel", successMsg)
 				}
 			}
-			s.PushToast(ToastNotice{Title: successMsg, Type: "success"})
-			s.RefreshChannelTree()
+			if err != nil {
+				s.PushToast(ToastNotice{Title: successMsg, Description: "图标或订阅权限未全部保存。" + theme.FriendlyError(err), Type: "warning"})
+			} else {
+				s.PushToast(ToastNotice{Title: successMsg, Type: "success"})
+			}
+			if s.ActiveSessionID == sessID {
+				s.RefreshChannelTree()
+			}
 		})
 	}()
 }
@@ -1957,6 +1941,35 @@ func (s *AppStore) SetInputGain(gainDB float64) {
 			s.DispatchUI(func() { s.Voice = vs })
 		}
 	})
+}
+
+// SetEchoCancellation waits for the settings write before updating the switch.
+// Keep concurrent device, mute and volume updates intact.
+func (s *AppStore) SetEchoCancellation(enabled bool) {
+	if !s.Voice.EchoCancellationSupported || s.EchoCancellationSaving {
+		return
+	}
+	s.EchoCancellationSaving = true
+	id := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetEchoCancellation(context.Background(), service.SetEchoCancellationReq{
+			SessionID: id,
+			Enabled:   &enabled,
+		})
+		s.DispatchUI(func() {
+			s.EchoCancellationSaving = false
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Settings.Audio.EchoCancellation = vs.EchoCancellation
+			if id == s.ActiveSessionID {
+				s.Voice.EchoCancellation = vs.EchoCancellation
+			} else {
+				s.RefreshVoiceStatus()
+			}
+		})
+	}()
 }
 
 // SetSpeechDSP toggles automatic volume leveling.

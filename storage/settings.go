@@ -51,6 +51,7 @@ type AudioSettings struct {
 	NoiseSuppression NoiseSuppressionLevel `json:"noise_suppression"`
 	InputGainDB      float64               `json:"input_gain_db"`
 	SpeechDSPEnabled bool                  `json:"speech_dsp_enabled"`
+	EchoCancellation bool                  `json:"echo_cancellation"`
 	MasterVolume     float64               `json:"master_volume"`
 	UserVolumes      map[string]float64    `json:"user_volumes,omitempty"`
 }
@@ -114,6 +115,7 @@ func DefaultSettings() Settings {
 			NoiseSuppression: defaultNoiseSuppression(),
 			InputGainDB:      0.0,
 			SpeechDSPEnabled: false,
+			EchoCancellation: false,
 			MasterVolume:     1.0,
 			UserVolumes:      map[string]float64{},
 		},
