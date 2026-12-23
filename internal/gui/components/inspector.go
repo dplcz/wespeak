@@ -328,7 +328,12 @@ func renderChannelInspector(c *ui.Context, st *store.AppStore, p *theme.Palette,
 	}
 	if strings.TrimSpace(desc) != "" {
 		inspectorCard(c, p, "频道说明", func() {
-			ui.Text(c, desc).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+			BBCodeText(c, st, p, desc, BBCodeOptions{
+				FontSize:  12.5,
+				TextColor: p.TextSecondary,
+				MaxImgW:   240,
+				MaxImgH:   180,
+			})
 		})
 	}
 
@@ -452,12 +457,22 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 
 	if strings.TrimSpace(srv.WelcomeMessage) != "" {
 		inspectorCard(c, p, "欢迎消息", func() {
-			ui.Text(c, srv.WelcomeMessage).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+			BBCodeText(c, st, p, srv.WelcomeMessage, BBCodeOptions{
+				FontSize:  12.5,
+				TextColor: p.TextSecondary,
+				MaxImgW:   240,
+				MaxImgH:   180,
+			})
 		})
 	}
 	if strings.TrimSpace(srv.HostMessage) != "" {
 		inspectorCard(c, p, "服务器公告", func() {
-			ui.Text(c, srv.HostMessage).FontSize(12.5).TextColor(p.TextSecondary).Selectable()
+			BBCodeText(c, st, p, srv.HostMessage, BBCodeOptions{
+				FontSize:  12.5,
+				TextColor: p.TextSecondary,
+				MaxImgW:   240,
+				MaxImgH:   180,
+			})
 		})
 	}
 }
