@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -130,6 +131,7 @@ type SessionState struct {
 	Talkers       map[uint16]TalkerState
 	avatars       *avatarCache
 	icons         *iconCache
+	remoteImages  *remoteImageCache
 
 	// Channel tree UI state
 	ChannelFilter     string
@@ -621,6 +623,9 @@ type AppStore struct {
 	inspectMu     sync.Mutex
 	inspectCancel context.CancelFunc
 
+	// Optional HTTP client override used by store unit tests (loopback-allowed only when non-nil).
+	bbcodeImageClient *http.Client
+
 	// Async preference persistence tracking (prevents concurrent .tmp races and stale overwrites)
 	savePrefsMu  sync.Mutex
 	savePrefsWG  sync.WaitGroup
@@ -728,6 +733,7 @@ func (s *AppStore) resetSessionOperations(sessionID string) {
 	if sess := s.Sessions[sessionID]; sess != nil {
 		sess.clearAvatars()
 		sess.clearIcons()
+		sess.clearRemoteImages()
 	}
 	if d := s.ProfileModal.Avatar; d != nil && d.sessionID == sessionID {
 		s.ProfileModal = ProfileModalState{}
@@ -893,6 +899,7 @@ func (s *AppStore) removeSessionTab(sessionID string) {
 	if sess := s.Sessions[sessionID]; sess != nil {
 		sess.clearAvatars()
 		sess.clearIcons()
+		sess.clearRemoteImages()
 	}
 	delete(s.Sessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {

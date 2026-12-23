@@ -323,7 +323,16 @@ func renderChatRow(c *ui.Context, st *store.AppStore, p *theme.Palette, msg stor
 						ui.Text(c, msg.At.Format("15:04")).FontSize(11).TextColor(p.TextMuted).FontFeatures("tnum")
 					})
 					if msg.Text != "" {
-						ui.Text(c, msg.Text).FontSize(13).TextColor(p.TextSecondary).Selectable()
+						maxImgW := float32(320)
+						if st.PhoneMode {
+							maxImgW = 220
+						}
+						BBCodeText(c, st, p, msg.Text, BBCodeOptions{
+							FontSize:  13,
+							TextColor: p.TextSecondary,
+							MaxImgW:   maxImgW,
+							MaxImgH:   200,
+						})
 					}
 				})
 				if ui.Button(c, "回戳").Height(26).Clicked() {
@@ -355,7 +364,16 @@ func renderChatRow(c *ui.Context, st *store.AppStore, p *theme.Palette, msg stor
 					ui.Text(c, msg.At.Format("15:04")).FontSize(11).TextColor(p.TextMuted).FontFeatures("tnum").SingleLine()
 				})
 			}
-			ui.Text(c, msg.Text).FontSize(13.5).TextColor(p.Text).Selectable()
+			maxImgW := float32(360)
+			if st.PhoneMode {
+				maxImgW = 240
+			}
+			BBCodeText(c, st, p, msg.Text, BBCodeOptions{
+				FontSize:  13.5,
+				TextColor: p.Text,
+				MaxImgW:   maxImgW,
+				MaxImgH:   240,
+			})
 		})
 	})
 }
