@@ -1,6 +1,7 @@
 package harmony
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"strings"
@@ -15,7 +16,25 @@ import (
 
 type testDevices struct {
 	*ts3mock.AudioDeviceManager
-	closed atomic.Int32
+	closed          atomic.Int32
+	beforePlayback  func()
+	openCapture     func() (audio.CaptureStream, error)
+	captureAttempts atomic.Int32
+}
+
+func (d *testDevices) OpenCapture(cfg audio.StreamConfig) (audio.CaptureStream, error) {
+	d.captureAttempts.Add(1)
+	if d.openCapture != nil {
+		return d.openCapture()
+	}
+	return d.AudioDeviceManager.OpenCapture(cfg)
+}
+
+func (d *testDevices) OpenPlayback(cfg audio.StreamConfig) (audio.PlaybackStream, error) {
+	if d.beforePlayback != nil {
+		d.beforePlayback()
+	}
+	return d.AudioDeviceManager.OpenPlayback(cfg)
 }
 
 func (d *testDevices) Close() error {
@@ -157,12 +176,17 @@ func TestStopWhilePolling(t *testing.T) {
 	defer srv.Close()
 	devices := &testDevices{AudioDeviceManager: ts3mock.NewAudioDeviceManager()}
 	c := New(func(bool) (audio.DeviceManager, error) { return devices, nil })
+	stale := c.Epoch()
+	c.Call(`{"op":"stop"}`)
 	live := call(t, c, request{Op: "connect", ConfigDir: t.TempDir(), Address: srv.Addr(), Nickname: "WeSpeak", Microphone: true})
 	if !live.OK {
 		t.Fatalf("connect: %+v", live)
 	}
 	poll := encode(request{Op: "state", SessionID: live.SessionID})
 	epoch := c.Epoch()
+	if decode(t, c.CallAt(`{"op":"stop"}`, stale)).OK || c.Epoch() != epoch || !decode(t, c.CallAt(poll, epoch)).Connected {
+		t.Fatal("stale stop affected a replacement session")
+	}
 	result := make(chan string, 4)
 	for range cap(result) {
 		go func() { result <- c.CallAt(poll, epoch) }()
@@ -175,6 +199,120 @@ func TestStopWhilePolling(t *testing.T) {
 	waitIdle(t, c)
 	if got := decode(t, c.CallAt(poll, epoch)); got.OK || got.Connected || devices.closed.Load() != 1 {
 		t.Fatalf("stale poll: %+v, closes: %d", got, devices.closed.Load())
+	}
+}
+
+func TestCapturePermissionRevokedDuringConnect(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+	devices := &testDevices{
+		AudioDeviceManager: ts3mock.NewAudioDeviceManager(),
+		openCapture:        func() (audio.CaptureStream, error) { return nil, audio.ErrMicrophonePermission },
+	}
+	c := New(func(bool) (audio.DeviceManager, error) { return devices, nil })
+	defer func() {
+		c.Call(`{"op":"stop"}`)
+		waitIdle(t, c)
+	}()
+	live := call(t, c, request{Op: "connect", ConfigDir: t.TempDir(), Address: srv.Addr(), Nickname: "WeSpeak", Microphone: true})
+	if !live.OK || !live.Connected || !live.Output || !live.InputMuted || live.Microphone || devices.captureAttempts.Load() != 1 {
+		t.Fatalf("permission failure should preserve playback: %+v", live)
+	}
+	unmute := false
+	if got := call(t, c, request{Op: "mute", SessionID: live.SessionID, Muted: &unmute}); got.OK || !got.Connected || !got.InputMuted {
+		t.Fatalf("unmuted without hardware: %+v", got)
+	}
+}
+
+// Simulate a hardware callback completing successfully while the mic closes.
+type pendingCapture struct {
+	audio.CaptureStream
+	onRead context.CancelFunc
+	closed chan struct{}
+	closes atomic.Int32
+}
+
+func (p *pendingCapture) ReadFrame(ctx context.Context, dst []float32) error {
+	p.onRead()
+	select {
+	case <-p.closed:
+		dst[0] = 1
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *pendingCapture) Close() error {
+	if p.closes.Add(1) == 1 {
+		close(p.closed)
+	}
+	return nil
+}
+
+func TestStopDuringCaptureOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mic := &pendingCapture{closed: make(chan struct{})}
+	devices := &testDevices{openCapture: func() (audio.CaptureStream, error) {
+		cancel()
+		return mic, nil
+	}}
+	d := &foregroundDevices{ctx: ctx, DeviceManager: devices}
+	stream, err := d.OpenCapture(audio.StreamConfig{})
+	if err != context.Canceled || stream != nil || mic.closes.Load() != 1 {
+		t.Fatalf("canceled open: stream=%v, err=%v, closes=%d", stream, err, mic.closes.Load())
+	}
+}
+
+func TestStopDiscardsInFlightCapture(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mic := &pendingCapture{onRead: cancel, closed: make(chan struct{})}
+	devices := &testDevices{openCapture: func() (audio.CaptureStream, error) { return mic, nil }}
+	d := &foregroundDevices{ctx: ctx, DeviceManager: devices}
+	stream, err := d.OpenCapture(audio.StreamConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The engine's capture context is independent of the session.
+	readCtx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := stream.ReadFrame(readCtx, make([]float32, 1)); err != audio.ErrStreamClosed || mic.closes.Load() != 1 {
+		t.Fatalf("late frame: err=%v, closes=%d", err, mic.closes.Load())
+	}
+	_ = stream.Close()
+	if mic.closes.Load() != 1 {
+		t.Fatal("service teardown closed the microphone again")
+	}
+}
+
+func TestStopDuringPlaybackOpenSkipsMicrophone(t *testing.T) {
+	srv := ts3mock.Start(t)
+	defer srv.Close()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	devices := &testDevices{
+		AudioDeviceManager: ts3mock.NewAudioDeviceManager(),
+		beforePlayback: func() {
+			close(entered)
+			<-resume
+		},
+	}
+	c := New(func(bool) (audio.DeviceManager, error) { return devices, nil })
+	req := encode(request{Op: "connect", ConfigDir: t.TempDir(), Address: srv.Addr(), Nickname: "WeSpeak", Microphone: true})
+	result := make(chan string, 1)
+	go func() { result <- c.Call(req) }()
+	select {
+	case <-entered:
+	case <-time.After(4 * time.Second):
+		close(resume)
+		t.Fatal("playback did not open")
+	}
+	c.Call(`{"op":"stop"}`)
+	close(resume)
+	waitIdle(t, c)
+	if got := decode(t, <-result); got.OK || got.Connected || devices.closed.Load() != 1 || devices.captureAttempts.Load() != 0 {
+		t.Fatalf("canceled connect: %+v, closed=%d, mic attempts=%d", got, devices.closed.Load(), devices.captureAttempts.Load())
 	}
 }
 

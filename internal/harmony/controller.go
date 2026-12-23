@@ -112,6 +112,10 @@ func (c *Controller) CallAt(raw string, epoch uint64) string {
 
 func (c *Controller) handle(req request, epoch uint64) response {
 	c.mu.Lock()
+	if epoch != c.epoch {
+		c.mu.Unlock()
+		return response{Error: "操作已取消"}
+	}
 	s := c.current
 	if req.Op == "stop" {
 		c.epoch++
@@ -121,10 +125,6 @@ func (c *Controller) handle(req request, epoch uint64) response {
 		}
 		c.mu.Unlock()
 		return response{}
-	}
-	if epoch != c.epoch {
-		c.mu.Unlock()
-		return response{Error: "操作已取消"}
 	}
 	if req.Op == "connect" {
 		if s != nil {
@@ -218,7 +218,8 @@ func (c *Controller) connect(s *session, req request) string {
 		return "操作已取消"
 	}
 	s.app, err = service.NewApp(service.AppOptions{
-		ConfigDir: req.ConfigDir, DeviceManager: s.devices, DisableCapture: !req.Microphone,
+		ConfigDir: req.ConfigDir, DisableCapture: !req.Microphone,
+		DeviceManager: &foregroundDevices{DeviceManager: s.devices, ctx: s.ctx},
 	})
 	if err != nil {
 		return "无法打开应用数据目录"
@@ -239,6 +240,67 @@ func (c *Controller) connect(s *session, req request) string {
 		AutoReconnect: &off, DebugPackets: &off,
 	})
 	return friendly(err, "连接失败，请检查地址和网络")
+}
+
+// Engine.Start opens playback and capture independently of the connect
+// context. A stop may arrive during either native call, while release is
+// still waiting for the session lock.
+type foregroundDevices struct {
+	audio.DeviceManager
+	ctx context.Context
+}
+
+func (d *foregroundDevices) OpenPlayback(cfg audio.StreamConfig) (audio.PlaybackStream, error) {
+	if err := d.ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := d.DeviceManager.OpenPlayback(cfg)
+	if err == nil && d.ctx.Err() != nil {
+		_ = out.Close()
+		return nil, d.ctx.Err()
+	}
+	return out, err
+}
+
+func (d *foregroundDevices) OpenCapture(cfg audio.StreamConfig) (audio.CaptureStream, error) {
+	if err := d.ctx.Err(); err != nil {
+		return nil, err
+	}
+	in, err := d.DeviceManager.OpenCapture(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.ctx.Err(); err != nil {
+		_ = in.Close()
+		return nil, err
+	}
+	// Release the mic even if a network operation delays QuickDisconnect.
+	closeMic := sync.OnceValue(in.Close)
+	stop := context.AfterFunc(d.ctx, func() { _ = closeMic() })
+	return &foregroundCapture{CaptureStream: in, ctx: d.ctx, close: func() error {
+		stop()
+		return closeMic()
+	}}, nil
+}
+
+type foregroundCapture struct {
+	audio.CaptureStream
+	ctx   context.Context
+	close func() error
+}
+
+func (s *foregroundCapture) Close() error { return s.close() }
+
+func (s *foregroundCapture) ReadFrame(ctx context.Context, dst []float32) error {
+	if s.ctx.Err() != nil {
+		return audio.ErrStreamClosed
+	}
+	err := s.CaptureStream.ReadFrame(ctx, dst)
+	// Discard in-flight PCM and suppress the engine's device recovery loop.
+	if s.ctx.Err() != nil {
+		return audio.ErrStreamClosed
+	}
+	return err
 }
 
 func (s *session) apply(req request) string {
