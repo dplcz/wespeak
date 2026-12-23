@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ts3client/protocol"
@@ -25,16 +26,16 @@ type Sender interface {
 // EngineConfig configures a voice.Engine coordinating audio hardware, Opus codec, jitter buffer/mixer,
 // VAD/PTT/Whisper transmission, and talking-state tracking.
 type EngineConfig struct {
-	Settings       storage.AudioSettings
-	DeviceManager  audio.DeviceManager // Nil uses audio.NewDeviceManager() lazily
-	EnableCapture           *bool // Nil defaults to true
-	EnablePlayback          *bool // Nil defaults to true
-	DisableNoiseSuppression bool  // When true, disables pure-Go RNNoise neural noise suppression regardless of Settings
-	DisableSpeechDSP        bool  // When true, disables built-in TX AGC and downward speech leveling
+	Settings                storage.AudioSettings
+	DeviceManager           audio.DeviceManager // Nil uses audio.NewDeviceManager() lazily
+	EnableCapture           *bool               // Nil defaults to true
+	EnablePlayback          *bool               // Nil defaults to true
+	DisableNoiseSuppression bool                // When true, disables pure-Go RNNoise neural noise suppression regardless of Settings
+	DisableSpeechDSP        bool                // When true, disables built-in TX AGC and downward speech leveling
 	UIDResolver             func(protocol.ClientId) string
-	TalkTimeout    time.Duration // Default 300ms
-	LevelInterval  time.Duration // Throttled AudioLevel event cadence (default 50ms = 20Hz)
-	Logger         *log.Logger
+	TalkTimeout             time.Duration // Default 300ms
+	LevelInterval           time.Duration // Throttled AudioLevel event cadence (default 50ms = 20Hz)
+	Logger                  *log.Logger
 
 	OnTalkingChanged  func(clientID protocol.ClientId, talking, whispering bool)
 	OnAudioLevel      func(level pipeline.AudioLevel)
@@ -44,34 +45,35 @@ type EngineConfig struct {
 
 // EngineStatus is a concurrency-safe snapshot of the voice engine's runtime state.
 type EngineStatus struct {
-	Running           bool                  `json:"running"`
-	InputHardware     bool                  `json:"inputHardware"`
-	OutputHardware    bool                  `json:"outputHardware"`
-	InputDevice       audio.DeviceInfo      `json:"inputDevice"`
-	OutputDevice      audio.DeviceInfo      `json:"outputDevice"`
-	CaptureMode       storage.CaptureMode   `json:"captureMode"`
-	VADMode           storage.VADMode       `json:"vadMode"`
-	VADSensitivity    float64               `json:"vadSensitivity"`
-	VADThresholdDB    float64               `json:"vadThresholdDb"`
+	Running           bool                          `json:"running"`
+	InputHardware     bool                          `json:"inputHardware"`
+	OutputHardware    bool                          `json:"outputHardware"`
+	InputDevice       audio.DeviceInfo              `json:"inputDevice"`
+	OutputDevice      audio.DeviceInfo              `json:"outputDevice"`
+	CaptureMode       storage.CaptureMode           `json:"captureMode"`
+	VADMode           storage.VADMode               `json:"vadMode"`
+	VADSensitivity    float64                       `json:"vadSensitivity"`
+	VADThresholdDB    float64                       `json:"vadThresholdDb"`
 	VADHangoverMs     int                           `json:"vadHangoverMs"`
 	NoiseFloorDB      float64                       `json:"noiseFloorDb"`
 	NoiseSuppression  storage.NoiseSuppressionLevel `json:"noiseSuppression"`
 	InputGainDB       float64                       `json:"inputGainDb"`
+	EchoCancellation  bool                          `json:"echoCancellation"`
 	SpeechDSPEnabled  bool                          `json:"speechDspEnabled"`
 	InputMuted        bool                          `json:"inputMuted"`
-	OutputMuted       bool                  `json:"outputMuted"`
-	MasterVolume      float64               `json:"masterVolume"`
-	ChannelCodec      protocol.Codec        `json:"channelCodec"`
-	ChannelQuality    uint8                 `json:"channelQuality"`
-	ChannelEncrypted  bool                  `json:"channelEncrypted"`
-	Talking           bool                  `json:"talking"`
-	Whispering        bool                  `json:"whispering"`
-	WhisperActive     bool                  `json:"whisperActive"`
-	WhisperTarget     *vproto.WhisperTarget `json:"whisperTarget,omitempty"`
-	LastLevel         pipeline.AudioLevel   `json:"lastLevel"`
-	MixerStats        pipeline.MixerStats   `json:"mixerStats"`
-	CaptureOverruns   uint64                `json:"captureOverruns"`
-	PlaybackUnderflow uint64                `json:"playbackUnderflows"`
+	OutputMuted       bool                          `json:"outputMuted"`
+	MasterVolume      float64                       `json:"masterVolume"`
+	ChannelCodec      protocol.Codec                `json:"channelCodec"`
+	ChannelQuality    uint8                         `json:"channelQuality"`
+	ChannelEncrypted  bool                          `json:"channelEncrypted"`
+	Talking           bool                          `json:"talking"`
+	Whispering        bool                          `json:"whispering"`
+	WhisperActive     bool                          `json:"whisperActive"`
+	WhisperTarget     *vproto.WhisperTarget         `json:"whisperTarget,omitempty"`
+	LastLevel         pipeline.AudioLevel           `json:"lastLevel"`
+	MixerStats        pipeline.MixerStats           `json:"mixerStats"`
+	CaptureOverruns   uint64                        `json:"captureOverruns"`
+	PlaybackUnderflow uint64                        `json:"playbackUnderflows"`
 }
 
 // Engine orchestrates real-time bidirectional voice capture, encoding, UDP packetization,
@@ -83,6 +85,7 @@ type Engine struct {
 	tx      *pipeline.TXProcessor
 	mixer   *pipeline.Mixer
 	tracker *vproto.TalkTracker
+	echo    atomic.Pointer[pipeline.EchoCanceller]
 
 	mu               sync.Mutex
 	devMgr           audio.DeviceManager
@@ -201,7 +204,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		mixer.SetMasterVolume(0)
 	}
 
-	return &Engine{
+	e := &Engine{
 		cfg:             cfg,
 		logger:          logger,
 		dsp:             dsp,
@@ -219,6 +222,8 @@ func NewEngine(cfg EngineConfig) *Engine {
 		channelQuality:  codec.DefaultQuality,
 		txWireBuf:       make([]byte, 512),
 	}
+	e.SetEchoCancellation(settings.EchoCancellation)
+	return e
 }
 
 // AttachSession binds the active transport sender and assigned own ClientID.
@@ -251,6 +256,7 @@ func (e *Engine) DetachSession(flushEOS bool) {
 		e.emitTalkingChanged(ch.ClientID, false, false)
 	}
 	e.mixer.Reset()
+	e.resetEcho()
 }
 
 // SetHardwareEnabled updates whether capture and playback hardware should be opened by Start.
@@ -377,6 +383,7 @@ func (e *Engine) SetChannelAudio(c protocol.Codec, quality uint8, encrypted bool
 			e.emitTalkingChanged(ch.ClientID, false, false)
 		}
 		e.mixer.Reset()
+		e.resetEcho()
 	}
 
 	e.mu.Lock()
@@ -658,6 +665,7 @@ func (e *Engine) ApplyAudioSettings(cfg storage.AudioSettings) error {
 		nsLevel = storage.NoiseSuppressionOff
 	}
 	_ = e.SetNoiseSuppression(nsLevel)
+	e.SetEchoCancellation(cfg.EchoCancellation)
 	e.SetInputGainDB(cfg.InputGainDB)
 	e.SetSpeechDSP(cfg.SpeechDSPEnabled && !e.cfg.DisableSpeechDSP)
 	e.SetMasterVolume(cfg.MasterVolume)
@@ -735,6 +743,7 @@ func (e *Engine) Status() EngineStatus {
 		VADHangoverMs:     int(txHang / time.Millisecond),
 		NoiseFloorDB:      e.tx.NoiseFloorDB(),
 		NoiseSuppression:  e.NoiseSuppression(),
+		EchoCancellation:  e.EchoCancellation(),
 		InputGainDB:       e.InputGainDB(),
 		SpeechDSPEnabled:  e.SpeechDSPEnabled(),
 		InputMuted:        inMuted,
@@ -825,6 +834,7 @@ func (e *Engine) openCaptureInternal(stopCh <-chan struct{}, deviceID string, ch
 		e.dsp.Reset()
 	}
 	e.tx.ResetNoiseEstimate()
+	e.resetEcho()
 
 	go e.captureLoop(capCtx, stream, doneCh)
 	e.emitDeviceEvent(audio.DeviceKindCapture, stream.Device(), nil)
@@ -922,6 +932,7 @@ func (e *Engine) closePlaybackInternal(stopCh <-chan struct{}) uint64 {
 	stream := e.playback
 	e.playback = nil
 	e.outputHW = false
+	e.resetEcho()
 	e.playMu.Unlock()
 	if stream != nil {
 		_ = stream.Close()
@@ -960,6 +971,11 @@ func (e *Engine) captureLoop(ctx context.Context, stream audio.CaptureStream, do
 			return
 		}
 
+		// Use the unmodified capture signal, before noise suppression, gain,
+		// and the voice gate. Synthetic TX frames are not microphone input.
+		if aec := e.echo.Load(); aec != nil {
+			aec.ProcessCapture(frameBuf, chans)
+		}
 		if err := e.processAndSendTXFrame(frameBuf, chans, time.Now()); err != nil {
 			e.logger.Printf("[voice] TX frame error: %v", err)
 		}
@@ -990,6 +1006,7 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 			// 3. Write to playback stream if open.
 			e.playMu.Lock()
 			pb := e.playback
+			aec := e.echo.Load()
 			e.playMu.Unlock()
 			if pb == nil {
 				continue
@@ -1002,6 +1019,10 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 				e.closePlaybackInternal(stopCh)
 				e.reportHardwareIfChanged(false)
 				e.scheduleRecovery(audio.DeviceKindPlayback)
+			} else if aec != nil {
+				// Reference only accepted, post-volume playback, including
+				// silence. A failed or missing device cannot produce echo.
+				aec.PushPlayback(stereoBuf, 2)
 			}
 		}
 	}

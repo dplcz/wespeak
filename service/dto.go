@@ -893,6 +893,9 @@ type VoiceStatusDTO struct {
 	WhisperTarget      *WhisperTargetDTO `json:"whisperTarget,omitempty"`
 	LastLevel          AudioLevelDTO     `json:"lastLevel"`
 	VoiceRX            VoiceRXStatsDTO   `json:"voiceRx"`
+
+	EchoCancellation          bool `json:"echoCancellation"`
+	EchoCancellationSupported bool `json:"echoCancellationSupported"`
 }
 
 // GetVoiceStatusReq queries current voice engine status.
@@ -949,6 +952,14 @@ type SetInputGainReq struct {
 
 // SetSpeechDSPReq enables or disables TX upward/downward AGC (toggles when Enabled == nil).
 type SetSpeechDSPReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Enabled   *bool  `json:"enabled,omitempty"`
+	Persist   *bool  `json:"persist,omitempty"`
+}
+
+// SetEchoCancellationReq controls desktop software echo cancellation.
+// A nil Enabled toggles the current value. Persist defaults to true.
+type SetEchoCancellationReq struct {
 	SessionID string `json:"sessionId,omitempty"`
 	Enabled   *bool  `json:"enabled,omitempty"`
 	Persist   *bool  `json:"persist,omitempty"`
@@ -1231,6 +1242,7 @@ type AudioSettingsDTO struct {
 	NoiseSuppression string             `json:"noiseSuppression"`
 	InputGainDB      float64            `json:"inputGainDb"`
 	SpeechDSPEnabled bool               `json:"speechDspEnabled"`
+	EchoCancellation bool               `json:"echoCancellation"`
 	MasterVolume     float64            `json:"masterVolume"`
 	UserVolumes      map[string]float64 `json:"userVolumes"`
 }

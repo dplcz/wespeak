@@ -308,6 +308,19 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					}
 				})
 
+				if vs.EchoCancellationSupported {
+					enabled := vs.EchoCancellation
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+							ui.Text(c, "回声消除").FontSize(13).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, "用扬声器通话时，减少对方听到的回声。戴耳机时可关闭。").FontSize(12).TextColor(p.TextMuted)
+						})
+						if ui.Switch(c.Key("echo-cancellation"), &enabled).Label("回声消除开关").Shrink(0).Disabled(st.EchoCancellationSaving).Changed() {
+							st.SetEchoCancellation(enabled)
+						}
+					})
+				}
+
 				// Mic input gain
 				gain := vs.InputGainDB
 				ui.Column(c).Gap(4).Children(func() {
