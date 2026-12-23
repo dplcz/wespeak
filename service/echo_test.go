@@ -13,6 +13,11 @@ import (
 func TestEchoCancellationSettings(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
+	// Existing profiles have no echo_cancellation key.
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"audio":{"master_volume":0.75}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	app, err := NewApp(AppOptions{ConfigDir: dir, DeviceManager: ts3mock.NewAudioDeviceManager()})
 	if err != nil {
 		t.Fatal(err)
@@ -51,8 +56,11 @@ func TestEchoCancellationSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, true)
+	if cfg, err := app.store.Settings.Load(); err != nil || cfg.Audio.MasterVolume != 0.75 {
+		t.Fatalf("changing AEC damaged existing preferences: %v", err)
+	}
 	srv := ts3mock.Start(t)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	conn, err := app.Connection.Connect(ctx, ConnectReq{Address: srv.Addr(), Nickname: "Desktop", NoAudio: true})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +99,7 @@ func TestEchoCancellationSettings(t *testing.T) {
 	}
 	check(false, false)
 	// A failed settings update must leave the active call unchanged.
-	if err = os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{"), 0600); err != nil {
+	if err = os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = app.Voice.SetEchoCancellation(ctx, SetEchoCancellationReq{Enabled: boolPtr(true)}); err == nil {
