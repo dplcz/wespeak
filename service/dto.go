@@ -178,6 +178,7 @@ type ServerSummaryDTO struct {
 	NeededSecurityLevel *uint8  `json:"neededSecurityLevel,omitempty"`
 	HasPassword         *bool   `json:"hasPassword,omitempty"`
 	AskForPrivilegekey  bool    `json:"askForPrivilegekey,omitempty"`
+	IconID              uint32  `json:"iconId"`
 }
 
 // UsePrivilegeKeyReq redeems a privilege key (token) on an active server session.
@@ -730,6 +731,15 @@ type DeleteChannelReq struct {
 	ChannelID   uint64 `json:"channelId,omitempty"`
 	ChannelName string `json:"channelName,omitempty"`
 	Force       bool   `json:"force,omitempty"`
+}
+
+// MoveChannelReq reparents and/or reorders an existing channel.
+// OrderID is the preceding sibling channel ID under ParentID (0 moves it to the top).
+type MoveChannelReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	ChannelID uint64 `json:"channelId"`
+	ParentID  uint64 `json:"parentId"`
+	OrderID   uint64 `json:"orderId"`
 }
 
 // --- Chat DTOs ---

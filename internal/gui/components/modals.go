@@ -21,6 +21,7 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	moveClientModal(c, st)
 	channelEditorModal(c, st)
 	channelDeleteModal(c, st)
+	moveChannelModal(c, st)
 	clientGroupsModal(c, st)
 	privilegeKeysModal(c, st)
 	serverEditModal(c, st)
@@ -567,6 +568,100 @@ func channelDeleteModal(c *ui.Context, st *store.AppStore) {
 				}
 				if ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() {
 					st.SubmitDeleteChannelModal()
+				}
+			})
+		})
+	})
+}
+
+func moveChannelModal(c *ui.Context, st *store.AppStore) {
+	p := st.PaletteTokens()
+	m := &st.MoveChannelModal
+	sess := st.Session()
+	ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 400, 12, func() {
+			ui.Text(c, "移动与排序频道 · "+m.ChannelName).FontSize(16).Bold()
+
+			parents := sess.ChannelParentChoices(m.ChannelID)
+			parentLabels := make([]string, len(parents))
+			parentSel := ""
+			for i, ch := range parents {
+				parentLabels[i] = ch.Label
+				if ch.ID == m.ParentID {
+					parentSel = ch.Label
+				}
+			}
+			if parentSel == "" && len(parents) > 0 {
+				parentSel = parents[0].Label
+				m.ParentID = parents[0].ID
+			}
+			labeledField(c, p, "目标上级频道", func() {
+				if ui.Select(c, &parentSel, parentLabels).WidthPercent(100).Changed() {
+					for i, label := range parentLabels {
+						if label == parentSel {
+							if m.ParentID != parents[i].ID {
+								m.ParentID = parents[i].ID
+								// Default new position to the end of the chosen parent's children.
+								m.OrderID = 0
+								for _, sib := range sess.ChannelSiblings(m.ParentID) {
+									if sib.ID != m.ChannelID {
+										m.OrderID = sib.ID
+									}
+								}
+							}
+							break
+						}
+					}
+				}
+			})
+
+			siblings := sess.ChannelSiblings(m.ParentID)
+			orderIDs := []uint64{0}
+			orderLabels := []string{"排在最前"}
+			for _, sib := range siblings {
+				if sib.ID == m.ChannelID {
+					continue
+				}
+				orderIDs = append(orderIDs, sib.ID)
+				orderLabels = append(orderLabels, "排在「"+sib.Name+"」之后")
+			}
+			orderSel := orderLabels[0]
+			foundOrder := false
+			for i, id := range orderIDs {
+				if id == m.OrderID {
+					orderSel = orderLabels[i]
+					foundOrder = true
+					break
+				}
+			}
+			if !foundOrder {
+				m.OrderID = 0
+			}
+			labeledField(c, p, "同级排序位置", func() {
+				if ui.Select(c, &orderSel, orderLabels).WidthPercent(100).Changed() {
+					for i, label := range orderLabels {
+						if label == orderSel {
+							m.OrderID = orderIDs[i]
+							break
+						}
+					}
+				}
+			})
+
+			if m.Error != "" {
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					m.Open = false
+					m.Error = ""
+				}
+				label := "确认移动"
+				if m.Submitting {
+					label = "正在移动…"
+				}
+				if ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() {
+					st.SubmitMoveChannelModal()
 				}
 			})
 		})

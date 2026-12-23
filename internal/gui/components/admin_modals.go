@@ -50,6 +50,11 @@ func clientGroupsModal(c *ui.Context, st *store.AppStore) {
 							}
 							row := ui.Row(c.Key(fmt.Sprintf("sg-%d", g.ID))).AlignItems(ui.Center).Gap(8)
 							row.Children(func() {
+								if bmp := st.IconBitmap(g.IconID); bmp != nil {
+									ui.Image(c, bmp).Size(14, 14).Radius(2).Shrink(0).Label(g.Name + "图标")
+								} else if svg, col, ok := builtinGroupIcon(g.IconID, p); ok {
+									ui.Icon(c, svg).Size(12, 12).TextColor(col).Shrink(0).Label(g.Name + "图标")
+								}
 								cb := ui.Checkbox(c, &has, label).Disabled(m.Busy || !hasClient)
 								if cb.Changed() {
 									st.SetClientServerGroup(g.ID, has)

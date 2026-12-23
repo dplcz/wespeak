@@ -494,6 +494,15 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		sess := s.SessionByID(p.SessionID)
 		sess.ChannelsByID[p.Channel.ID] = p.Channel
 
+	case service.EventChannelMoved:
+		p, ok := ev.Payload.(service.ChannelMovedEvent)
+		if !ok || s.IsSessionClosed(p.SessionID) {
+			return
+		}
+		sess := s.SessionByID(p.SessionID)
+		sess.ChannelsByID[p.Channel.ID] = p.Channel
+		s.AppendActivity(sess, "channel", fmt.Sprintf("频道「%s」位置已调整", p.Channel.Name))
+
 	case service.EventChannelRemoved:
 		p, ok := ev.Payload.(service.ChannelRemovedEvent)
 		if !ok || s.IsSessionClosed(p.SessionID) {

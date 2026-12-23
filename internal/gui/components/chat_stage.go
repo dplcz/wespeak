@@ -78,7 +78,15 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 		Background(p.Base).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 		// Channel name, topic, encryption pill
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-			ui.Icon(c, theme.IconChannel).Size(17, 17).TextColor(p.TextMuted).Shrink(0)
+			if hasCh {
+				if bmp := st.IconBitmap(ch.IconID); bmp != nil {
+					ui.Image(c, bmp).Size(17, 17).Radius(3).Shrink(0).Label(ch.Name + "图标")
+				} else {
+					ui.Icon(c, theme.IconChannel).Size(17, 17).TextColor(p.TextMuted).Shrink(0)
+				}
+			} else {
+				ui.Icon(c, theme.IconChannel).Size(17, 17).TextColor(p.TextMuted).Shrink(0)
+			}
 			ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, chName).FontSize(15).Bold().TextColor(p.Text).SingleLine().MinWidth(0)

@@ -19,6 +19,12 @@ type clientDragPayload struct {
 	SourceChannelID uint64
 }
 
+type channelDragPayload struct {
+	ChannelID   uint64
+	ChannelName string
+	ParentID    uint64
+}
+
 // MenuAction defines a declarative entry in the M7-extensible context menu registry.
 type MenuAction struct {
 	Label     string
@@ -63,6 +69,7 @@ func ChannelTreePane(c *ui.Context, st *store.AppStore) {
 func syncClientDragState(st *store.AppStore, sess *store.SessionState) {
 	if !st.IsConnected() {
 		sess.ClearClientDrag()
+		sess.ClearChannelDrag()
 		return
 	}
 	if sess.MobileMoveClientID != 0 {
@@ -125,6 +132,9 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 		titleCol := ui.Column(c).Gap(2).Grow(1).MinWidth(0)
 		titleCol.Children(func() {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Children(func() {
+				if bmp := st.IconBitmap(srv.IconID); bmp != nil {
+					ui.Image(c, bmp).Size(16, 16).Radius(3).Shrink(0).Label("服务器图标")
+				}
 				ui.Text(c, name).FontSize(14).Bold().TextColor(p.Text).SingleLine().MinWidth(0)
 				if srv.VoiceEncryptionMode != service.VoiceEncryptionForcedOff {
 					ui.Icon(c, theme.IconShield).Size(13, 13).TextColor(p.Encrypted).Tooltip("支持语音加密").Shrink(0)
@@ -280,6 +290,20 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 				return nil
 			}
 			key := outline.Item(rows[0])
+			if strings.HasPrefix(key, "ch:") {
+				ch, ok := chLookup[key]
+				if !ok || ch.ID == 0 {
+					return nil
+				}
+				if latest, exists := sess.ChannelsByID[ch.ID]; exists {
+					ch = latest
+				}
+				return channelDragPayload{
+					ChannelID:   ch.ID,
+					ChannelName: ch.Name,
+					ParentID:    ch.ParentID,
+				}
+			}
 			if !strings.HasPrefix(key, "cl:") {
 				return nil
 			}
@@ -303,7 +327,18 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 			if len(rows) != 1 || rows[0] < 0 || rows[0] >= outline.Rows() {
 				return ""
 			}
-			cl, ok := clLookup[outline.Item(rows[0])]
+			key := outline.Item(rows[0])
+			if strings.HasPrefix(key, "ch:") {
+				ch, ok := chLookup[key]
+				if !ok {
+					return ""
+				}
+				if latest, exists := sess.ChannelsByID[ch.ID]; exists {
+					ch = latest
+				}
+				return fmt.Sprintf("移动频道 %s", ch.Name)
+			}
+			cl, ok := clLookup[key]
 			if !ok {
 				return ""
 			}
@@ -375,6 +410,46 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.SourceChannelID != ch.ID {
 			st.MoveClientToChannel(drag.ClientID, drag.ClientName, ch.ID, ch.Name)
 		}
+		if drag, over := ui.DragOver[channelDragPayload](row); over {
+			if drag.ChannelID != 0 && drag.ChannelID != ch.ID && !sess.IsChannelDescendant(ch.ID, drag.ChannelID) {
+				// Only query PointerPosition while dragging over this row so idle rows never set flagTrackPointer.
+				zone := 0
+				bounds := row.Bounds()
+				if _, py, hasPos := row.PointerPosition(); hasPos && bounds.H > 0 {
+					switch {
+					case py < bounds.H*0.28:
+						zone = -1
+					case py > bounds.H*0.72:
+						zone = 1
+					default:
+						zone = 0
+					}
+				}
+				sess.ChannelDragTargetID = ch.ID
+				sess.ChannelDragZone = zone
+				switch zone {
+				case -1:
+					row.BorderWidth(2, 0, 0, 0).BorderColor(p.Accent)
+				case 1:
+					row.BorderWidth(0, 0, 2, 0).BorderColor(p.Accent)
+				default:
+					row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
+				}
+			}
+		}
+		if drag, dropped := ui.Drop[channelDragPayload](row); dropped {
+			zone := 0
+			if sess.ChannelDragTargetID == ch.ID {
+				zone = sess.ChannelDragZone
+			}
+			sess.ClearChannelDrag()
+			if drag.ChannelID != 0 && drag.ChannelID != ch.ID && !sess.IsChannelDescendant(ch.ID, drag.ChannelID) {
+				targetParentID, targetOrderID := channelDropTarget(sess, ch, zone)
+				if !isNoopChannelMove(sess, drag.ChannelID, targetParentID, targetOrderID) {
+					st.MoveChannel(drag.ChannelID, drag.ChannelName, targetParentID, targetOrderID)
+				}
+			}
+		}
 		row.PopoverMenu(func(m *ui.Menu) {
 			renderMenuActions(m, buildChannelMenuActions(st, ch))
 		})
@@ -398,33 +473,43 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 		st.InspectChannel(ch.ID)
 	}
 	row.Children(func() {
-		// Semantic channel icon
-		icon := theme.IconChannel
-		iconColor := p.TextMuted
-		switch {
-		case ch.HasPassword:
-			icon = theme.IconLock
-			iconColor = p.Away
-		case theme.IsMusicChannel(ch.Codec):
-			icon = theme.IconMusic
-			iconColor = p.Accent
-		case ch.NeededTalkPower > 0:
-			icon = theme.IconHand
-			iconColor = p.Away
-		case ch.IsDefault:
-			icon = theme.IconCheck
-			iconColor = p.Talking
-		case ch.VoiceEncrypted:
-			icon = theme.IconShield
-			iconColor = p.Encrypted
+		// Custom channel icon (FEAT-011) with semantic fallback.
+		hasCustomIcon := false
+		if bmp := st.IconBitmap(ch.IconID); bmp != nil {
+			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Label(ch.Name + "图标")
+			hasCustomIcon = true
+		} else {
+			icon := theme.IconChannel
+			iconColor := p.TextMuted
+			switch {
+			case ch.HasPassword:
+				icon = theme.IconLock
+				iconColor = p.Away
+			case theme.IsMusicChannel(ch.Codec):
+				icon = theme.IconMusic
+				iconColor = p.Accent
+			case ch.NeededTalkPower > 0:
+				icon = theme.IconHand
+				iconColor = p.Away
+			case ch.IsDefault:
+				icon = theme.IconCheck
+				iconColor = p.Talking
+			case ch.VoiceEncrypted:
+				icon = theme.IconShield
+				iconColor = p.Encrypted
+			}
+			ui.Icon(c, icon).Size(14, 14).TextColor(iconColor).Shrink(0)
 		}
-		ui.Icon(c, icon).Size(14, 14).TextColor(iconColor).Shrink(0)
 
 		nameEl := ui.Text(c, ch.Name).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
 		if isCurrent {
 			nameEl.Bold().TextColor(p.Text)
 		} else {
 			nameEl.TextColor(p.TextSecondary)
+		}
+
+		if hasCustomIcon && ch.HasPassword {
+			ui.Icon(c, theme.IconLock).Size(11, 11).TextColor(p.Away).Tooltip("需要密码").Shrink(0)
 		}
 
 		if members > 0 {
@@ -537,8 +622,43 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		if st.HasCustomUserVolume(cl.UID) {
 			ui.Icon(c, theme.IconVolume).Size(11, 11).TextColor(p.Accent).Tooltip("已自定义音量")
 		}
-		groups := sess.ClientServerGroupNames(cl)
-		if len(groups) > 0 {
+		if bmp := st.IconBitmap(cl.IconID); bmp != nil {
+			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip("成员图标").Label(cl.Name + "图标")
+		}
+		type groupIconItem struct {
+			name  string
+			bmp   *ui.Bitmap
+			svg   *ui.SVG
+			color ui.Color
+		}
+		var groupIcons []groupIconItem
+		appendGroupIcon := func(name string, iconID uint32) {
+			if len(groupIcons) >= 3 || iconID == 0 {
+				return
+			}
+			if bmp := st.IconBitmap(iconID); bmp != nil {
+				groupIcons = append(groupIcons, groupIconItem{name: name, bmp: bmp})
+				return
+			}
+			if svg, col, ok := builtinGroupIcon(iconID, p); ok {
+				groupIcons = append(groupIcons, groupIconItem{name: name, svg: svg, color: col})
+			}
+		}
+		for _, g := range sess.ClientServerGroups(cl) {
+			appendGroupIcon(g.Name, g.IconID)
+		}
+		if cg, ok := sess.ClientChannelGroup(cl); ok {
+			appendGroupIcon(cg.Name, cg.IconID)
+		}
+		if len(groupIcons) > 0 {
+			for _, gi := range groupIcons {
+				if gi.bmp != nil {
+					ui.Image(c, gi.bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
+				} else {
+					ui.Icon(c, gi.svg).Size(12, 12).TextColor(gi.color).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
+				}
+			}
+		} else if groups := sess.ClientServerGroupNames(cl); len(groups) > 0 {
 			badge := shortGroupTag(groups[0])
 			if badge != "" {
 				ui.Text(c, badge).FontSize(10).FontWeight(600).TextColor(p.TextMuted).
@@ -673,14 +793,16 @@ func renderContextMenuItems(c *ui.Context, p *theme.Palette, cm ui.MenuParts, ac
 }
 
 func buildChannelMenuActions(st *store.AppStore, ch service.ChannelDTO) []MenuAction {
+	sess := st.Session()
 	subLabel := "显示该频道成员"
 	if ch.Subscribed {
 		subLabel = "收起该频道成员"
 	}
+	_, _, _, canUp, canDown := sess.ChannelMoveNeighbors(ch.ID)
 	return []MenuAction{
 		{
 			Label:    "加入频道",
-			Disabled: ch.ID == st.Session().OwnChannelID,
+			Disabled: ch.ID == sess.OwnChannelID,
 			OnSelect: func() { st.RequestJoinChannel(ch) },
 		},
 		{
@@ -706,6 +828,20 @@ func buildChannelMenuActions(st *store.AppStore, ch service.ChannelDTO) []MenuAc
 			OnSelect: func() { st.OpenEditChannelModal(ch) },
 		},
 		{
+			Label:    "上移频道",
+			Disabled: !canUp,
+			OnSelect: func() { st.MoveChannelStep(ch, -1) },
+		},
+		{
+			Label:    "下移频道",
+			Disabled: !canDown,
+			OnSelect: func() { st.MoveChannelStep(ch, 1) },
+		},
+		{
+			Label:    "移动/排序频道…",
+			OnSelect: func() { st.OpenMoveChannelModal(ch) },
+		},
+		{
 			Label:    "删除频道…",
 			Disabled: ch.IsDefault,
 			OnSelect: func() { st.OpenDeleteChannelModal(ch) },
@@ -722,6 +858,62 @@ func renderMenuActions(m *ui.Menu, actions []MenuAction) {
 		if m.Item(a.Label).Disabled(a.Disabled).Chosen() && a.OnSelect != nil {
 			a.OnSelect()
 		}
+	}
+}
+
+func channelDropTarget(sess *store.SessionState, target service.ChannelDTO, zone int) (parentID, orderID uint64) {
+	if zone == 0 {
+		return target.ID, 0
+	}
+	parentID = target.ParentID
+	if zone > 0 {
+		return parentID, target.ID
+	}
+	siblings := sess.ChannelSiblings(parentID)
+	for i, s := range siblings {
+		if s.ID == target.ID {
+			if i > 0 {
+				return parentID, siblings[i-1].ID
+			}
+			return parentID, 0
+		}
+	}
+	return parentID, 0
+}
+
+func isNoopChannelMove(sess *store.SessionState, channelID, targetParentID, targetOrderID uint64) bool {
+	if targetOrderID == channelID {
+		return true
+	}
+	ch, ok := sess.ChannelsByID[channelID]
+	if !ok || ch.ParentID != targetParentID {
+		return false
+	}
+	var curPrev uint64
+	for i, sib := range sess.ChannelSiblings(ch.ParentID) {
+		if sib.ID == channelID {
+			if i > 0 {
+				curPrev = sess.ChannelSiblings(ch.ParentID)[i-1].ID
+			}
+			break
+		}
+	}
+	return curPrev == targetOrderID
+}
+
+// builtinGroupIcon provides crisp vector fallbacks for standard TS3 reserved group icon IDs (100..600).
+func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, ui.Color, bool) {
+	switch iconID {
+	case 100: // Channel Admin
+		return theme.IconShield, p.Accent, true
+	case 200: // Operator
+		return theme.IconStarFilled, p.Away, true
+	case 300: // Server Admin
+		return theme.IconShield, p.Danger, true
+	case 500, 600: // Voice / Channel Voice
+		return theme.IconMic, p.Talking, true
+	default:
+		return nil, ui.Color{}, false
 	}
 }
 
