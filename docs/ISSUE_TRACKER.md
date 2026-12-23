@@ -76,6 +76,7 @@
 | BUG-003 | `voice` / `service` | `P1` | 取消试麦或切换设备后，迟到完成的旧设备打开请求可能泄露音频流 | `全平台` | `feat/macos-linux-audio-ptt` → `main` | `ba90e6a` (PR #11)<br>`c370c1d` (merge) | `已完成` | 已补充竞态测试并合入 `main` |
 | BUG-004 | `internal/gui/store` / `service` | `P2` | 退出重启后已收藏服务器书签星标显示为空心五角星，再次点击报“名称已存在” | `全平台` | `feat/bookmarks-privilege-keys-avatars` → `main` | `540dcc2` (PR #15)<br>`dadbdb9` (merge)<br>`df588ae`<br>[PR #18](https://github.com/dplcz/wespeak/pull/18)<br>`3814488` (merge) | `已完成` | @whit3mperial [CI](https://github.com/dplcz/wespeak/actions/runs/51026612585) 通过。已模拟重启及域名/IP 切换；同址不同 UID 不匹配；2026-12-23 实机测试通过 |
 | BUG-005 | `internal/gui/store` | `P1` | 同一服务器保存多个频道书签时，取消当前收藏会误删其他书签 | `全平台` | `feat/bookmarks-privilege-keys-avatars` → `main` | `df588ae`<br>[PR #18](https://github.com/dplcz/wespeak/pull/18)<br>`3814488` (merge) | `已完成` | @whit3mperial [CI](https://github.com/dplcz/wespeak/actions/runs/51026612585) 通过。已复现并覆盖同服两条书签被误删，快速连接匹配多条时提示手动选择；2026-12-23 实机测试通过 |
+| BUG-006 | `voice` / `service` / `internal/gui` | `P1` | 同一频道内，另一台电脑的用户没有说话，但其成员发言标识仍亮起，显示正在说话 | `桌面端`（系统待确认） | `-` | `-` | `未完成` | 2026-12-23 用户反馈，待复现。两台电脑进入同一频道，分别观察静默、发言、停说及闭麦后的双方标识。核对发送端语音活动及发包、接收端实际声音与界面状态。静默时不应误亮，停说或闭麦后应熄灭，恢复发言时应正常亮起。 |
 
 ---
 
