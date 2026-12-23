@@ -512,6 +512,8 @@ type AppStore struct {
 	FocusedWhisper    bool
 	holdDone          <-chan struct{}
 
+	EchoCancellationSaving bool
+
 	// Phone Bluetooth audio receiver (A2DP Sink) UI state
 	BluetoothAudio BluetoothAudioUIState
 

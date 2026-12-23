@@ -235,6 +235,7 @@ func toSettingsDTO(s storage.Settings) SettingsDTO {
 			NoiseSuppression: string(s.Audio.NoiseSuppression),
 			InputGainDB:      s.Audio.InputGainDB,
 			SpeechDSPEnabled: s.Audio.SpeechDSPEnabled,
+			EchoCancellation: s.Audio.EchoCancellation && voice.EchoCancellationSupported(),
 			MasterVolume:     s.Audio.MasterVolume,
 			UserVolumes:      uv,
 		},
@@ -272,6 +273,7 @@ func fromSettingsDTO(dto SettingsDTO) storage.Settings {
 			NoiseSuppression: storage.NoiseSuppressionLevel(dto.Audio.NoiseSuppression),
 			InputGainDB:      dto.Audio.InputGainDB,
 			SpeechDSPEnabled: dto.Audio.SpeechDSPEnabled,
+			EchoCancellation: dto.Audio.EchoCancellation && voice.EchoCancellationSupported(),
 			MasterVolume:     dto.Audio.MasterVolume,
 			UserVolumes:      uv,
 		},
@@ -700,6 +702,9 @@ func toVoiceStatusDTO(sessionID string, vs voice.EngineStatus) VoiceStatusDTO {
 		WhisperTarget:      toWhisperTargetDTO(vs.WhisperTarget),
 		LastLevel:          toAudioLevelDTO(vs.LastLevel, vs.VADMode, vs.VADSensitivity, nf),
 		VoiceRX:            toVoiceRXStatsDTO(vs.MixerStats, vs.CaptureOverruns, vs.PlaybackUnderflow),
+
+		EchoCancellation:          vs.EchoCancellation,
+		EchoCancellationSupported: voice.EchoCancellationSupported(),
 	}
 }
 

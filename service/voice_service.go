@@ -9,6 +9,7 @@ import (
 
 	"ts3client/protocol"
 	"ts3client/storage"
+	"ts3client/voice"
 	"ts3client/voice/pipeline"
 	vproto "ts3client/voice/protocol"
 )
@@ -53,6 +54,9 @@ func (s *VoiceService) GetStatus(_ context.Context, req GetVoiceStatusReq) (Voic
 		InputGainDB:        cfg.Audio.InputGainDB,
 		SpeechDSPEnabled:   cfg.Audio.SpeechDSPEnabled,
 		MasterVolume:       cfg.Audio.MasterVolume,
+
+		EchoCancellation:          cfg.Audio.EchoCancellation && voice.EchoCancellationSupported(),
+		EchoCancellationSupported: voice.EchoCancellationSupported(),
 	}, nil
 }
 
@@ -308,6 +312,43 @@ func (s *VoiceService) SetSpeechDSP(ctx context.Context, req SetSpeechDSPReq) (V
 		} else if sess == nil {
 			s.app.syncMicTestSettings(cfg.Audio)
 		}
+	}
+	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
+}
+
+// SetEchoCancellation changes the live voice engine and/or its saved default.
+// Offline mic tests have no remote playback reference to cancel.
+func (s *VoiceService) SetEchoCancellation(ctx context.Context, req SetEchoCancellationReq) (VoiceStatusDTO, error) {
+	sess, err := s.app.currentSession(req.SessionID)
+	if err != nil {
+		return VoiceStatusDTO{}, err
+	}
+	var enabled bool
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	} else if sess != nil {
+		enabled = !sess.cli.Voice().EchoCancellation()
+	} else {
+		current, err := s.GetStatus(ctx, GetVoiceStatusReq{})
+		if err != nil {
+			return VoiceStatusDTO{}, err
+		}
+		enabled = !current.EchoCancellation
+	}
+	if enabled && !voice.EchoCancellationSupported() {
+		return VoiceStatusDTO{}, invalidArg("software echo cancellation is not supported on this platform")
+	}
+	// Do not change the active call if the requested settings write fails.
+	if shouldPersist(req.Persist) {
+		if _, err := s.app.store.Settings.Update(func(cfg *storage.Settings) error {
+			cfg.Audio.EchoCancellation = enabled
+			return nil
+		}); err != nil {
+			return VoiceStatusDTO{}, mapError(err)
+		}
+	}
+	if sess != nil {
+		sess.cli.Voice().SetEchoCancellation(enabled)
 	}
 	return s.GetStatus(ctx, GetVoiceStatusReq{SessionID: req.SessionID})
 }

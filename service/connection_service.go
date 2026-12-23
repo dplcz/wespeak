@@ -15,6 +15,7 @@ import (
 	"ts3client/internal/crypto"
 	"ts3client/protocol"
 	"ts3client/storage"
+	"ts3client/voice"
 )
 
 // ConnectionService manages TS3 session lifecycle, server overview, connection statistics,
@@ -1028,6 +1029,15 @@ func applySettingKeyValue(cfg *storage.Settings, key, val string) error {
 			return invalidArg("parse bool %q: %v", val, err)
 		}
 		cfg.Audio.SpeechDSPEnabled = v
+	case "audio.echo_cancellation", "audio.echocancellation":
+		v, err := strconv.ParseBool(val)
+		if err != nil {
+			return invalidArg("parse bool %q: %v", val, err)
+		}
+		if v && !voice.EchoCancellationSupported() {
+			return invalidArg("software echo cancellation is not supported on this platform")
+		}
+		cfg.Audio.EchoCancellation = v
 	case "audio.master_volume", "audio.mastervolume":
 		v, err := strconv.ParseFloat(val, 64)
 		if err != nil {

@@ -1810,6 +1810,35 @@ func (s *AppStore) SetInputGain(gainDB float64) {
 	})
 }
 
+// SetEchoCancellation waits for the settings write before updating the switch.
+// Keep concurrent device, mute and volume updates intact.
+func (s *AppStore) SetEchoCancellation(enabled bool) {
+	if !s.Voice.EchoCancellationSupported || s.EchoCancellationSaving {
+		return
+	}
+	s.EchoCancellationSaving = true
+	id := s.ActiveSessionID
+	go func() {
+		vs, err := s.App.Voice.SetEchoCancellation(context.Background(), service.SetEchoCancellationReq{
+			SessionID: id,
+			Enabled:   &enabled,
+		})
+		s.DispatchUI(func() {
+			s.EchoCancellationSaving = false
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			s.Settings.Audio.EchoCancellation = vs.EchoCancellation
+			if id == s.ActiveSessionID {
+				s.Voice.EchoCancellation = vs.EchoCancellation
+			} else {
+				s.RefreshVoiceStatus()
+			}
+		})
+	}()
+}
+
 // SetSpeechDSP toggles automatic volume leveling.
 func (s *AppStore) SetSpeechDSP(enabled bool) {
 	s.Voice.SpeechDSPEnabled = enabled
