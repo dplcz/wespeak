@@ -4,7 +4,7 @@
 
 **100% 纯 Go 核心 · 桌面端零 CGO · 零 WebView 的现代 TeamSpeak 3 客户端**
 
-完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、手机蓝牙音频接收、本地持久化、交互式 CLI、原生 GPU 桌面端与 Android 客户端
+完整实现 TS3 3.x 加密 UDP 协议栈、纯 Go Opus/RNNoise 实时语音引擎、手机蓝牙音频接收、本地持久化、交互式 CLI、原生 GPU 桌面端与 Android 客户端，另提供 [HarmonyOS NEXT 前台语音预览](docs/HARMONYOS.md)
 
 <p>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/dplcz/wespeak?label=Go&logo=go&color=00ADD8" alt="Go Version"></a>
@@ -68,7 +68,11 @@
 * **前台保活、音频路由与切网快重连**：通过轻量 Kotlin 插件 `wespeak_android` 注入 `RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS`、`BLUETOOTH_CONNECT` 等动态权限声明与 `WeSpeakCallService` 前台通话服务（常驻通知栏控制、`onTaskRemoved` / `QuickDisconnect` 及时下线防幽灵用户）；集成 `AudioManager` 音频焦点与通信路由（听筒/扬声器/蓝牙）及 `ConnectivityManager.NetworkCallback` 切网快重连探测。
 * **诊断日志与崩溃捕获**：内置轮转文件日志（`logs/app.log` 与 `app.log.1`，单文件 2 MiB、上限 4 MiB）与 Go/Kotlin 崩溃日志保留（`256 KiB` 上限），采集 API 30+ 系统退出原因，支持在设置页一键导出合并 `.log` 报告与清空日志。
 
-### 5. 本地存储与全功能终端 (`storage/` · `cmd/ts3cli/`)
+### 5. HarmonyOS NEXT 前台语音预览 (`cmd/ts3harmony/`)
+* ArkUI 通过异步 Node-API 接入 Go 服务和 OHAudio，支持连接 TS3、查看成员发言状态、切换频道和输入频道密码。
+* 默认仅收听，选择「连接后开麦」才请求麦克风权限，拒绝后仍可收听。切到后台会断开连接，返回后需手动重连。
+
+### 6. 本地存储与全功能终端 (`storage/` · `cmd/ts3cli/`)
 * **零依赖 JSON 原子落盘**：桌面端默认存放于系统用户配置目录（Windows 为 `%APPDATA%\TeamSpeak\WeSpeak`）并支持设置页一键迁移；CLI 默认采用便携目录 `<exe>/data`（详见 [配置与数据目录](#-配置与数据目录)）。
 * **兼容官方 TS3 生态**：支持多身份 CRUD、后台可取消安全等级提升、**官方 TS3 `.ini` 身份文件双向导入导出**、书签、每用户音量以及手机蓝牙音频接收参数持久化。
 * **纯 `service/` 驱动的 CLI**：覆盖离线管理与完整在线 REPL，内置实时刷新麦克风电平表（`/voice meter`）与网络质量诊断（`/stats`）。
@@ -160,11 +164,12 @@ WeSpeak 采用**严格的单向分层架构**。所有表现层（`ts3gui` / `ts
 wespeak/
 ├── .github/
 │   ├── release.yml         # GitHub Release Notes 标签分类配置
-│   └── workflows/          # ci.yml（CI 检查）与 release.yml（自动签发发布）
+│   └── workflows/          # ci.yml（四端 CI）、harmony.yml（鸿蒙预览）与 release.yml（自动签发发布）
 ├── assets/                 # 应用图标资源（wespeak.ico）
 ├── cmd/
 │   ├── ts3gui/             # 桌面客户端薄入口（winres/控制台脱离/更新重启/AST 契约门禁）
 │   ├── ts3android/         # Android 客户端薄入口（mygo.json/生命周期/SAF 导出/诊断日志与崩溃捕获）
+│   ├── ts3harmony/         # HarmonyOS NEXT 手机预览（ArkUI、Node-API 与 Go 原生库入口）
 │   ├── ts3cli/             # 纯 service/ 驱动的离线管理与在线交互终端（REPL）
 │   ├── ts3login/           # 最小握手登录调试工具（保留用于底层协议排查）
 │   └── tsgen/              # 声明式代码生成器（自动生成 protocol/ 与 book/ 代码）
@@ -173,6 +178,7 @@ wespeak/
 │   ├── build-macos.sh      # macOS 应用包与本地签名
 │   ├── build-linux.sh      # Linux GUI、图标与桌面启动器
 │   ├── build-android.sh    # Android APK 打包脚本（基于 mygo v0.11.1 与 NDK）
+│   ├── build-harmony.sh    # HarmonyOS arm64 原生库与未签名 HAP 构建
 │   ├── test-linux-desktop.sh # CI 专用的 PipeWire 回环及窗口启动检查
 │   └── release_manifest.go # Ed25519 密钥生成与 Release latest.json / latest.json.sig 签名工具
 ├── service/                # 零 UI 依赖服务门面层（App + 9 大业务服务 + DTO + 试麦/提示音/更新/蓝牙 + 契约测试）
@@ -185,6 +191,8 @@ wespeak/
 ├── internal/
 │   ├── gui/                # 桌面与 Android 共享 UI 层（components / views / store / theme / sounds / desktop）
 │   ├── androidvoice/       # Android 原生 Kotlin 插件（前台服务/权限/音频焦点与路由/网络监听/原生诊断）
+│   ├── harmony/            # 鸿蒙前台会话、频道与成员状态
+│   ├── harmonyvoice/       # OHAudio 采集播放与 PCM 队列
 │   ├── command/            # TS3 命令行转义与编解码
 │   ├── crypto/             # AES-128-EAX / P-256 / Hashcash / ECQV / RSA Puzzle
 │   ├── packet/             # UDP 包头、标志位与分片切分
@@ -227,6 +235,8 @@ wespeak/
 | **全局按住热键 PTT (`HoldKeyMonitor`)** | ✅ 键盘和鼠标侧键 | ✅ X11 / 🟡 Wayland 授权快捷键 | ✅ Quartz | 不适用 | 同时用于密语；Wayland 鼠标侧键仅窗口内可用；Android 端已移除 PTT 热键 |
 | **后台保活与诊断日志** | 系统托盘 | 系统托盘 | 系统托盘 | ✅ 前台服务 + `.log` 导出 | Android 含 `WeSpeakCallService` 通知栏、`QuickDisconnect`、轮转/崩溃日志与退出原因采集 |
 
+**HarmonyOS NEXT（实验性，arm64 手机）** 使用独立工作流构建未签名 HAP，未纳入四端正式发布。云端构建和包检查已通过，签名安装及真机音频待验收。详见[构建、调试签名与真机验收](docs/HARMONYOS.md)。
+
 ### 📌 当前待验收与待办事项
 
 以下摘录自 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md)：
@@ -234,14 +244,15 @@ wespeak/
 * **近期已验收（`已完成`）**：
   * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），已确认完成。
   * **分组、密钥与服务器设置管理 (`FEAT-009`)** 已通过测试并合入 `main`（PR #16）。
+  * **macOS 回环与启动检查、音频依赖隔离 (`TASK-001` / `TASK-009`)** 已在 PR #17 合入后的[主分支 CI](https://github.com/dplcz/wespeak/actions/runs/51078153112) 通过，包括 BlackHole、应用启动、四端依赖和 Android AAudio 检查。
 * **待回归验证（`待测试`）**：
   * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端确认后限时展示，Android 离线扫码并核对 UID 后导入。待实机验证相机授权、取消与跨设备导入。
-  * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
+  * **在线权限密钥兑换 (`FEAT-001`)** 已合入 PR #14 和 #18，待真实 TS3 `3.13.7` 服务器验证命令回退、自动弹窗和授权后刷新。
   * **提示音压缩 (`TASK-007`)** 将 29 个 WAV 无损压缩，从 3.96 MiB 减至 2.06 MiB。播放器按需解压并缓存 PCM，待四端回归。
-  * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
-  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
+  * **书签星标与同服多书签 (`BUG-004` / `BUG-005`)** 已合入 PR #18，待实机重启、域名与 IP 切换及取消单条收藏验证。
+  * **个人头像 (`FEAT-010`)** 已合入 PR #18，待桌面和 Android 双客户端核对上传、刷新和传输失败回退。
+  * **鸿蒙前台语音 (`FEAT-011`)** 待 arm64 真机验证权限、双向通话、切换频道和后台释放设备。
   * **桌面更新 (`TASK-004`)** 支持 Windows、macOS 和 Linux，待通过正式发布包验证下载、安装和重启。
-  * **音频编译边界 (`TASK-009`)** 将蓝牙模拟后端移到测试包，隔离 Android AAudio 辅助代码，保留离线转换测试。
   * **Android 发布 (`TASK-011`)** 已接入 APK 重签名、证书指纹校验和四端发布清单。待配置正式密钥并完成多机型通话验收。
 * **近期计划（`未完成`）**：
   * **macOS 发布签名 (`TASK-003`)** 接入 Developer ID 签名与 Apple 公证。
