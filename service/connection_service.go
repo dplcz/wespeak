@@ -615,13 +615,45 @@ func (s *ConnectionService) EditServer(ctx context.Context, req EditServerReq) (
 		params.MaxClients = req.MaxClients
 	}
 	params.NeededIdentitySecurityLevel = req.NeededIdentitySecurityLevel
-	if params.Name == nil &&
-		params.WelcomeMessage == nil &&
-		params.HostMessage == nil &&
-		params.HostMessageMode == nil &&
-		params.Password == nil &&
-		params.MaxClients == nil &&
-		params.NeededIdentitySecurityLevel == nil {
+	params.HostBannerURL = req.HostBannerURL
+	params.HostBannerGfxURL = req.HostBannerGfxURL
+	params.HostBannerGfxIntervalSec = req.HostBannerGfxIntervalSec
+	params.HostBannerMode = req.HostBannerMode
+	params.HostButtonTooltip = req.HostButtonTooltip
+	params.HostButtonURL = req.HostButtonURL
+	params.HostButtonGfxURL = req.HostButtonGfxURL
+	params.IconID = req.IconID
+	params.DefaultServerGroupID = req.DefaultServerGroupID
+	params.DefaultChannelGroupID = req.DefaultChannelGroupID
+	params.DefaultChannelAdminGroupID = req.DefaultChannelAdminGroupID
+	params.MinClientVersion = req.MinClientVersion
+	params.MinAndroidVersion = req.MinAndroidVersion
+	params.MinIOSVersion = req.MinIOSVersion
+	params.AntifloodPointsTickReduce = req.AntifloodPointsTickReduce
+	params.AntifloodPointsToCommandBlock = req.AntifloodPointsToCommandBlock
+	params.AntifloodPointsToIPBlock = req.AntifloodPointsToIPBlock
+	params.AntifloodPointsToPluginBlock = req.AntifloodPointsToPluginBlock
+	params.ComplainAutobanCount = req.ComplainAutobanCount
+	params.ComplainAutobanTimeSec = req.ComplainAutobanTimeSec
+	params.ComplainRemoveTimeSec = req.ComplainRemoveTimeSec
+	if req.VoiceEncryptionMode != nil {
+		var mode protocol.CodecEncryptionMode
+		switch *req.VoiceEncryptionMode {
+		case VoiceEncryptionPerChannel:
+			mode = protocol.CodecEncryptionModePerChannel
+		case VoiceEncryptionForcedOff:
+			mode = protocol.CodecEncryptionModeForcedOff
+		case VoiceEncryptionForcedOn:
+			mode = protocol.CodecEncryptionModeForcedOn
+		default:
+			return ServerInfoDTO{}, invalidArg("invalid voice encryption mode")
+		}
+		params.CodecEncryptionMode = &mode
+	}
+	if err := params.ValidateAdvanced(); err != nil {
+		return ServerInfoDTO{}, invalidArg("%s", err)
+	}
+	if params == (client.ServerEditParams{}) {
 		return ServerInfoDTO{}, invalidArg("at least one server property must be specified")
 	}
 	sess, err := s.app.requireSession(req.SessionID)
@@ -865,6 +897,24 @@ func (s *ConnectionService) UpdateProfile(ctx context.Context, req UpdateProfile
 		return toClientDTO(me), nil
 	}
 	return ClientDTO{ID: uint16(sess.cli.OwnClientID())}, nil
+}
+
+type SetChannelCommanderReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// SetChannelCommander waits for the server's acknowledgement. The regular
+// client update notification supplies the authoritative state to all views.
+func (s *ConnectionService) SetChannelCommander(ctx context.Context, req SetChannelCommanderReq) (AckResp, error) {
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return AckResp{}, err
+	}
+	if err := sess.cli.SetChannelCommander(ctx, req.Enabled); err != nil {
+		return AckResp{}, mapError(err)
+	}
+	return AckResp{OK: true}, nil
 }
 
 // SetAway toggles our away status and optional away message.

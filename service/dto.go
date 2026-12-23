@@ -160,24 +160,45 @@ type GetServerInfoReq struct {
 
 // ServerSummaryDTO is a JSON-safe snapshot of virtual server properties.
 type ServerSummaryDTO struct {
-	ID                  uint64  `json:"id"`
-	UID                 string  `json:"uid"`
-	Name                string  `json:"name"`
-	WelcomeMessage      string  `json:"welcomeMessage,omitempty"`
-	HostMessage         string  `json:"hostMessage,omitempty"`
-	HostMessageMode     string  `json:"hostMessageMode,omitempty"`
-	Platform            string  `json:"platform"`
-	Version             string  `json:"version"`
-	MaxClients          uint16  `json:"maxClients"`
-	VoiceEncryptionMode string  `json:"voiceEncryptionMode"`
-	ChannelCount        int     `json:"channelCount"`
-	VisibleClientCount  int     `json:"visibleClientCount"`
-	PingMs              float64 `json:"pingMs"`
-	UptimeMs            *int64  `json:"uptimeMs,omitempty"`
-	OnlineClients       *uint16 `json:"onlineClients,omitempty"`
-	NeededSecurityLevel *uint8  `json:"neededSecurityLevel,omitempty"`
-	HasPassword         *bool   `json:"hasPassword,omitempty"`
-	AskForPrivilegekey  bool    `json:"askForPrivilegekey,omitempty"`
+	ID                            uint64  `json:"id"`
+	UID                           string  `json:"uid"`
+	Name                          string  `json:"name"`
+	WelcomeMessage                string  `json:"welcomeMessage,omitempty"`
+	HostMessage                   string  `json:"hostMessage,omitempty"`
+	HostMessageMode               string  `json:"hostMessageMode,omitempty"`
+	Platform                      string  `json:"platform"`
+	Version                       string  `json:"version"`
+	MaxClients                    uint16  `json:"maxClients"`
+	VoiceEncryptionMode           string  `json:"voiceEncryptionMode"`
+	ChannelCount                  int     `json:"channelCount"`
+	VisibleClientCount            int     `json:"visibleClientCount"`
+	PingMs                        float64 `json:"pingMs"`
+	UptimeMs                      *int64  `json:"uptimeMs,omitempty"`
+	OnlineClients                 *uint16 `json:"onlineClients,omitempty"`
+	NeededSecurityLevel           *uint8  `json:"neededSecurityLevel,omitempty"`
+	HasPassword                   *bool   `json:"hasPassword,omitempty"`
+	AskForPrivilegekey            bool    `json:"askForPrivilegekey,omitempty"`
+	HostBannerURL                 string  `json:"hostBannerUrl,omitempty"`
+	HostBannerGfxURL              string  `json:"hostBannerGfxUrl,omitempty"`
+	HostBannerGfxIntervalSec      uint32  `json:"hostBannerGfxIntervalSec,omitempty"`
+	HostBannerMode                uint8   `json:"hostBannerMode,omitempty"`
+	HostButtonTooltip             string  `json:"hostButtonTooltip,omitempty"`
+	HostButtonURL                 string  `json:"hostButtonUrl,omitempty"`
+	HostButtonGfxURL              string  `json:"hostButtonGfxUrl,omitempty"`
+	IconID                        uint32  `json:"iconId,omitempty"`
+	DefaultServerGroupID          uint64  `json:"defaultServerGroupId,omitempty"`
+	DefaultChannelGroupID         uint64  `json:"defaultChannelGroupId,omitempty"`
+	DefaultChannelAdminGroupID    *uint64 `json:"defaultChannelAdminGroupId,omitempty"`
+	MinClientVersion              *uint32 `json:"minClientVersion,omitempty"`
+	MinAndroidVersion             *uint32 `json:"minAndroidVersion,omitempty"`
+	MinIOSVersion                 *uint32 `json:"minIosVersion,omitempty"`
+	AntifloodPointsTickReduce     *uint32 `json:"antifloodPointsTickReduce,omitempty"`
+	AntifloodPointsToCommandBlock *uint32 `json:"antifloodPointsToCommandBlock,omitempty"`
+	AntifloodPointsToIPBlock      *uint32 `json:"antifloodPointsToIpBlock,omitempty"`
+	AntifloodPointsToPluginBlock  *uint32 `json:"antifloodPointsToPluginBlock,omitempty"`
+	ComplainAutobanCount          *uint32 `json:"complainAutobanCount,omitempty"`
+	ComplainAutobanTimeSec        *uint32 `json:"complainAutobanTimeSec,omitempty"`
+	ComplainRemoveTimeSec         *uint32 `json:"complainRemoveTimeSec,omitempty"`
 }
 
 // UsePrivilegeKeyReq redeems a privilege key (token) on an active server session.
@@ -234,14 +255,36 @@ type DeletePrivilegeKeyReq struct {
 // EditServerReq edits specified virtual server properties. Nil pointers remain unchanged.
 // Setting Password to an empty string clears the server password.
 type EditServerReq struct {
-	SessionID                   string  `json:"sessionId,omitempty"`
-	Name                        *string `json:"name,omitempty"`
-	WelcomeMessage              *string `json:"welcomeMessage,omitempty"`
-	HostMessage                 *string `json:"hostMessage,omitempty"`
-	HostMessageMode             *string `json:"hostMessageMode,omitempty"` // "none" | "log" | "modal" | "modalquit"
-	Password                    *string `json:"password,omitempty"`
-	MaxClients                  *uint16 `json:"maxClients,omitempty"`
-	NeededIdentitySecurityLevel *uint8  `json:"neededIdentitySecurityLevel,omitempty"`
+	SessionID                     string  `json:"sessionId,omitempty"`
+	Name                          *string `json:"name,omitempty"`
+	WelcomeMessage                *string `json:"welcomeMessage,omitempty"`
+	HostMessage                   *string `json:"hostMessage,omitempty"`
+	HostMessageMode               *string `json:"hostMessageMode,omitempty"` // "none" | "log" | "modal" | "modalquit"
+	Password                      *string `json:"password,omitempty"`
+	MaxClients                    *uint16 `json:"maxClients,omitempty"`
+	NeededIdentitySecurityLevel   *uint8  `json:"neededIdentitySecurityLevel,omitempty"`
+	HostBannerURL                 *string `json:"hostBannerUrl,omitempty"`
+	HostBannerGfxURL              *string `json:"hostBannerGfxUrl,omitempty"`
+	HostBannerGfxIntervalSec      *uint32 `json:"hostBannerGfxIntervalSec,omitempty"`
+	HostBannerMode                *uint8  `json:"hostBannerMode,omitempty"`
+	HostButtonTooltip             *string `json:"hostButtonTooltip,omitempty"`
+	HostButtonURL                 *string `json:"hostButtonUrl,omitempty"`
+	HostButtonGfxURL              *string `json:"hostButtonGfxUrl,omitempty"`
+	IconID                        *uint32 `json:"iconId,omitempty"`
+	VoiceEncryptionMode           *string `json:"voiceEncryptionMode,omitempty"`
+	DefaultServerGroupID          *uint64 `json:"defaultServerGroupId,omitempty"`
+	DefaultChannelGroupID         *uint64 `json:"defaultChannelGroupId,omitempty"`
+	DefaultChannelAdminGroupID    *uint64 `json:"defaultChannelAdminGroupId,omitempty"`
+	MinClientVersion              *uint32 `json:"minClientVersion,omitempty"`
+	MinAndroidVersion             *uint32 `json:"minAndroidVersion,omitempty"`
+	MinIOSVersion                 *uint32 `json:"minIosVersion,omitempty"`
+	AntifloodPointsTickReduce     *uint32 `json:"antifloodPointsTickReduce,omitempty"`
+	AntifloodPointsToCommandBlock *uint32 `json:"antifloodPointsToCommandBlock,omitempty"`
+	AntifloodPointsToIPBlock      *uint32 `json:"antifloodPointsToIpBlock,omitempty"`
+	AntifloodPointsToPluginBlock  *uint32 `json:"antifloodPointsToPluginBlock,omitempty"`
+	ComplainAutobanCount          *uint32 `json:"complainAutobanCount,omitempty"`
+	ComplainAutobanTimeSec        *uint32 `json:"complainAutobanTimeSec,omitempty"`
+	ComplainRemoveTimeSec         *uint32 `json:"complainRemoveTimeSec,omitempty"`
 }
 
 // BanEntryDTO describes an active ban rule on the virtual server.
@@ -485,26 +528,27 @@ type ChannelGroupDTO struct {
 
 // ChannelDTO is a JSON-safe snapshot of a TS3 channel.
 type ChannelDTO struct {
-	ID               uint64 `json:"id"`
-	ParentID         uint64 `json:"parentId"`
-	Order            uint64 `json:"order"`
-	Name             string `json:"name"`
-	Topic            string `json:"topic,omitempty"`
-	Description      string `json:"description,omitempty"`
-	ChannelType      string `json:"channelType"`
-	Codec            string `json:"codec"`
-	CodecQuality     uint8  `json:"codecQuality"`
-	IsDefault        bool   `json:"isDefault"`
-	HasPassword      bool   `json:"hasPassword"`
-	IsUnencrypted    *bool  `json:"isUnencrypted,omitempty"`
-	VoiceEncrypted   bool   `json:"voiceEncrypted"`
-	Subscribed       bool   `json:"subscribed"`
-	NeededTalkPower  int32  `json:"neededTalkPower"`
-	ForcedSilence    bool   `json:"forcedSilence"`
-	MaxClients       string `json:"maxClients,omitempty"`
-	MaxFamilyClients string `json:"maxFamilyClients,omitempty"`
-	PhoneticName     string `json:"phoneticName,omitempty"`
-	IconID           uint32 `json:"iconId"`
+	ID               uint64  `json:"id"`
+	ParentID         uint64  `json:"parentId"`
+	Order            uint64  `json:"order"`
+	Name             string  `json:"name"`
+	Topic            string  `json:"topic,omitempty"`
+	Description      string  `json:"description,omitempty"`
+	ChannelType      string  `json:"channelType"`
+	Codec            string  `json:"codec"`
+	CodecQuality     uint8   `json:"codecQuality"`
+	IsDefault        bool    `json:"isDefault"`
+	HasPassword      bool    `json:"hasPassword"`
+	IsUnencrypted    *bool   `json:"isUnencrypted,omitempty"`
+	VoiceEncrypted   bool    `json:"voiceEncrypted"`
+	Subscribed       bool    `json:"subscribed"`
+	NeededTalkPower  int32   `json:"neededTalkPower"`
+	ForcedSilence    bool    `json:"forcedSilence"`
+	MaxClients       string  `json:"maxClients,omitempty"`
+	MaxFamilyClients string  `json:"maxFamilyClients,omitempty"`
+	PhoneticName     string  `json:"phoneticName,omitempty"`
+	IconID           uint32  `json:"iconId"`
+	DeleteDelaySec   *uint32 `json:"deleteDelaySec,omitempty"`
 }
 
 // ClientDTO is a JSON-safe snapshot of a visible TS3 client.
@@ -530,6 +574,7 @@ type ClientDTO struct {
 	AwayMessage           string   `json:"awayMessage,omitempty"`
 	IsPrioritySpeaker     bool     `json:"isPrioritySpeaker"`
 	IsChannelCommander    bool     `json:"isChannelCommander"`
+	UnreadMessages        uint32   `json:"unreadMessages"`
 	IsRecording           bool     `json:"isRecording"`
 	IsTalking             bool     `json:"isTalking"`
 	IsWhispering          bool     `json:"isWhispering"`
@@ -696,31 +741,47 @@ type SetClientChannelGroupReq struct {
 
 // CreateChannelReq creates a top-level channel or sub-channel (when ParentID != 0).
 type CreateChannelReq struct {
-	SessionID    string `json:"sessionId,omitempty"`
-	ParentID     uint64 `json:"parentId,omitempty"`
-	Name         string `json:"name"`
-	Topic        string `json:"topic,omitempty"`
-	Description  string `json:"description,omitempty"`
-	Password     string `json:"password,omitempty"`
-	ChannelType  string `json:"channelType,omitempty"` // "permanent" | "semipermanent" | "temporary"
-	Codec        string `json:"codec,omitempty"`       // "opus_voice" | "opus_music"
-	CodecQuality *uint8 `json:"codecQuality,omitempty"`
-	MaxClients   *int32 `json:"maxClients,omitempty"` // < 0 means unlimited
+	SessionID            string  `json:"sessionId,omitempty"`
+	ParentID             uint64  `json:"parentId,omitempty"`
+	Name                 string  `json:"name"`
+	Topic                string  `json:"topic,omitempty"`
+	Description          string  `json:"description,omitempty"`
+	Password             string  `json:"password,omitempty"`
+	ChannelType          string  `json:"channelType,omitempty"` // "permanent" | "semipermanent" | "temporary"
+	Codec                string  `json:"codec,omitempty"`       // "opus_voice" | "opus_music"
+	CodecQuality         *uint8  `json:"codecQuality,omitempty"`
+	MaxClients           *int32  `json:"maxClients,omitempty"` // < 0 means unlimited
+	IconID               *uint32 `json:"iconId,omitempty"`
+	NeededTalkPower      *int32  `json:"neededTalkPower,omitempty"`
+	NeededSubscribePower *int32  `json:"neededSubscribePower,omitempty"`
+	IsDefault            *bool   `json:"isDefault,omitempty"`
+	PhoneticName         *string `json:"phoneticName,omitempty"`
+	MaxFamilyClients     *int32  `json:"maxFamilyClients,omitempty"`
+	IsUnencrypted        *bool   `json:"isUnencrypted,omitempty"`
+	DeleteDelaySec       *uint32 `json:"deleteDelaySec,omitempty"`
 }
 
 // EditChannelReq edits specified fields of an existing channel. Nil pointers remain unchanged.
 // Setting Password to an empty string clears the channel password.
 type EditChannelReq struct {
-	SessionID    string  `json:"sessionId,omitempty"`
-	ChannelID    uint64  `json:"channelId"`
-	Name         *string `json:"name,omitempty"`
-	Topic        *string `json:"topic,omitempty"`
-	Description  *string `json:"description,omitempty"`
-	Password     *string `json:"password,omitempty"`
-	ChannelType  *string `json:"channelType,omitempty"`
-	Codec        *string `json:"codec,omitempty"`
-	CodecQuality *uint8  `json:"codecQuality,omitempty"`
-	MaxClients   *int32  `json:"maxClients,omitempty"` // < 0 means unlimited
+	SessionID            string  `json:"sessionId,omitempty"`
+	ChannelID            uint64  `json:"channelId"`
+	Name                 *string `json:"name,omitempty"`
+	Topic                *string `json:"topic,omitempty"`
+	Description          *string `json:"description,omitempty"`
+	Password             *string `json:"password,omitempty"`
+	ChannelType          *string `json:"channelType,omitempty"`
+	Codec                *string `json:"codec,omitempty"`
+	CodecQuality         *uint8  `json:"codecQuality,omitempty"`
+	MaxClients           *int32  `json:"maxClients,omitempty"` // < 0 means unlimited
+	IconID               *uint32 `json:"iconId,omitempty"`
+	NeededTalkPower      *int32  `json:"neededTalkPower,omitempty"`
+	NeededSubscribePower *int32  `json:"neededSubscribePower,omitempty"`
+	IsDefault            *bool   `json:"isDefault,omitempty"`
+	PhoneticName         *string `json:"phoneticName,omitempty"`
+	MaxFamilyClients     *int32  `json:"maxFamilyClients,omitempty"`
+	IsUnencrypted        *bool   `json:"isUnencrypted,omitempty"`
+	DeleteDelaySec       *uint32 `json:"deleteDelaySec,omitempty"`
 }
 
 // DeleteChannelReq deletes an existing channel.

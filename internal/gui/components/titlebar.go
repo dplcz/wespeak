@@ -84,6 +84,7 @@ func TitleBar(c *ui.Context, st *store.AppStore) {
 		if searchBtn.Clicked() {
 			st.Palette.Open = true
 		}
+		OfflineInboxButton(c, st)
 
 		ui.Box(c).Grow(1).Height(barHeight).DragWindow()
 	})

@@ -354,20 +354,30 @@ func parseTokenType(raw string) (protocol.TokenType, error) {
 
 func toServerSummaryDTO(srv book.Server, channelCount, visibleClientCount int, pingRTT time.Duration) ServerSummaryDTO {
 	dto := ServerSummaryDTO{
-		ID:                  srv.Id,
-		UID:                 string(srv.Uid()),
-		Name:                srv.Name,
-		WelcomeMessage:      srv.WelcomeMessage,
-		HostMessage:         srv.Hostmessage,
-		HostMessageMode:     hostMessageModeString(srv.HostmessageMode),
-		Platform:            srv.Platform,
-		Version:             srv.Version,
-		MaxClients:          srv.MaxClients,
-		VoiceEncryptionMode: voiceEncryptionModeString(srv.CodecEncryptionMode),
-		ChannelCount:        channelCount,
-		VisibleClientCount:  visibleClientCount,
-		PingMs:              durationToMsFloat(pingRTT),
-		AskForPrivilegekey:  srv.AskForPrivilegekey,
+		ID:                       srv.Id,
+		UID:                      string(srv.Uid()),
+		Name:                     srv.Name,
+		WelcomeMessage:           srv.WelcomeMessage,
+		HostMessage:              srv.Hostmessage,
+		HostMessageMode:          hostMessageModeString(srv.HostmessageMode),
+		Platform:                 srv.Platform,
+		Version:                  srv.Version,
+		MaxClients:               srv.MaxClients,
+		VoiceEncryptionMode:      voiceEncryptionModeString(srv.CodecEncryptionMode),
+		ChannelCount:             channelCount,
+		VisibleClientCount:       visibleClientCount,
+		PingMs:                   durationToMsFloat(pingRTT),
+		AskForPrivilegekey:       srv.AskForPrivilegekey,
+		HostBannerURL:            srv.HostbannerUrl,
+		HostBannerGfxURL:         srv.HostbannerGfxUrl,
+		HostBannerGfxIntervalSec: uint32(srv.HostbannerGfxInterval / time.Second),
+		HostBannerMode:           uint8(srv.HostbannerMode),
+		HostButtonTooltip:        srv.HostbuttonTooltip,
+		HostButtonURL:            srv.HostbuttonUrl,
+		HostButtonGfxURL:         srv.HostbuttonGfxUrl,
+		IconID:                   uint32(srv.Icon),
+		DefaultServerGroupID:     uint64(srv.DefaultServerGroup),
+		DefaultChannelGroupID:    uint64(srv.DefaultChannelGroup),
 	}
 	if srv.OptionalData != nil {
 		up := srv.OptionalData.Uptime.Milliseconds()
@@ -378,9 +388,23 @@ func toServerSummaryDTO(srv book.Server, channelCount, visibleClientCount int, p
 		dto.OnlineClients = &online
 		dto.NeededSecurityLevel = &sec
 		dto.HasPassword = &hasPw
+		opt := srv.OptionalData
+		dto.DefaultChannelAdminGroupID = protocol.Ptr(uint64(opt.DefaultChannelAdminGroup))
+		dto.MinClientVersion = protocol.Ptr(uint32(opt.MinClientVersion))
+		dto.MinAndroidVersion = protocol.Ptr(uint32(opt.MinAndroidVersion))
+		dto.MinIOSVersion = protocol.Ptr(uint32(opt.MinIosVersion))
+		dto.AntifloodPointsTickReduce = protocol.Ptr(opt.AntifloodPointsTickReduce)
+		dto.AntifloodPointsToCommandBlock = protocol.Ptr(opt.AntifloodPointsToCommandBlock)
+		dto.AntifloodPointsToIPBlock = protocol.Ptr(opt.AntifloodPointsToIpBlock)
+		dto.AntifloodPointsToPluginBlock = protocol.Ptr(opt.AntifloodPointsToPluginBlock)
+		dto.ComplainAutobanCount = protocol.Ptr(opt.ComplainAutobanCount)
+		dto.ComplainAutobanTimeSec = protocol.Ptr(uint32(opt.ComplainAutobanTime / time.Second))
+		dto.ComplainRemoveTimeSec = protocol.Ptr(uint32(opt.ComplainRemoveTime / time.Second))
 	}
 	return dto
 }
+
+
 
 func toServerGroupDTO(g *book.ServerGroup) ServerGroupDTO {
 	if g == nil {
@@ -495,6 +519,9 @@ func toChannelDTO(ch *book.Channel, encrypted bool) ChannelDTO {
 	if ch.MaxFamilyClients != nil {
 		dto.MaxFamilyClients = ch.MaxFamilyClients.String()
 	}
+	if ch.DeleteDelay != nil && *ch.DeleteDelay >= 0 {
+		dto.DeleteDelaySec = protocol.Ptr(uint32(*ch.DeleteDelay / time.Second))
+	}
 	if ch.PhoneticName != nil {
 		dto.PhoneticName = *ch.PhoneticName
 	}
@@ -531,6 +558,7 @@ func toClientDTO(cl *book.Client) ClientDTO {
 		IsAway:                cl.IsAway(),
 		IsPrioritySpeaker:     cl.IsPrioritySpeaker,
 		IsChannelCommander:    cl.IsChannelCommander,
+		UnreadMessages:        cl.UnreadMessages,
 		IsRecording:           cl.IsRecording,
 		IsTalking:             cl.IsTalking,
 		IsWhispering:          cl.IsWhispering,

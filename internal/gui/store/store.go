@@ -108,16 +108,16 @@ type SessionState struct {
 	ReconnectDelayMs int64
 	StatusBanner     string
 
-	Address          string
-	BookmarkID       string
-	BookmarkName     string
-	ConnectReq       *service.ConnectReq
+	Address              string
+	BookmarkID           string
+	BookmarkName         string
+	ConnectReq           *service.ConnectReq
 	OwnClientID          uint16
 	OwnChannelID         uint64
 	JoiningChannelID     uint64
 	PrivilegeKeyPrompted bool
 	Revision             uint64
-	ReadyAt          time.Time
+	ReadyAt              time.Time
 
 	Server        service.ServerSummaryDTO
 	Tree          []service.ChannelTreeNodeDTO
@@ -174,6 +174,9 @@ type SessionState struct {
 	BytesRecvTotal uint64
 	PingHistory    []float64
 	NetMoreOpen    bool
+
+	Inbox        *OfflineInbox
+	offlineCount offlineCount
 }
 
 // NewSessionState initializes an empty session container with default Channel and Server chat tabs.
@@ -200,7 +203,7 @@ func NewSessionState() *SessionState {
 		ClientsByCh:        make(map[uint64][]service.ClientDTO),
 		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
 		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
-		Talkers:              make(map[uint16]TalkerState),
+		Talkers:            make(map[uint16]TalkerState),
 		TreeCollapsed:      make(map[uint64]bool),
 		TreeSelectedRow:    -1,
 		FilterSelectedRow:  -1,
@@ -318,6 +321,10 @@ type ChannelEditorModalState struct {
 	MaxClientsStr string  // "" or "-1" = unlimited
 	Error         string
 	Submitting    bool
+	SessionID     string
+	Page          int
+	ChannelAdvancedForm
+	initial *ChannelEditorModalState
 }
 
 // ChannelDeleteModalState confirms channel deletion with an optional force flag.
@@ -358,7 +365,7 @@ type PrivilegeKeysModalState struct {
 	Error              string
 }
 
-// ServerEditModalState edits virtual server name, welcome message, host message, password, max clients, and security level.
+// ServerEditModalState tracks the current server edit and its read-only baseline.
 type ServerEditModalState struct {
 	Open             bool
 	Name             string
@@ -375,6 +382,10 @@ type ServerEditModalState struct {
 	Dirty            bool
 	LoadSeq          uint64
 	Error            string
+	SessionID        string
+	Page             int
+	ServerAdvancedForm
+	initial *ServerEditModalState
 }
 
 // BansModalState lists, adds, and removes server ban rules.
@@ -394,13 +405,15 @@ type BansModalState struct {
 
 // ProfileModalState edits own nickname, description, and away status.
 type ProfileModalState struct {
-	Avatar      *AvatarDraft
-	Open        bool
-	Nickname    string
-	Description string
-	Away        bool
-	AwayMessage string
-	Error       string
+	ChannelCommander  bool
+	originalCommander bool
+	Avatar            *AvatarDraft
+	Open              bool
+	Nickname          string
+	Description       string
+	Away              bool
+	AwayMessage       string
+	Error             string
 }
 
 // PokeModalState sends a poke message to a specific client.
@@ -546,6 +559,7 @@ type AppStore struct {
 	PrivilegeKeysModal    PrivilegeKeysModalState
 	ServerEditModal       ServerEditModalState
 	BansModal             BansModalState
+	ClientDBModal         *ClientDBModalState
 	ProfileModal          ProfileModalState
 	PokeModal             PokeModalState
 	WhisperModal          WhisperModalState
@@ -704,9 +718,14 @@ func (s *AppStore) IsSessionClosed(sessionID string) bool {
 
 // Stop operations tied to one connection, including before reusing a retained tab.
 func (s *AppStore) resetSessionOperations(sessionID string) {
+	if m := s.ClientDBModal; m != nil && m.SessionID == sessionID {
+		s.CloseClientDBModal()
+	}
 	s.resetPrivilegeKeySession(sessionID)
 	if sess := s.Sessions[sessionID]; sess != nil {
 		sess.clearAvatars()
+		sess.Inbox = nil
+		sess.offlineCount = offlineCount{}
 	}
 	if d := s.ProfileModal.Avatar; d != nil && d.sessionID == sessionID {
 		s.ProfileModal = ProfileModalState{}

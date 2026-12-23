@@ -397,7 +397,7 @@ func serverEditModal(c *ui.Context, st *store.AppStore) {
 	m := &st.ServerEditModal
 
 	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 450, 12, func() {
+		advancedModalBody(c, 450, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconServer).Size(18, 18).TextColor(p.Accent)
 				ui.Text(c, "编辑服务器设置").FontSize(17).Bold().Grow(1)
@@ -406,89 +406,95 @@ func serverEditModal(c *ui.Context, st *store.AppStore) {
 				}
 			})
 
-			labeledField(c, p, "服务器名称", func() {
-				if ui.TextInput(c, &m.Name).Placeholder("输入服务器显示名称").WidthPercent(100).Changed() {
-					m.Dirty = true
+			ui.Segmented(c, &m.Page, "常规", "外观", "分组", "版本", "防刷屏").FillEqually()
+			adminPage(c, m.Page, func() {
+				if m.Page != 0 {
+					serverAdvancedSettings(c, st)
+					return
 				}
-			})
-			labeledField(c, p, "欢迎消息", func() {
-				if ui.TextInput(c, &m.WelcomeMessage).Placeholder("成员连接时显示的欢迎语").WidthPercent(100).Changed() {
-					m.Dirty = true
-				}
-			})
-			labeledField(c, p, "服务器公告", func() {
-				if ui.TextInput(c, &m.HostMessage).Placeholder("可选公告内容").WidthPercent(100).Changed() {
-					m.Dirty = true
-				}
-			})
-			labeledField(c, p, "公告显示方式", func() {
-				modes := []struct {
-					val, label string
-				}{
-					{"none", "不显示"},
-					{"log", "仅在日志显示"},
-					{"modal", "弹窗提示"},
-					{"modalquit", "弹窗提示并断开"},
-				}
-				labels := make([]string, len(modes))
-				sel := modes[0].label
-				for i, item := range modes {
-					labels[i] = item.label
-					if item.val == m.HostMessageMode {
-						sel = item.label
+				labeledField(c, p, "服务器名称", func() {
+					if ui.TextInput(c, &m.Name).Placeholder("输入服务器显示名称").WidthPercent(100).Changed() {
+						m.Dirty = true
 					}
-				}
-				if ui.Select(c, &sel, labels).WidthPercent(100).Changed() {
-					m.Dirty = true
-					for _, item := range modes {
-						if item.label == sel {
-							m.HostMessageMode = item.val
-							break
+				})
+				labeledField(c, p, "欢迎消息", func() {
+					if ui.TextInput(c, &m.WelcomeMessage).Placeholder("成员连接时显示的欢迎语").WidthPercent(100).Changed() {
+						m.Dirty = true
+					}
+				})
+				labeledField(c, p, "服务器公告", func() {
+					if ui.TextInput(c, &m.HostMessage).Placeholder("可选公告内容").WidthPercent(100).Changed() {
+						m.Dirty = true
+					}
+				})
+				labeledField(c, p, "公告显示方式", func() {
+					modes := []struct {
+						val, label string
+					}{
+						{"none", "不显示"},
+						{"log", "仅在日志显示"},
+						{"modal", "弹窗提示"},
+						{"modalquit", "弹窗提示并断开"},
+					}
+					labels := make([]string, len(modes))
+					sel := modes[0].label
+					for i, item := range modes {
+						labels[i] = item.label
+						if item.val == m.HostMessageMode {
+							sel = item.label
 						}
 					}
-				}
-			})
+					if ui.Select(c, &sel, labels).WidthPercent(100).Changed() {
+						m.Dirty = true
+						for _, item := range modes {
+							if item.label == sel {
+								m.HostMessageMode = item.val
+								break
+							}
+						}
+					}
+				})
 
-			pwHint := "可选，留空表示不修改或无密码"
-			if m.HasPassword {
-				pwHint = "留空保持原密码"
-			}
-			labeledField(c, p, "服务器密码", func() {
-				if ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100).Changed() {
-					m.Dirty = true
+				pwHint := "可选，留空表示不修改或无密码"
+				if m.HasPassword {
+					pwHint = "留空保持原密码"
 				}
-			})
-			if m.HasPassword {
-				if ui.Checkbox(c, &m.ClearPassword, "清除现有服务器密码").Changed() {
-					m.Dirty = true
-				}
-			}
-
-			cols := 2
-			if st.PhoneMode {
-				cols = 1
-			}
-			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
-				labeledField(c, p, "最大人数", func() {
-					if ui.TextInput(c, &m.MaxClientsStr).Placeholder("例如 32").WidthPercent(100).Changed() {
+				labeledField(c, p, "服务器密码", func() {
+					if ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100).Changed() {
 						m.Dirty = true
 					}
 				})
-				labeledField(c, p, "最低安全等级", func() {
-					if ui.TextInput(c, &m.SecurityLevelStr).Placeholder("0 到 64，例如 8").WidthPercent(100).Changed() {
+				if m.HasPassword {
+					if ui.Checkbox(c, &m.ClearPassword, "清除现有服务器密码").Changed() {
 						m.Dirty = true
 					}
-				})
-			})
+				}
 
+				cols := 2
+				if st.PhoneMode {
+					cols = 1
+				}
+				ui.Grid(c).Columns(cols).Gap(10).Children(func() {
+					labeledField(c, p, "最大人数", func() {
+						if ui.TextInput(c, &m.MaxClientsStr).Placeholder("例如 32").WidthPercent(100).Changed() {
+							m.Dirty = true
+						}
+					})
+					labeledField(c, p, "最低安全等级", func() {
+						if ui.TextInput(c, &m.SecurityLevelStr).Placeholder("0 到 64，例如 8").WidthPercent(100).Changed() {
+							m.Dirty = true
+						}
+					})
+				})
+
+			})
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger).Wrap()
 			}
 
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
-					m.Open = false
-					m.Error = ""
+					*m = store.ServerEditModalState{}
 				}
 				submitLbl := "保存设置"
 				if m.Submitting {

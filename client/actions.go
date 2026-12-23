@@ -314,15 +314,23 @@ func (c *Client) SetClientTalkPowerGranted(ctx context.Context, targetClientID p
 // Per TS3 wire semantics, Password is transmitted as plaintext (the server hashes it);
 // setting Password to an empty string on EditChannel clears the password.
 type ChannelParams struct {
-	ParentID     *protocol.ChannelId
-	Name         *string
-	Topic        *string
-	Description  *string
-	Password     *string
-	Codec        *protocol.Codec
-	CodecQuality *uint8
-	MaxClients   *int32  // < 0 means unlimited; >= 0 means explicit cap
-	ChannelType  *string // "permanent" | "semipermanent" | "temporary"
+	ParentID             *protocol.ChannelId
+	Name                 *string
+	Topic                *string
+	Description          *string
+	Password             *string
+	Codec                *protocol.Codec
+	CodecQuality         *uint8
+	MaxClients           *int32  // < 0 means unlimited; >= 0 means explicit cap
+	ChannelType          *string // "permanent" | "semipermanent" | "temporary"
+	IconID               *uint32
+	NeededTalkPower      *int32
+	NeededSubscribePower *int32
+	IsDefault            *bool
+	PhoneticName         *string
+	MaxFamilyClients     *int32 // -2 inherits, -1 unlimited, otherwise a limit for this channel and its descendants
+	IsUnencrypted        *bool
+	DeleteDelaySec       *uint32
 }
 
 // CreateChannel creates a top-level or sub-channel using the provided parameters.
@@ -330,12 +338,15 @@ func (c *Client) CreateChannel(ctx context.Context, params ChannelParams) error 
 	if params.Name == nil || strings.TrimSpace(*params.Name) == "" {
 		return fmt.Errorf("client: channel name is required")
 	}
+	if err := params.ValidateAdvanced(); err != nil {
+		return err
+	}
 	msg := &protocol.ChannelCreate{
-		Name:     strings.TrimSpace(*params.Name),
-		ParentId: params.ParentID,
-		Topic:    params.Topic,
-		Description: params.Description,
-		Codec:    params.Codec,
+		Name:         strings.TrimSpace(*params.Name),
+		ParentId:     params.ParentID,
+		Topic:        params.Topic,
+		Description:  params.Description,
+		Codec:        params.Codec,
 		CodecQuality: params.CodecQuality,
 	}
 	if params.Password != nil && *params.Password != "" {
@@ -359,13 +370,16 @@ func (c *Client) CreateChannel(ctx context.Context, params ChannelParams) error 
 		msg.IsPermanent = protocol.Ptr(perm)
 		msg.IsSemiPermanent = protocol.Ptr(semi)
 	}
-	return c.SendMessageAndWait(ctx, msg)
+	return c.createChannelWithOptions(ctx, msg, params)
 }
 
 // EditChannel updates specified fields on channelID. Only non-nil fields are transmitted.
 func (c *Client) EditChannel(ctx context.Context, channelID protocol.ChannelId, params ChannelParams) error {
 	if channelID == 0 {
 		return fmt.Errorf("client: channel ID is required")
+	}
+	if err := params.ValidateAdvanced(); err != nil {
+		return err
 	}
 	msg := &protocol.ChannelEdit{
 		ChannelId:    channelID,
@@ -402,7 +416,7 @@ func (c *Client) EditChannel(ctx context.Context, channelID protocol.ChannelId, 
 		msg.IsPermanent = protocol.Ptr(perm)
 		msg.IsSemiPermanent = protocol.Ptr(semi)
 	}
-	return c.SendMessageAndWait(ctx, msg)
+	return c.editChannelWithOptions(ctx, msg, params)
 }
 
 // DeleteChannel deletes channelID. When force is true, clients inside are moved to the default channel.
@@ -583,25 +597,41 @@ func (c *Client) DeletePrivilegeKey(ctx context.Context, token string) error {
 // Per TS3 wire semantics, Password is transmitted as plaintext over the encrypted command stream;
 // setting Password to an empty string clears the server password.
 type ServerEditParams struct {
-	Name                        *string
-	WelcomeMessage              *string
-	HostMessage                 *string
-	HostMessageMode             *protocol.HostMessageMode
-	Password                    *string
-	MaxClients                  *uint16
-	NeededIdentitySecurityLevel *uint8
+	Name                          *string
+	WelcomeMessage                *string
+	HostMessage                   *string
+	HostMessageMode               *protocol.HostMessageMode
+	Password                      *string
+	MaxClients                    *uint16
+	NeededIdentitySecurityLevel   *uint8
+	HostBannerURL                 *string
+	HostBannerGfxURL              *string
+	HostBannerGfxIntervalSec      *uint32
+	HostBannerMode                *uint8
+	HostButtonTooltip             *string
+	HostButtonURL                 *string
+	HostButtonGfxURL              *string
+	IconID                        *uint32
+	CodecEncryptionMode           *protocol.CodecEncryptionMode
+	DefaultServerGroupID          *uint64
+	DefaultChannelGroupID         *uint64
+	DefaultChannelAdminGroupID    *uint64
+	MinClientVersion              *uint32
+	MinAndroidVersion             *uint32
+	MinIOSVersion                 *uint32
+	AntifloodPointsTickReduce     *uint32
+	AntifloodPointsToCommandBlock *uint32
+	AntifloodPointsToIPBlock      *uint32
+	AntifloodPointsToPluginBlock  *uint32
+	ComplainAutobanCount          *uint32
+	ComplainAutobanTimeSec        *uint32
+	ComplainRemoveTimeSec         *uint32
 }
 
 // EditServer updates the specified virtual server settings and refreshes OptionalServerData
 // so Book.Server() immediately reflects properties omitted from notifyserveredited.
 func (c *Client) EditServer(ctx context.Context, params ServerEditParams) error {
-	if params.Name == nil &&
-		params.WelcomeMessage == nil &&
-		params.HostMessage == nil &&
-		params.HostMessageMode == nil &&
-		params.Password == nil &&
-		params.MaxClients == nil &&
-		params.NeededIdentitySecurityLevel == nil {
+	if params == (ServerEditParams{}) {
 		return fmt.Errorf("client: at least one server property is required")
 	}
 	msg := &protocol.ServerEdit{
@@ -625,7 +655,10 @@ func (c *Client) EditServer(ctx context.Context, params ServerEditParams) error 
 	if params.MaxClients != nil && *params.MaxClients == 0 {
 		return fmt.Errorf("client: max clients must be at least 1")
 	}
-	if err := c.SendMessageAndWait(ctx, msg); err != nil {
+	if err := params.ValidateAdvanced(); err != nil {
+		return err
+	}
+	if err := c.SendMessageAndWait(ctx, params.serverEditCommand(msg)); err != nil {
 		return err
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, defaultNotifyFetchWait)
@@ -738,6 +771,11 @@ func (c *Client) SetNickname(ctx context.Context, nickname string) error {
 	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
 		Name: protocol.Ptr(nickname),
 	})
+}
+
+// SetChannelCommander changes only our own commander flag.
+func (c *Client) SetChannelCommander(ctx context.Context, enabled bool) error {
+	return c.SendMessageAndWait(ctx, &protocol.ClientUpdate{IsChannelCommander: &enabled})
 }
 
 // SetAway updates our away flag and away message (clears away message when away is false).

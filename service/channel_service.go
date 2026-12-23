@@ -12,6 +12,10 @@ import (
 	"ts3client/protocol"
 )
 
+// ErrChannelPartiallyUpdated identifies an acknowledged channel change followed
+// by a failed permission update; the underlying TS3 error remains available.
+var ErrChannelPartiallyUpdated = client.ErrChannelPartiallyUpdated
+
 // ChannelService exposes channel tree snapshots, channel/client detail queries, channel joining,
 // and channel view subscriptions via pure JSON DTOs.
 type ChannelService struct {
@@ -475,11 +479,19 @@ func (s *ChannelService) CreateChannel(ctx context.Context, req CreateChannelReq
 		quality = *req.CodecQuality
 	}
 	params := client.ChannelParams{
-		Name:         &name,
-		ChannelType:  &chType,
-		Codec:        &codec,
-		CodecQuality: &quality,
-		MaxClients:   req.MaxClients,
+		Name:                 &name,
+		ChannelType:          &chType,
+		Codec:                &codec,
+		CodecQuality:         &quality,
+		MaxClients:           req.MaxClients,
+		IconID:               req.IconID,
+		NeededTalkPower:      req.NeededTalkPower,
+		NeededSubscribePower: req.NeededSubscribePower,
+		IsDefault:            req.IsDefault,
+		PhoneticName:         req.PhoneticName,
+		MaxFamilyClients:     req.MaxFamilyClients,
+		IsUnencrypted:        req.IsUnencrypted,
+		DeleteDelaySec:       req.DeleteDelaySec,
 	}
 	if req.ParentID != 0 {
 		pid := protocol.ChannelId(req.ParentID)
@@ -496,6 +508,9 @@ func (s *ChannelService) CreateChannel(ctx context.Context, req CreateChannelReq
 	if req.Password != "" {
 		pw := req.Password
 		params.Password = &pw
+	}
+	if err := params.ValidateAdvanced(); err != nil {
+		return AckResp{}, invalidArg("%s", err)
 	}
 	if err := sess.cli.CreateChannel(ctx, params); err != nil {
 		return AckResp{}, mapError(err)
@@ -524,6 +539,14 @@ func (s *ChannelService) EditChannel(ctx context.Context, req EditChannelReq) (A
 	params.Description = req.Description
 	params.Password = req.Password
 	params.MaxClients = req.MaxClients
+	params.IconID = req.IconID
+	params.NeededTalkPower = req.NeededTalkPower
+	params.NeededSubscribePower = req.NeededSubscribePower
+	params.IsDefault = req.IsDefault
+	params.PhoneticName = req.PhoneticName
+	params.MaxFamilyClients = req.MaxFamilyClients
+	params.IsUnencrypted = req.IsUnencrypted
+	params.DeleteDelaySec = req.DeleteDelaySec
 	if req.ChannelType != nil {
 		chType, err := normalizeChannelType(*req.ChannelType)
 		if err != nil {
@@ -543,6 +566,12 @@ func (s *ChannelService) EditChannel(ctx context.Context, req EditChannelReq) (A
 			return AckResp{}, invalidArg("codecQuality must be between 0 and 10")
 		}
 		params.CodecQuality = req.CodecQuality
+	}
+	if params == (client.ChannelParams{}) {
+		return AckResp{}, invalidArg("at least one channel property must be specified")
+	}
+	if err := params.ValidateAdvanced(); err != nil {
+		return AckResp{}, invalidArg("%s", err)
 	}
 	if err := sess.cli.EditChannel(ctx, protocol.ChannelId(req.ChannelID), params); err != nil {
 		return AckResp{}, mapError(err)
