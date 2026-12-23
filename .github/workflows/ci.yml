@@ -180,8 +180,8 @@ jobs:
           pactl load-module module-null-sink sink_name=wespeak_ci rate=48000 channels=2
           WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseLoopback$' ./voice/audio
           set -o pipefail
-          WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=1 -timeout=45s -run '^TestPulseEchoLoopback$' ./voice | tee "$RUNNER_TEMP/pulse-echo.log"
-          grep -q '^--- PASS: TestPulseEchoLoopback ' "$RUNNER_TEMP/pulse-echo.log"
+          WESPEAK_PULSE_TEST_SINK=wespeak_ci go test -v -count=3 -timeout=45s -run '^TestPulseEchoLoopback$' ./voice | tee "$RUNNER_TEMP/pulse-echo.log"
+          test "$(grep -c '^--- PASS: TestPulseEchoLoopback ' "$RUNNER_TEMP/pulse-echo.log")" -eq 3
 
       - name: Check device startup, cancellation and sound caching for data races
         run: CGO_ENABLED=1 go test -race -count=3 -run 'PendingMicTest|PendingCapture|InputSwitchWhileStartingPlayback|CachedCueDoesNotWaitForAnotherLoad|NamedCuesLoadOnlyOnCacheMiss|TestEchoConcurrentReset|TestEngineEcho' ./service ./voice ./voice/pipeline

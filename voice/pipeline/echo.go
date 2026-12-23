@@ -143,13 +143,18 @@ func (a *echoAlignment) locate(history, mic []float32, written int64) (start int
 	last := echoHistory - echoFrame
 	expected := int(a.next - base)
 	newPlayback := written != a.lastWritten
-	a.lastWritten = written
 	tracking := (a.locked || a.candidate) && expected >= first && expected <= last
 	if !newPlayback && !tracking {
 		// Never fit the same stale reference again after playback stopped.
 		return 0, false, false
 	}
 	_, power := echoMoments(mic)
+	// Startup silence can share a capture batch with the first audible frame.
+	// It provides no information about which playback samples have arrived.
+	if !tracking && power < echoMinPower*echoFrame {
+		return 0, false, false
+	}
+	a.lastWritten = written
 	if tracking {
 		a.next += echoFrame
 		if power < echoMinPower*echoFrame {
@@ -179,7 +184,7 @@ func (a *echoAlignment) locate(history, mic []float32, written int64) (start int
 	}
 	reset = a.locked || a.candidate
 	a.locked, a.candidate = false, false
-	if !newPlayback || power < echoMinPower*echoFrame {
+	if !newPlayback {
 		return 0, reset, false
 	}
 	pos, score := findEcho(history, mic, first, last)
@@ -233,6 +238,8 @@ func echoMatch(x, y []float32) float64 {
 	return xy * xy / (xx * yy)
 }
 
+func absEchoDistance(x int) int { return max(x, -x) }
+
 // A short box filter before decimation preserves narrow speech bands while
 // allowing a bounded full delay search. Refine the winning bin at 48 kHz.
 func findEcho(history, mic []float32, first, last int) (int, float64) {
@@ -263,6 +270,11 @@ func findEcho(history, mic []float32, first, last int) (int, float64) {
 		sx += float64(v)
 		xx += float64(v) * float64(v)
 	}
+	// Repetitive signals have equally strong peaks one period apart.
+	// Choosing the newest peak exhausts the reference on the next capture
+	// if the OS delivers a burst. Prefer earlier samples in a tie, keeping
+	// a few frames free for playback that advances ahead of capture.
+	preferred := first + (last-first)/5
 	best, bestScore := last, 0.0
 	for i := last / step; i >= first/step; i-- {
 		power := xx - sx*sx/n
@@ -273,7 +285,8 @@ func findEcho(history, mic []float32, first, last int) (int, float64) {
 			}
 			cross -= sx * sy / n
 			score := cross * cross / (power * yy)
-			if score > bestScore {
+			nearer := absEchoDistance(i*step-preferred) < absEchoDistance(best-preferred)
+			if score > bestScore+1e-9 || (math.Abs(score-bestScore) <= 1e-9 && nearer) {
 				best, bestScore = i*step, score
 			}
 		}
