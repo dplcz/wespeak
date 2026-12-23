@@ -1,0 +1,17 @@
+/.hvigor/
+/.ohpm/
+/.preview/
+/local.properties
+/.idea/
+/build/
+/entry/build/
+/entry/.preview/
+/entry/libs/
+oh_modules/
+oh-package-lock.json5
+*.p12
+*.cer
+*.p7b
+*.csr
+*.hap
+*.app
