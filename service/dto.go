@@ -524,6 +524,7 @@ type ClientDTO struct {
 	OutputHardwareEnabled bool     `json:"outputHardwareEnabled"`
 	TalkPower             int32    `json:"talkPower"`
 	TalkPowerGranted      bool     `json:"talkPowerGranted"`
+	CanMove               *bool    `json:"canMove,omitempty"`
 	TalkPowerRequesting   bool     `json:"talkPowerRequesting"`
 	TalkPowerRequestMsg   string   `json:"talkPowerRequestMsg,omitempty"`
 	IsAway                bool     `json:"isAway"`

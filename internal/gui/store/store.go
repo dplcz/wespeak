@@ -168,6 +168,9 @@ type SessionState struct {
 	ChannelDetail       *service.ChannelDetailDTO
 	ClientContextMenuID uint16
 
+	// Mobile channel tree long-press move-target state (UI-004).
+	MobileMoveClientID uint16
+
 	// Telemetry
 	LatestStats    *service.ConnectionStatsDTO
 	BytesSentTotal uint64
@@ -1481,6 +1484,27 @@ func (sess *SessionState) ClientChannelGroupName(cl service.ClientDTO) string {
 		return g.Name
 	}
 	return ""
+}
+
+// ClearClientDrag resets any in-progress mobile move-target state.
+func (sess *SessionState) ClearClientDrag() {
+	if sess == nil {
+		return
+	}
+	sess.MobileMoveClientID = 0
+}
+
+// CanMoveClient reports whether the local user may attempt to drag-move cl to another channel.
+// When the server provides notifyclientpermhints (CanMove != nil), honor it directly;
+// otherwise allow the attempt so the server remains authoritative and returns permission errors.
+func (sess *SessionState) CanMoveClient(cl service.ClientDTO) bool {
+	if sess == nil || sess.State != service.ConnectionStateConnected || cl.ID == 0 || cl.ID == sess.OwnClientID {
+		return false
+	}
+	if cl.CanMove != nil {
+		return *cl.CanMove
+	}
+	return true
 }
 
 // RecordStats stores the latest connection telemetry snapshot and synchronizes

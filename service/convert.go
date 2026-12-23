@@ -543,6 +543,10 @@ func toClientDTO(cl *book.Client) ClientDTO {
 	if cl.Uid != nil {
 		dto.UID = string(*cl.Uid)
 	}
+	if cl.PermissionHints != nil {
+		canMove := cl.PermissionHints.Has(protocol.ClientPermissionHintMoveClient)
+		dto.CanMove = &canMove
+	}
 	if cl.AwayMessage != nil {
 		dto.AwayMessage = *cl.AwayMessage
 	}

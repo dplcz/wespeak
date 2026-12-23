@@ -1217,6 +1217,53 @@ func (s *AppStore) SubmitModerationModal() {
 	}()
 }
 
+// MoveClientToChannel moves target client into the specified channel.
+func (s *AppStore) MoveClientToChannel(clientID uint16, clientName string, targetChannelID uint64, targetChannelName string) {
+	if !s.IsConnected() || clientID == 0 || targetChannelID == 0 {
+		return
+	}
+	sess := s.Session()
+	if cl, ok := sess.ClientsByID[clientID]; ok {
+		if cl.ChannelID == targetChannelID {
+			return
+		}
+		if clientName == "" {
+			clientName = cl.Name
+		}
+	}
+	if targetChannelName == "" {
+		if ch, ok := sess.ChannelsByID[targetChannelID]; ok {
+			targetChannelName = ch.Name
+		}
+	}
+	isOwnChannel := targetChannelID == sess.OwnChannelID
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
+			SessionID:        sessID,
+			TargetClientID:   clientID,
+			TargetClientName: clientName,
+			ChannelID:        targetChannelID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			msg := fmt.Sprintf("已将 %s 移动到当前频道", clientName)
+			if !isOwnChannel && targetChannelName != "" {
+				msg = fmt.Sprintf("已将 %s 移动到「%s」", clientName, targetChannelName)
+			} else if !isOwnChannel {
+				msg = fmt.Sprintf("已将 %s 移动到目标频道", clientName)
+			}
+			s.PushToast(ToastNotice{Title: msg, Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
 // MoveClientToOwnChannel moves target client cl directly into our current channel.
 func (s *AppStore) MoveClientToOwnChannel(cl service.ClientDTO) {
 	if !s.IsConnected() {
@@ -1226,26 +1273,7 @@ func (s *AppStore) MoveClientToOwnChannel(cl service.ClientDTO) {
 	if sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID {
 		return
 	}
-	sessID := s.ActiveSessionID
-	targetChID := sess.OwnChannelID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
-			SessionID:        sessID,
-			TargetClientID:   cl.ID,
-			TargetClientName: cl.Name,
-			ChannelID:        targetChID,
-		})
-		s.DispatchUI(func() {
-			if err != nil {
-				s.PushErrorToast(err)
-				return
-			}
-			s.PushToast(ToastNotice{Title: fmt.Sprintf("已将 %s 移动到当前频道", cl.Name), Type: "success"})
-			s.RefreshChannelTree()
-		})
-	}()
+	s.MoveClientToChannel(cl.ID, cl.Name, sess.OwnChannelID, "")
 }
 
 // OpenMoveClientModal opens the channel selector modal to move cl to another channel.

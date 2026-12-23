@@ -548,6 +548,9 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		delete(sess.ClientsByID, p.ClientID)
 		delete(sess.Talkers, p.ClientID)
 		delete(sess.Composing, p.ClientID)
+		if sess.MobileMoveClientID == p.ClientID {
+			sess.ClearClientDrag()
+		}
 		if p.ClientID != sess.OwnClientID && p.Reason != "Subscription" && wasInMyChannel && sess.OwnChannelID != 0 {
 			if p.Reason == "LostConnection" {
 				s.PlayCue(sounds.CueUserLostCurrentChannel)

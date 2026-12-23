@@ -13,6 +13,12 @@ import (
 	"ts3client/service"
 )
 
+type clientDragPayload struct {
+	ClientID        uint16
+	ClientName      string
+	SourceChannelID uint64
+}
+
 // MenuAction defines a declarative entry in the M7-extensible context menu registry.
 type MenuAction struct {
 	Label     string
@@ -40,6 +46,10 @@ func ChannelTreePane(c *ui.Context, st *store.AppStore) {
 			ui.SearchField(c, &sess.ChannelFilter).Placeholder("筛选频道或成员…").WidthPercent(100)
 		})
 
+		if st.PhoneMode {
+			renderMobileMoveBanner(c, st, p, sess)
+		}
+
 		// Virtualized Channel & Member Tree (ui.Outline)
 		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 6, 6, 6).Children(func() {
 			renderChannelOutline(c, st, p, sess)
@@ -47,6 +57,41 @@ func ChannelTreePane(c *ui.Context, st *store.AppStore) {
 
 		// Sticky 72px Personal Voice Control Dock
 		VoiceDock(c, st)
+	})
+}
+
+func syncClientDragState(st *store.AppStore, sess *store.SessionState) {
+	if !st.IsConnected() {
+		sess.ClearClientDrag()
+		return
+	}
+	if sess.MobileMoveClientID != 0 {
+		if cl, ok := sess.ClientsByID[sess.MobileMoveClientID]; !ok || !sess.CanMoveClient(cl) {
+			sess.MobileMoveClientID = 0
+		}
+	}
+}
+
+func renderMobileMoveBanner(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+	if sess.MobileMoveClientID == 0 {
+		return
+	}
+	cl, ok := sess.ClientsByID[sess.MobileMoveClientID]
+	if !ok || !st.IsConnected() || !sess.CanMoveClient(cl) {
+		sess.MobileMoveClientID = 0
+		return
+	}
+	ui.Row(c).Margin(0, 10, 6, 10).Padding(6, 10).Gap(8).Radius(8).AlignItems(ui.Center).
+		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.45)).Children(func() {
+		ui.Textf(c, "移动 %s：请选择目标频道", cl.Name).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0).SingleLine()
+		cancelBtn := ui.ButtonBase(c.Key("cancel-mobile-move")).Height(24).Padding(0, 8).Radius(6).Center().
+			Cursor(ui.CursorPointer).Background(p.Surface).Label("取消移动")
+		cancelBtn.Children(func() {
+			ui.Text(c, "取消").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+		})
+		if cancelBtn.Clicked() {
+			sess.MobileMoveClientID = 0
+		}
 	})
 }
 
@@ -228,6 +273,51 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 	outline.List.SelectionColor = p.Selected
 	outline.List.SelectionTextColor = p.Text
 
+	syncClientDragState(st, sess)
+	if !st.PhoneMode {
+		outline.List.DragRows = func(rows []int) any {
+			if !st.IsConnected() || len(rows) != 1 || rows[0] < 0 || rows[0] >= outline.Rows() {
+				return nil
+			}
+			key := outline.Item(rows[0])
+			if !strings.HasPrefix(key, "cl:") {
+				return nil
+			}
+			cl, ok := clLookup[key]
+			if !ok {
+				return nil
+			}
+			if latest, exists := sess.ClientsByID[cl.ID]; exists {
+				cl = latest
+			}
+			if !sess.CanMoveClient(cl) {
+				return nil
+			}
+			return clientDragPayload{
+				ClientID:        cl.ID,
+				ClientName:      cl.Name,
+				SourceChannelID: cl.ChannelID,
+			}
+		}
+		outline.List.DragLabel = func(rows []int) string {
+			if len(rows) != 1 || rows[0] < 0 || rows[0] >= outline.Rows() {
+				return ""
+			}
+			cl, ok := clLookup[outline.Item(rows[0])]
+			if !ok {
+				return ""
+			}
+			if latest, exists := sess.ClientsByID[cl.ID]; exists {
+				cl = latest
+			}
+			return fmt.Sprintf("移动 %s", cl.Name)
+		}
+	} else {
+		// Keep outline rows non-draggable on touch so vertical scrolling is never hijacked.
+		outline.List.DragRows = nil
+		outline.List.DragLabel = nil
+	}
+
 	out := ui.Outline(c.Key(outlineKey), outline, roots, func(key string) []string {
 		return childrenMap[key]
 	}, func(key string) {
@@ -276,12 +366,35 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 	if isCurrent {
 		row.Background(p.AccentSoft.Alpha(0.75))
 	}
+	var movingCl service.ClientDTO
+	isMoveTarget := false
 	if !st.PhoneMode {
+		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.SourceChannelID != ch.ID {
+			row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
+		}
+		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.SourceChannelID != ch.ID {
+			st.MoveClientToChannel(drag.ClientID, drag.ClientName, ch.ID, ch.Name)
+		}
 		row.PopoverMenu(func(m *ui.Menu) {
 			renderMenuActions(m, buildChannelMenuActions(st, ch))
 		})
+	} else if sess.MobileMoveClientID != 0 && st.IsConnected() {
+		if cl, ok := sess.ClientsByID[sess.MobileMoveClientID]; ok && sess.CanMoveClient(cl) && cl.ChannelID != ch.ID {
+			movingCl = cl
+			isMoveTarget = true
+			row.Border(1, p.Accent.Alpha(0.45))
+		}
 	}
-	if row.RowClicked() || (st.PhoneMode && row.LongPressed()) {
+	if st.PhoneMode {
+		if row.Clicked() || row.LongPressed() {
+			if isMoveTarget {
+				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
+				sess.MobileMoveClientID = 0
+			} else {
+				st.InspectChannel(ch.ID)
+			}
+		}
+	} else if row.RowClicked() {
 		st.InspectChannel(ch.ID)
 	}
 	row.Children(func() {
@@ -318,7 +431,17 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 			ui.Textf(c, "%d", members).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).
 				Padding(1, 5).Radius(999).Background(p.Elevated).Shrink(0)
 		}
-		if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
+		if st.PhoneMode && isMoveTarget {
+			moveBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-move-%d", ch.ID))).Height(28).Padding(0, 10).
+				Radius(7).Center().Background(p.Accent).Shrink(0).Cursor(ui.CursorPointer).Label("移到这里")
+			moveBtn.Children(func() {
+				ui.Text(c, "移到这里").FontSize(12).FontWeight(600).TextColor(p.AccentText).SingleLine()
+			})
+			if moveBtn.Clicked() {
+				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
+				sess.MobileMoveClientID = 0
+			}
+		} else if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
 			joinBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-join-%d", ch.ID))).Height(28).Padding(0, 10).
 				Radius(7).Center().Background(p.AccentSoft).Shrink(0).Cursor(ui.CursorPointer).Label("加入频道")
 			joinBtn.Children(func() {
@@ -339,39 +462,52 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 
 	rowH := float32(29)
 	fontSize := float32(13)
+	avatarSize := float32(22)
 	if st.PhoneMode {
 		rowH = 42
 		fontSize = 14
+		avatarSize = 26
 	}
 	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(7).Radius(6).AlignItems(ui.Center)
+	dropTarget := false
+	if !st.PhoneMode {
+		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
+			dropTarget = true
+		}
+		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
+			targetName := ""
+			if ch, ok := sess.ChannelsByID[cl.ChannelID]; ok {
+				targetName = ch.Name
+			}
+			st.MoveClientToChannel(drag.ClientID, drag.ClientName, cl.ChannelID, targetName)
+		}
+	}
 	switch {
+	case dropTarget:
+		row.Background(p.AccentSoft.Alpha(0.6)).Border(1, p.Accent.Alpha(0.6))
+	case st.PhoneMode && sess.MobileMoveClientID == cl.ID:
+		row.Background(p.AccentSoft.Alpha(0.8)).Border(1, p.Accent.Alpha(0.75))
 	case whispering:
 		row.Background(p.WhisperSoft)
 	case talking:
 		row.Background(p.TalkingSoft)
 	}
-	if row.RowClicked() || (st.PhoneMode && row.LongPressed()) {
+	if st.PhoneMode {
+		if row.LongPressed() {
+			if sess.CanMoveClient(cl) {
+				sess.MobileMoveClientID = cl.ID
+			} else {
+				st.InspectClient(cl.ID)
+			}
+		} else if row.Clicked() {
+			st.InspectClient(cl.ID)
+		}
+	} else if row.RowClicked() {
 		st.InspectClient(cl.ID)
 	}
 	row.Children(func() {
-		// Acoustic status dot
-		dotColor := p.IdleDot
-		switch {
-		case whispering:
-			dotColor = p.Whisper
-		case talking:
-			dotColor = p.Talking
-		case cl.IsAway:
-			dotColor = p.Away
-		case cl.OutputMuted || cl.InputMuted:
-			dotColor = p.Danger.Alpha(0.75)
-		}
-		dot := ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
-		if whispering {
-			dot.Shadow(0, 0, 6, 0, p.Whisper)
-		} else if talking {
-			dot.Shadow(0, 0, 6, 0, p.Talking)
-		}
+		// Compact member avatar with speaking/whispering ring and initial fallback (UI-003).
+		AvatarBadge(c, p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, avatarSize, talking, whispering)
 
 		nameText := cl.Name
 		if isSelf {
@@ -500,12 +636,6 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			talkLbl = "撤销发言权"
 		}
 		renderContextMenuItems(c, p, cm, []MenuAction{
-			{
-				Label:    "拉到我所在频道",
-				Disabled: sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID,
-				OnSelect: func() { st.MoveClientToOwnChannel(cl) },
-			},
-			{Label: "移动到其他频道…", OnSelect: func() { st.OpenMoveClientModal(cl) }},
 			{Label: talkLbl, OnSelect: func() { st.ToggleClientTalkPower(cl) }},
 			{Label: "管理分组…", OnSelect: func() { st.OpenClientGroupsModal(cl) }},
 			{Separator: true},
