@@ -1217,6 +1217,53 @@ func (s *AppStore) SubmitModerationModal() {
 	}()
 }
 
+// MoveClientToChannel moves target client into the specified channel.
+func (s *AppStore) MoveClientToChannel(clientID uint16, clientName string, targetChannelID uint64, targetChannelName string) {
+	if !s.IsConnected() || clientID == 0 || targetChannelID == 0 {
+		return
+	}
+	sess := s.Session()
+	if cl, ok := sess.ClientsByID[clientID]; ok {
+		if cl.ChannelID == targetChannelID {
+			return
+		}
+		if clientName == "" {
+			clientName = cl.Name
+		}
+	}
+	if targetChannelName == "" {
+		if ch, ok := sess.ChannelsByID[targetChannelID]; ok {
+			targetChannelName = ch.Name
+		}
+	}
+	isOwnChannel := targetChannelID == sess.OwnChannelID
+	sessID := s.ActiveSessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
+			SessionID:        sessID,
+			TargetClientID:   clientID,
+			TargetClientName: clientName,
+			ChannelID:        targetChannelID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				s.PushErrorToast(err)
+				return
+			}
+			msg := fmt.Sprintf("已将 %s 移动到当前频道", clientName)
+			if !isOwnChannel && targetChannelName != "" {
+				msg = fmt.Sprintf("已将 %s 移动到「%s」", clientName, targetChannelName)
+			} else if !isOwnChannel {
+				msg = fmt.Sprintf("已将 %s 移动到目标频道", clientName)
+			}
+			s.PushToast(ToastNotice{Title: msg, Type: "success"})
+			s.RefreshChannelTree()
+		})
+	}()
+}
+
 // MoveClientToOwnChannel moves target client cl directly into our current channel.
 func (s *AppStore) MoveClientToOwnChannel(cl service.ClientDTO) {
 	if !s.IsConnected() {
@@ -1226,26 +1273,7 @@ func (s *AppStore) MoveClientToOwnChannel(cl service.ClientDTO) {
 	if sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID {
 		return
 	}
-	sessID := s.ActiveSessionID
-	targetChID := sess.OwnChannelID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		_, err := s.App.Channel.MoveClient(ctx, service.MoveClientReq{
-			SessionID:        sessID,
-			TargetClientID:   cl.ID,
-			TargetClientName: cl.Name,
-			ChannelID:        targetChID,
-		})
-		s.DispatchUI(func() {
-			if err != nil {
-				s.PushErrorToast(err)
-				return
-			}
-			s.PushToast(ToastNotice{Title: fmt.Sprintf("已将 %s 移动到当前频道", cl.Name), Type: "success"})
-			s.RefreshChannelTree()
-		})
-	}()
+	s.MoveClientToChannel(cl.ID, cl.Name, sess.OwnChannelID, "")
 }
 
 // OpenMoveClientModal opens the channel selector modal to move cl to another channel.
@@ -1560,6 +1588,127 @@ func (s *AppStore) SubmitDeleteChannelModal() {
 			}
 			s.PushToast(ToastNotice{Title: msg, Type: "success"})
 			s.RefreshChannelTree()
+		})
+	}()
+}
+
+// MoveChannel moves channelID under parentID immediately after orderID (0 places it first).
+func (s *AppStore) MoveChannel(channelID uint64, channelName string, parentID, orderID uint64) {
+	if !s.IsConnected() || channelID == 0 {
+		return
+	}
+	sessID := s.ActiveSessionID
+	if channelName == "" {
+		if ch, ok := s.Session().ChannelsByID[channelID]; ok {
+			channelName = ch.Name
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveChannel(ctx, service.MoveChannelReq{
+			SessionID: sessID,
+			ChannelID: channelID,
+			ParentID:  parentID,
+			OrderID:   orderID,
+		})
+		s.DispatchUI(func() {
+			if err != nil {
+				if s.ActiveSessionID == sessID {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			msg := fmt.Sprintf("已移动频道「%s」", channelName)
+			if s.ActiveSessionID == sessID {
+				s.PushToast(ToastNotice{Title: msg, Type: "success"})
+				s.RefreshChannelTree()
+			}
+		})
+	}()
+}
+
+// MoveChannelStep nudges ch up (delta < 0) or down (delta > 0) among its current siblings.
+func (s *AppStore) MoveChannelStep(ch service.ChannelDTO, delta int) {
+	if !s.IsConnected() || delta == 0 {
+		return
+	}
+	sess := s.Session()
+	parentID, upOrderID, downOrderID, canUp, canDown := sess.ChannelMoveNeighbors(ch.ID)
+	switch {
+	case delta < 0 && canUp:
+		s.MoveChannel(ch.ID, ch.Name, parentID, upOrderID)
+	case delta > 0 && canDown:
+		s.MoveChannel(ch.ID, ch.Name, parentID, downOrderID)
+	}
+}
+
+// OpenMoveChannelModal opens the reparent/reorder dialog for ch.
+func (s *AppStore) OpenMoveChannelModal(ch service.ChannelDTO) {
+	sess := s.Session()
+	siblings := sess.ChannelSiblings(ch.ParentID)
+	var curOrder uint64
+	for i, sib := range siblings {
+		if sib.ID == ch.ID {
+			if i > 0 {
+				curOrder = siblings[i-1].ID
+			}
+			break
+		}
+	}
+	s.MoveChannelModal = MoveChannelModalState{
+		Open:        true,
+		ChannelID:   ch.ID,
+		ChannelName: ch.Name,
+		ParentID:    ch.ParentID,
+		OrderID:     curOrder,
+	}
+}
+
+// SubmitMoveChannelModal submits the selected parent and sibling order via channelmove.
+func (s *AppStore) SubmitMoveChannelModal() {
+	m := &s.MoveChannelModal
+	if m.Submitting || !s.IsConnected() {
+		return
+	}
+	sessID := s.ActiveSessionID
+	chID := m.ChannelID
+	chName := m.ChannelName
+	parentID := m.ParentID
+	orderID := m.OrderID
+	m.Submitting = true
+	m.Error = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, err := s.App.Channel.MoveChannel(ctx, service.MoveChannelReq{
+			SessionID: sessID,
+			ChannelID: chID,
+			ParentID:  parentID,
+			OrderID:   orderID,
+		})
+		s.DispatchUI(func() {
+			sameModal := s.MoveChannelModal.ChannelID == chID
+			if sameModal {
+				s.MoveChannelModal.Submitting = false
+			}
+			if err != nil {
+				if sameModal {
+					s.MoveChannelModal.Error = theme.FriendlyError(err)
+				} else if s.ActiveSessionID == sessID {
+					s.PushErrorToast(err)
+				}
+				return
+			}
+			if sameModal {
+				s.MoveChannelModal = MoveChannelModalState{}
+			}
+			msg := fmt.Sprintf("已移动频道「%s」", chName)
+			if s.ActiveSessionID == sessID {
+				s.PushToast(ToastNotice{Title: msg, Type: "success"})
+				s.RefreshChannelTree()
+			}
 		})
 	}()
 }

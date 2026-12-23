@@ -86,7 +86,16 @@ func FriendlyError(err error) string {
 				return "当前身份安全等级不足，请先在身份页提升安全等级"
 			case strings.Contains(lower, "banned"):
 				return "当前账号已被服务器限制进入"
+			case strings.Contains(lower, "invalid channel order"):
+				return "频道排序位置无效，请刷新后重试"
+			case strings.Contains(lower, "non permanent") || strings.Contains(lower, "parent can not"):
+				return "永久频道不能移动到临时或半永久频道下"
+			case strings.Contains(lower, "channel name is already in use"):
+				return "目标层级下已存在同名频道"
 			default:
+				if se.TS3Code != 0 {
+					return fmt.Sprintf("服务器拒绝了此操作（错误码 %d）", se.TS3Code)
+				}
 				return "服务器拒绝了此操作，请稍后再试"
 			}
 		default:

@@ -416,6 +416,57 @@ func (c *Client) DeleteChannel(ctx context.Context, channelID protocol.ChannelId
 	})
 }
 
+// MoveChannel reparents and/or reorders channelID under parentID immediately after orderID
+// (orderID == 0 places it as the first child of parentID).
+// Same-parent reordering uses channeledit (channel_order) because TS3 servers return
+// error 770 (channel_already_in) when channelmove receives the channel's current parent.
+func (c *Client) MoveChannel(ctx context.Context, channelID, parentID, orderID protocol.ChannelId) error {
+	if channelID == 0 {
+		return fmt.Errorf("client: channel ID is required")
+	}
+	if channelID == parentID {
+		return fmt.Errorf("client: cannot move channel into itself")
+	}
+	if parentID != 0 {
+		// Prevent creating a parent cycle using the current book view.
+		seen := map[protocol.ChannelId]bool{channelID: true}
+		cur := parentID
+		for cur != 0 {
+			if seen[cur] {
+				return fmt.Errorf("client: cannot move channel into its own descendant")
+			}
+			seen[cur] = true
+			ch, ok := c.book.Channel(cur)
+			if !ok {
+				break
+			}
+			cur = ch.Parent
+		}
+	}
+	if orderID == channelID {
+		orderID = 0
+	}
+	if ch, ok := c.book.Channel(channelID); ok && ch.Parent == parentID {
+		return c.SendMessageAndWait(ctx, &protocol.ChannelEdit{
+			ChannelId: channelID,
+			Order:     protocol.Ptr(orderID),
+		})
+	}
+	err := c.SendMessageAndWait(ctx, &protocol.ChannelMove{
+		ChannelId: channelID,
+		ParentId:  parentID,
+		Order:     protocol.Ptr(orderID),
+	})
+	if errors.Is(err, protocol.ErrChannelAlreadyIn) {
+		// Race where the server already moved the channel under parentID: apply sibling order via channeledit.
+		return c.SendMessageAndWait(ctx, &protocol.ChannelEdit{
+			ChannelId: channelID,
+			Order:     protocol.Ptr(orderID),
+		})
+	}
+	return err
+}
+
 // --- Group Assignment, Privilege Keys, Server Settings & Bans (Batch 2) ---
 
 // AddClientToServerGroup assigns clientDBID to serverGroupID.
