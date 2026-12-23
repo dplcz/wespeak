@@ -186,7 +186,9 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 		tester.Frame()
 	}
 
-	dragBetween := func(from, to string, yFrac float32) {
+	// Desktop channel rows are 30 DIPs tall with vertically centered labels.
+	// Offset from the label center so font-metric differences across OSes stay well inside the drop zone.
+	dragBetween := func(from, to string, yOffset float32) {
 		t.Helper()
 		fromRect, ok := tester.Find(from)
 		if !ok {
@@ -199,9 +201,10 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 		fx := fromRect.X + fromRect.W/2
 		fy := fromRect.Y + fromRect.H/2
 		tx := toRect.X + toRect.W/2
-		ty := toRect.Y + toRect.H*yFrac
+		ty := toRect.Y + toRect.H/2 + yOffset
 		tester.Press(fx, fy)
 		tester.Move(fx+6, fy)
+		tester.Frame()
 		tester.Move(tx, ty)
 		tester.Frame()
 		tester.Move(tx, ty)
@@ -218,9 +221,9 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 		t.Fatalf("expected insert-before second -> (%d, %d), got (%d, %d)", roots[1].ParentID, roots[0].ID, pid, oid)
 	}
 
-	// 1. Drop onto bottom edge of same-parent dst -> reorders via channeledit (channel_order).
+	// 1. Drop onto bottom edge (+11 DIPs from center -> ~87% of 30 DIP row) -> reorders via channeledit.
 	st.PendingToasts = nil
-	dragBetween(src.Name, dst.Name, 0.9)
+	dragBetween(src.Name, dst.Name, 11)
 	waitForDispatch(t, updates, func() bool {
 		cid, _ := srv.LastChannelEditOrder()
 		return cid == src.ID && len(st.PendingToasts) > 0
@@ -229,9 +232,9 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 		t.Fatalf("expected same-parent drop-after channeledit (%d, %d), got (%d, %d)", src.ID, dst.ID, cid, order)
 	}
 
-	// 2. Drop onto center of dst -> reparent inside dst as first child.
+	// 2. Drop onto center (0 DIP offset) -> reparent inside dst as first child.
 	st.PendingToasts = nil
-	dragBetween(src.Name, dst.Name, 0.5)
+	dragBetween(src.Name, dst.Name, 0)
 	waitForDispatch(t, updates, func() bool {
 		_, cpid, _ := srv.LastChannelMove()
 		return cpid == dst.ID && len(st.PendingToasts) > 0
