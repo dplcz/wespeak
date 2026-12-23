@@ -1,0 +1,58 @@
+name: HarmonyOS
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/harmony.yml'
+      - 'cmd/ts3harmony/**'
+      - 'internal/harmony*/**'
+      - 'scripts/*harmony*'
+  pull_request:
+    paths:
+      - '.github/workflows/harmony.yml'
+      - 'cmd/ts3harmony/**'
+      - 'internal/harmony*/**'
+      - 'scripts/*harmony*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  hap:
+    name: Foreground voice client (HarmonyOS arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test foreground lifecycle, voice bridge and PCM queues
+        run: |
+          node cmd/ts3harmony/tests/foreground.mjs
+          cc -std=c11 -O2 -Wall -Wextra -Werror internal/harmonyvoice/testdata/queue_test.c -o "$RUNNER_TEMP/queue-test"
+          "$RUNNER_TEMP/queue-test"
+          CGO_ENABLED=1 go test -race -count=2 ./internal/harmony ./internal/harmonyvoice
+      - uses: actions/cache@v4
+        with:
+          path: build/harmony/downloads
+          key: harmony-linux-5.1.0.840-go1.27.5-hmos.2
+      - name: Verify and install isolated HarmonyOS toolchains
+        run: bash scripts/setup-harmony.sh "$PWD/build/harmony"
+      - name: Build native module and check unsigned HAP
+        run: bash scripts/build-harmony.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WeSpeak-harmonyos-arm64-unsigned
+          path: dist/WeSpeak-harmonyos-arm64-unsigned.hap
+          if-no-files-found: error
+          retention-days: 14

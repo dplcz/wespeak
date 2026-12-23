@@ -1,0 +1,5 @@
+{
+  "string": [
+    { "name": "microphone_reason", "value": "在语音频道发言时采集声音。拒绝后仍可收听。" }
+  ]
+}
