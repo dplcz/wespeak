@@ -122,6 +122,7 @@ func MobileTopBar(c *ui.Context, st *store.AppStore) {
 				}
 			}
 
+			OfflineInboxButton(c, st)
 			mobileIconButton(c, p, "mob-search", theme.IconSearch, "快捷搜索", false, func() {
 				st.Palette.Open = true
 			})

@@ -202,11 +202,17 @@ func handlePhoneBack(st *store.AppStore) bool {
 	case st.BansModal.Open:
 		st.BansModal.Open = false
 		return true
+	case st.ClientDBModal != nil && st.ClientDBModal.Open:
+		st.BackClientDBModal()
+		return true
 	case st.ProfileModal.Open:
 		st.ProfileModal.Open = false
 		return true
 	case st.PokeModal.Open:
 		st.PokeModal.Open = false
+		return true
+	case st.Session().Inbox != nil && st.Session().Inbox.Open:
+		st.BackOfflineInbox()
 		return true
 	case st.WhisperModal.Open:
 		st.WhisperModal.Open = false

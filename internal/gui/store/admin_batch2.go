@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -324,32 +323,9 @@ func (s *AppStore) OpenServerEditModal() {
 	sessID := s.ActiveSessionID
 	srv := s.Session().Server
 	nextSeq := s.ServerEditModal.LoadSeq + 1
-	mode := srv.HostMessageMode
-	if mode == "" {
-		mode = "none"
-	}
-	maxStr := ""
-	if srv.MaxClients > 0 {
-		maxStr = strconv.FormatUint(uint64(srv.MaxClients), 10)
-	}
-	secStr := ""
-	if srv.NeededSecurityLevel != nil {
-		secStr = strconv.FormatUint(uint64(*srv.NeededSecurityLevel), 10)
-	}
-	hasPw := srv.HasPassword != nil && *srv.HasPassword
-
-	s.ServerEditModal = ServerEditModalState{
-		Open:             true,
-		Name:             srv.Name,
-		WelcomeMessage:   srv.WelcomeMessage,
-		HostMessage:      srv.HostMessage,
-		HostMessageMode:  mode,
-		HasPassword:      hasPw,
-		MaxClientsStr:    maxStr,
-		SecurityLevelStr: secStr,
-		Loading:          true,
-		LoadSeq:          nextSeq,
-	}
+	s.ServerEditModal = serverEditorState(sessID, srv, nextSeq)
+	s.ServerEditModal.Loading = true
+	initial := s.ServerEditModal.initial
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -359,7 +335,7 @@ func (s *AppStore) OpenServerEditModal() {
 			Refresh:   true,
 		})
 		s.DispatchUI(func() {
-			if !s.ServerEditModal.Open || s.ServerEditModal.LoadSeq != nextSeq || s.ActiveSessionID != sessID {
+			if !s.ServerEditModal.Open || s.ServerEditModal.initial != initial || s.ActiveSessionID != sessID || s.ServerEditModal.Submitting {
 				return
 			}
 			s.ServerEditModal.Loading = false
@@ -372,22 +348,9 @@ func (s *AppStore) OpenServerEditModal() {
 			if s.ServerEditModal.Dirty {
 				return
 			}
-			fresh := info.Server
-			s.ServerEditModal.Name = fresh.Name
-			s.ServerEditModal.WelcomeMessage = fresh.WelcomeMessage
-			s.ServerEditModal.HostMessage = fresh.HostMessage
-			if fresh.HostMessageMode != "" {
-				s.ServerEditModal.HostMessageMode = fresh.HostMessageMode
-			}
-			if fresh.MaxClients > 0 {
-				s.ServerEditModal.MaxClientsStr = strconv.FormatUint(uint64(fresh.MaxClients), 10)
-			}
-			if fresh.NeededSecurityLevel != nil {
-				s.ServerEditModal.SecurityLevelStr = strconv.FormatUint(uint64(*fresh.NeededSecurityLevel), 10)
-			}
-			if fresh.HasPassword != nil {
-				s.ServerEditModal.HasPassword = *fresh.HasPassword
-			}
+			page := s.ServerEditModal.Page
+			s.ServerEditModal = serverEditorState(sessID, info.Server, nextSeq)
+			s.ServerEditModal.Page = page
 		})
 	}()
 }
@@ -398,46 +361,17 @@ func (s *AppStore) SubmitServerEditModal() {
 	if m.Submitting || !s.IsConnected() {
 		return
 	}
-	name := strings.TrimSpace(m.Name)
-	if name == "" {
-		m.Error = "服务器名称不能为空"
+	if m.SessionID != s.ActiveSessionID {
+		m.Error = "服务器已切换，请重新打开服务器设置"
 		return
 	}
-	req := service.EditServerReq{
-		SessionID:       s.ActiveSessionID,
-		Name:            &name,
-		WelcomeMessage:  &m.WelcomeMessage,
-		HostMessage:     &m.HostMessage,
-		HostMessageMode: &m.HostMessageMode,
+	req, err := m.serverChanges()
+	if err != nil {
+		m.Error = err.Error()
+		return
 	}
-	if m.ClearPassword {
-		empty := ""
-		req.Password = &empty
-	} else if m.Password != "" {
-		pw := m.Password
-		req.Password = &pw
-	}
-	if rawMax := strings.TrimSpace(m.MaxClientsStr); rawMax != "" {
-		parsed, err := strconv.ParseUint(rawMax, 10, 16)
-		if err != nil || parsed == 0 {
-			m.Error = "最大人数请填写大于 0 的整数"
-			return
-		}
-		v := uint16(parsed)
-		req.MaxClients = &v
-	}
-	if rawSec := strings.TrimSpace(m.SecurityLevelStr); rawSec != "" {
-		parsed, err := strconv.ParseUint(rawSec, 10, 8)
-		if err != nil || parsed > 64 {
-			m.Error = "最低安全等级请填写 0 到 64 之间的整数"
-			return
-		}
-		v := uint8(parsed)
-		req.NeededIdentitySecurityLevel = &v
-	}
-
-	sessID := s.ActiveSessionID
-	seq := m.LoadSeq
+	sessID, initial := m.SessionID, m.initial
+	m.Loading = false
 	m.Submitting = true
 	m.Error = ""
 
@@ -446,7 +380,7 @@ func (s *AppStore) SubmitServerEditModal() {
 		defer cancel()
 		info, err := s.App.Connection.EditServer(ctx, req)
 		s.DispatchUI(func() {
-			sameModal := s.ServerEditModal.LoadSeq == seq
+			sameModal := s.ServerEditModal.initial == initial && s.ServerEditModal.Open
 			if sameModal {
 				s.ServerEditModal.Submitting = false
 			}
@@ -470,6 +404,7 @@ func (s *AppStore) SubmitServerEditModal() {
 		})
 	}()
 }
+
 
 // --- Ban Management Actions (FEAT-011) ---
 
