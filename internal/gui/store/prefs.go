@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	prefsFileName       = "gui_prefs.json"
-	currentPrefsVersion = 2
+	prefsFileName           = "gui_prefs.json"
+	currentPrefsVersion     = 2
+	DefaultChatHistoryLimit = 20
+	MaxChatHistoryLimit     = 200
 )
 
 // GUIPrefs stores UI-only preferences separate from core storage.Settings.
@@ -23,6 +25,7 @@ type GUIPrefs struct {
 	SoundEffectsVolume   float64    `json:"soundEffectsVolume"`
 	NotifyPoke           bool       `json:"notifyPoke"`
 	NotifyPrivateMessage bool       `json:"notifyPrivateMessage"`
+	ChatHistoryLimit     int        `json:"chatHistoryLimit"`
 	WindowWidth          int        `json:"windowWidth"`
 	WindowHeight         int        `json:"windowHeight"`
 	LeftSplitWidth       float32    `json:"leftSplitWidth"`
@@ -50,6 +53,7 @@ func DefaultGUIPrefs() GUIPrefs {
 		SoundEffectsVolume:   0.80,
 		NotifyPoke:           true,
 		NotifyPrivateMessage: true,
+		ChatHistoryLimit:     DefaultChatHistoryLimit,
 		WindowWidth:          1200,
 		WindowHeight:         760,
 		LeftSplitWidth:       284,
@@ -126,6 +130,11 @@ func normalizePrefs(p *GUIPrefs) {
 		p.SoundEffectsVolume = 0
 	} else if p.SoundEffectsVolume > 1.5 {
 		p.SoundEffectsVolume = 1.5
+	}
+	if p.ChatHistoryLimit < 0 {
+		p.ChatHistoryLimit = DefaultChatHistoryLimit
+	} else if p.ChatHistoryLimit > MaxChatHistoryLimit {
+		p.ChatHistoryLimit = MaxChatHistoryLimit
 	}
 	if p.WindowWidth < 860 {
 		p.WindowWidth = 1200

@@ -135,6 +135,49 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 				})
 			})
 
+			// Chat settings card
+			settingsCard(c, p, "聊天", func() {
+				limitVal := float64(st.Prefs.ChatHistoryLimit)
+				desc := "在聊天输入框按上下方向键快速切换最近发送的消息（设为 0 可关闭）"
+				applyLimit := func(v float64) {
+					n := int(math.Round(v))
+					if n < 0 {
+						n = 0
+					} else if n > store.MaxChatHistoryLimit {
+						n = store.MaxChatHistoryLimit
+					}
+					st.Prefs.ChatHistoryLimit = n
+					st.SavePrefs()
+				}
+				if st.PhoneMode {
+					ui.Column(c).Gap(10).Children(func() {
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "历史消息切换条数").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, desc).FontSize(12).TextColor(p.TextMuted)
+						})
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							if ui.NumberInput(c, &limitVal, 0, store.MaxChatHistoryLimit, 1).Label("历史消息切换条数").Width(120).Changed() {
+								applyLimit(limitVal)
+							}
+							ui.Text(c, "条").FontSize(12.5).TextColor(p.TextSecondary)
+						})
+					})
+				} else {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+							ui.Text(c, "历史消息切换条数").FontSize(13.5).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, desc).FontSize(12).TextColor(p.TextMuted)
+						})
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if ui.NumberInput(c, &limitVal, 0, store.MaxChatHistoryLimit, 1).Label("历史消息切换条数").Width(104).Changed() {
+								applyLimit(limitVal)
+							}
+							ui.Text(c, "条").FontSize(12.5).TextColor(p.TextSecondary)
+						})
+					})
+				}
+			})
+
 			// Shortcuts card (desktop-only)
 			if runtime.GOOS != "android" {
 				settingsCard(c, p, "快捷键", func() {

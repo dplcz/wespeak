@@ -423,12 +423,22 @@ func serverEditModal(c *ui.Context, st *store.AppStore) {
 					}
 				})
 				labeledField(c, p, "欢迎消息", func() {
-					if ui.TextInput(c, &m.WelcomeMessage).Placeholder("成员连接时显示的欢迎语").WidthPercent(100).Changed() {
+					if bbcodeTextInput(c, "server-welcome", &m.WelcomeMessage, p, bbcodeInputOptions{
+						label:       "欢迎消息输入框",
+						placeholder: "成员连接时显示的欢迎语",
+						widthPct:    100,
+						phoneMode:   st.PhoneMode,
+					}).Changed() {
 						m.Dirty = true
 					}
 				})
 				labeledField(c, p, "服务器公告", func() {
-					if ui.TextInput(c, &m.HostMessage).Placeholder("可选公告内容").WidthPercent(100).Changed() {
+					if bbcodeTextInput(c, "server-hostmsg", &m.HostMessage, p, bbcodeInputOptions{
+						label:       "服务器公告输入框",
+						placeholder: "可选公告内容",
+						widthPct:    100,
+						phoneMode:   st.PhoneMode,
+					}).Changed() {
 						m.Dirty = true
 					}
 				})

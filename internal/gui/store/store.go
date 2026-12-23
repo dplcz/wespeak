@@ -83,7 +83,40 @@ type ChatTab struct {
 	Unread       int
 	Messages     []ChatMessage
 	Draft        string
+	SentHistory  []string
+	SentRevision uint64
 	ListState    ui.ListState
+}
+
+// RecordSentMessage appends msg to this tab's sent history, skipping consecutive
+// duplicates and trimming oldest entries to keep at most limit items.
+func (t *ChatTab) RecordSentMessage(msg string, limit int) {
+	if t == nil || msg == "" {
+		return
+	}
+	t.SentRevision++
+	if limit <= 0 {
+		t.SentHistory = nil
+		return
+	}
+	if n := len(t.SentHistory); n == 0 || t.SentHistory[n-1] != msg {
+		t.SentHistory = append(t.SentHistory, msg)
+	}
+	if len(t.SentHistory) > limit {
+		excess := len(t.SentHistory) - limit
+		t.SentHistory = append([]string(nil), t.SentHistory[excess:]...)
+	}
+}
+
+// RecentSentMessages returns up to limit most recent sent messages (oldest to newest).
+func (t *ChatTab) RecentSentMessages(limit int) []string {
+	if t == nil || limit <= 0 || len(t.SentHistory) == 0 {
+		return nil
+	}
+	if len(t.SentHistory) <= limit {
+		return t.SentHistory
+	}
+	return t.SentHistory[len(t.SentHistory)-limit:]
 }
 
 // ActivityEntry represents a channel/server system event separated from chat text.
