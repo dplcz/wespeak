@@ -59,3 +59,44 @@ func TestParseNativeMixFormatPackedWaveFormatExtensible(t *testing.T) {
 		})
 	}
 }
+
+func TestWASAPIPlaybackDropsWholeFrameWhenFull(t *testing.T) {
+	// Ring capacity rounds up from 48 to 64 samples (10 full 6-sample frames, 4 left free).
+	s := &wasapiPlaybackStream{
+		ring:         NewFloat32Ring(48),
+		frameSamples: 6,
+		doneCh:       make(chan struct{}),
+	}
+	frame := []float32{1, 2, 3, 4, 5, 6}
+	for range 10 {
+		if err := s.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.WriteFrame([]float32{9, 9, 9, 9, 9, 9}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ring.Available(); got != 60 {
+		t.Fatalf("available = %d, want 60 (no torn partial frame)", got)
+	}
+	if got := s.ring.Overruns(); got != 6 {
+		t.Fatalf("overruns = %d, want 6", got)
+	}
+	if !s.hasWritten.Load() {
+		t.Fatal("hasWritten should be true after accepted frames")
+	}
+
+	// If the very first write does not fit, hasWritten must stay false.
+	s2 := &wasapiPlaybackStream{
+		ring:         NewFloat32Ring(64),
+		frameSamples: 80,
+		doneCh:       make(chan struct{}),
+	}
+	if err := s2.WriteFrame(make([]float32, 80)); err != nil {
+		t.Fatal(err)
+	}
+	if s2.ring.Available() != 0 || s2.ring.Overruns() != 80 || s2.hasWritten.Load() {
+		t.Fatalf("unexpected state after rejected first write: avail=%d overruns=%d hasWritten=%t",
+			s2.ring.Available(), s2.ring.Overruns(), s2.hasWritten.Load())
+	}
+}
