@@ -55,7 +55,6 @@ func TestEchoCaptureBursts(t *testing.T) {
 // subsequent signal discontinuity may look like a correlating harmonic
 // or an inverted copy. Include the splice itself in the measurement.
 func TestEchoPlaybackDiscontinuity(t *testing.T) {
-	const leadingSilence = 800
 	const queued = 8192 // 16,384 float samples in the stereo queue
 	var ref, mic [echoFrame]float32
 	for i := range ref {
@@ -63,37 +62,100 @@ func TestEchoPlaybackDiscontinuity(t *testing.T) {
 		ref[i] = float32(.09 * (math.Sin(7*phase) + math.Sin(22*phase) + math.Sin(53*phase)))
 	}
 	aec := NewEchoCanceller()
-	for _, offset := range []int{0, 1, 2, 3, 7, 127, 192, 378, 384, 445, 448, 512, 573, 576, 640, 704, 911, 959} {
-		aec.Reset()
-		for range 20 {
-			aec.PushPlayback(ref[:], 1)
-		}
-		var raw, filtered float64
-		for n := range 31 {
-			aec.PushPlayback(ref[:], 1)
-			for i := range mic {
-				pos := n*echoFrame + i - leadingSilence
-				if pos < 0 {
-					mic[i] = 0
-					continue
+	for _, lead := range []int{400, 800} {
+		for _, offset := range []int{0, 1, 2, 3, 7, 127, 192, 378, 384, 445, 448, 512, 515, 573, 576, 640, 704, 911, 959} {
+			aec.Reset()
+			for range 20 {
+				aec.PushPlayback(ref[:], 1)
+			}
+			var raw, filtered float64
+			for n := range 31 {
+				aec.PushPlayback(ref[:], 1)
+				for i := range mic {
+					pos := n*echoFrame + i - lead
+					if pos < 0 {
+						mic[i] = 0
+						continue
+					}
+					if pos >= queued {
+						pos = pos - queued + offset
+					}
+					mic[i] = ref[pos%echoFrame]
+					if n >= 6 {
+						raw += float64(mic[i] * mic[i])
+					}
 				}
-				if pos >= queued {
-					pos = pos - queued + offset
-				}
-				mic[i] = ref[pos%echoFrame]
+				aec.ProcessCapture(mic[:], 1)
 				if n >= 6 {
-					raw += float64(mic[i] * mic[i])
+					for _, v := range mic {
+						filtered += float64(v * v)
+					}
 				}
 			}
-			aec.ProcessCapture(mic[:], 1)
+			if db := echoDB(raw, filtered); !(db >= 10) {
+				t.Errorf("lead %d playback resumed at sample %d: %.1f dB", lead, offset, db)
+			}
+		}
+	}
+}
+
+// Reproduces two consecutive partial playback writes of 320 stereo frames
+// after the 8192-frame ring overflow, which previously left frames 9-11
+// unattenuated (9.2 dB) in TestPulseEchoLoopback.
+func TestEchoConsecutivePartialWrites(t *testing.T) {
+	const lead = 800
+	var ref [2 * echoFrame]float32
+	for i := range echoFrame {
+		phase := 2 * math.Pi * float64(i) / echoFrame
+		v := float32(0.09 * (math.Sin(7*phase) + math.Sin(22*phase) + math.Sin(53*phase)))
+		ref[2*i], ref[2*i+1] = v, v
+	}
+	seq := make([]float32, 0, 40*echoFrame)
+	for range 8 {
+		for i := range echoFrame {
+			seq = append(seq, ref[2*i])
+		}
+	}
+	for i := range 512 {
+		seq = append(seq, ref[2*i])
+	}
+	for range 2 {
+		for i := range 320 {
+			seq = append(seq, ref[2*i])
+		}
+	}
+	for range 30 {
+		for i := range echoFrame {
+			seq = append(seq, ref[2*i])
+		}
+	}
+	aec := NewEchoCanceller()
+	for range 90 {
+		aec.PushPlayback(ref[:], 2)
+	}
+	var mic [2 * echoFrame]float32
+	var raw, filtered float64
+	for n := range 31 {
+		aec.PushPlayback(ref[:], 2)
+		for i := range echoFrame {
+			pos := n*echoFrame + i - lead
+			var v float32
+			if pos >= 0 {
+				v = seq[pos]
+			}
+			mic[2*i], mic[2*i+1] = v, v
 			if n >= 6 {
-				for _, v := range mic {
-					filtered += float64(v * v)
-				}
+				raw += float64(v * v)
 			}
 		}
-		if db := echoDB(raw, filtered); !(db >= 10) {
-			t.Errorf("playback resumed at sample %d: %.1f dB", offset, db)
+		aec.ProcessCapture(mic[:], 2)
+		if n >= 6 {
+			for i := range echoFrame {
+				filtered += float64(mic[2*i] * mic[2*i])
+			}
 		}
+	}
+	if db := echoDB(raw, filtered); !(db >= 10) {
+		t.Fatalf("consecutive partial writes: %.1f dB (want >= 10 dB)", db)
 	}
 }
