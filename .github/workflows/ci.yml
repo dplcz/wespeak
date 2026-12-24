@@ -3,17 +3,23 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
     inputs:
       macos_image:
         description: Apple Silicon runner image for the Core Audio checks
         type: choice
-        default: macos-15
+        default: macos-latest
         options:
-          - macos-15
           - macos-latest
+          - macos-15
 
 permissions:
   contents: read
@@ -25,8 +31,8 @@ concurrency:
 jobs:
   macos-audio:
     name: Core Audio & app bundle (macOS)
-    # Keep the same arm64 checks on both images, including manual retries.
-    runs-on: ${{ inputs.macos_image == 'macos-latest' && 'macos-latest' || 'macos-15' }}
+    # Match release.yml (macos-latest) by default; allow switching to macos-15 via workflow_dispatch.
+    runs-on: ${{ inputs.macos_image == 'macos-15' && 'macos-15' || 'macos-latest' }}
     env:
       CGO_ENABLED: "0"
     steps:
