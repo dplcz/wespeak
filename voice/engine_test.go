@@ -293,6 +293,7 @@ func TestEngineTXRXWhisperTalkingAndDeviceSwitching(t *testing.T) {
 	mgr := &fakeDeviceManager{}
 	sender := &fakeSender{}
 
+	remoteStopped := make(chan struct{}, 1)
 	var (
 		mu      sync.Mutex
 		talkLog []vproto.TalkChange
@@ -310,6 +311,12 @@ func TestEngineTXRXWhisperTalkingAndDeviceSwitching(t *testing.T) {
 			mu.Lock()
 			talkLog = append(talkLog, vproto.TalkChange{ClientID: clientID, Talking: talking, Whispering: whispering})
 			mu.Unlock()
+			if clientID == 42 && !talking {
+				select {
+				case remoteStopped <- struct{}{}:
+				default:
+				}
+			}
 		},
 		OnHardwareChanged: func(inputHW, outputHW bool) {
 			mu.Lock()
@@ -383,7 +390,11 @@ func TestEngineTXRXWhisperTalkingAndDeviceSwitching(t *testing.T) {
 	eng.HandleIncomingVoice(s2cRaw, false, time.Now())
 
 	// Wait for 120ms talk timeout to expire remote speaker 42.
-	time.Sleep(220 * time.Millisecond)
+	select {
+	case <-remoteStopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote speaker did not expire")
+	}
 
 	mu.Lock()
 	var saw42Start, saw42Stop bool
@@ -395,9 +406,10 @@ func TestEngineTXRXWhisperTalkingAndDeviceSwitching(t *testing.T) {
 			saw42Stop = true
 		}
 	}
+	logSnapshot := append([]vproto.TalkChange(nil), talkLog...)
 	mu.Unlock()
 	if !saw42Start || !saw42Stop {
-		t.Fatalf("expected remote speaker 42 start+timeout stop, got log=%+v", talkLog)
+		t.Fatalf("expected remote speaker 42 start+timeout stop, got log=%+v", logSnapshot)
 	}
 
 	if err := eng.Stop(); err != nil {

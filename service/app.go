@@ -825,6 +825,7 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 		}
 		a.bus.publish(Event{
 			Name:      EventClientTalkingChanged,
+			Revision:  sess.revision.Add(1),
 			SessionID: sess.id,
 			At:        at,
 			Payload: ClientTalkingChangedEvent{

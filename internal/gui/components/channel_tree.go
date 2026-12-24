@@ -364,7 +364,10 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 		}
 		if strings.HasPrefix(key, "cl:") {
 			if cl, ok := clLookup[key]; ok {
-				renderClientRow(c, st, p, sess, cl)
+				// Outline rows cache the tree structure, not live member state.
+				if live, present := sess.ClientsByID[cl.ID]; present {
+					renderClientRow(c, st, p, sess, live)
+				}
 			}
 		}
 	}).Fill()
@@ -542,8 +545,7 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
 	isSelf := cl.ID == sess.OwnClientID
 	talk := sess.Talkers[cl.ID]
-	talking := cl.IsTalking || talk.Talking
-	whispering := cl.IsWhispering || talk.Whispering
+	talking, whispering := talk.Talking, talk.Whispering
 
 	rowH := float32(29)
 	fontSize := float32(13)

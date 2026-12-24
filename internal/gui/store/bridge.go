@@ -167,7 +167,7 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 			}
 			if snap != nil && !b.store.IsSessionClosed(snap.SessionID) {
 				sess := b.store.SessionByID(snap.SessionID)
-				sess.ApplySnapshot(*snap)
+				b.store.applySessionSnapshot(sess, *snap)
 			}
 		})
 	}
@@ -436,8 +436,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if p.Snapshot.SessionID != "" {
 			s.ActiveSessionID = p.Snapshot.SessionID
 		}
-		sess.ApplySnapshot(p.Snapshot)
-		s.notifyTrayDirty()
+		s.applySessionSnapshot(sess, p.Snapshot)
 
 	case service.EventServerUpdated:
 		p, ok := ev.Payload.(service.ServerUpdatedEvent)
@@ -446,7 +445,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		}
 		sess := s.SessionByID(p.SessionID)
 		sess.Server = p.Server
-		sess.Revision = p.Revision
+		sess.Revision = max(sess.Revision, p.Revision)
 		if p.Edited {
 			s.AppendActivity(sess, "server", "服务器信息已更新")
 		}
@@ -522,7 +521,8 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
-		sess.ClientsByID[p.Client.ID] = p.Client
+		sess.Revision = max(sess.Revision, ev.Revision)
+		sess.updateClient(p.Client)
 		if p.Client.ID != sess.OwnClientID {
 			if p.Reason != "Subscription" && !sess.ReadyAt.IsZero() && time.Since(sess.ReadyAt) > 1500*time.Millisecond && p.Client.ChannelID == sess.OwnChannelID {
 				s.PlayCue(sounds.CueUserConnectedCurrentChannel)
@@ -554,6 +554,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			name = prev.Name
 		}
 		wasInMyChannel := (hadPrev && prev.ChannelID == sess.OwnChannelID) || (p.Client != nil && p.Client.ChannelID == sess.OwnChannelID)
+		sess.Revision = max(sess.Revision, ev.Revision)
 		delete(sess.ClientsByID, p.ClientID)
 		delete(sess.Talkers, p.ClientID)
 		delete(sess.Composing, p.ClientID)
@@ -579,7 +580,8 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
-		sess.ClientsByID[p.Client.ID] = p.Client
+		sess.Revision = max(sess.Revision, ev.Revision)
+		sess.updateClient(p.Client)
 		if p.Client.ID == sess.OwnClientID {
 			if p.FromChannelID != p.ToChannelID {
 				switch p.Reason {
@@ -625,7 +627,8 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		}
 		sess := s.SessionByID(p.SessionID)
 		prev, hadPrev := sess.ClientsByID[p.Client.ID]
-		sess.ClientsByID[p.Client.ID] = p.Client
+		sess.Revision = max(sess.Revision, ev.Revision)
+		sess.updateClient(p.Client)
 		if hadPrev && prev.Name != "" && p.Client.Name != "" && prev.Name != p.Client.Name {
 			s.AppendActivity(sess, "move", fmt.Sprintf("%s 改名为 %s", prev.Name, p.Client.Name))
 		}
@@ -745,23 +748,24 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		sess := s.SessionByID(p.SessionID)
+		if ev.Revision != 0 && ev.Revision < sess.Revision {
+			return
+		}
+		sess.Revision = max(sess.Revision, ev.Revision)
 		prevTalk := sess.Talkers[p.ClientID]
-		if p.Talking || p.Whispering {
-			sess.Talkers[p.ClientID] = TalkerState{Talking: p.Talking, Whispering: p.Whispering}
-			if p.ClientID != sess.OwnClientID && p.Whispering && !prevTalk.Whispering {
-				s.PlayCue(sounds.CueWhisperNotify)
-			}
-		} else {
-			delete(sess.Talkers, p.ClientID)
-		}
 		if cl, exists := sess.ClientsByID[p.ClientID]; exists {
-			cl.IsTalking = p.Talking
-			cl.IsWhispering = p.Whispering
-			sess.ClientsByID[p.ClientID] = cl
+			cl.IsTalking, cl.IsWhispering = p.Talking, p.Whispering
+			sess.updateClient(cl)
+		} else {
+			sess.setTalker(p.ClientID, p.Talking, p.Whispering)
 		}
-		if p.ClientID == sess.OwnClientID {
-			s.Voice.Talking = p.Talking
-			s.Voice.Whispering = p.Whispering
+		talk := sess.Talkers[p.ClientID]
+		if p.ClientID != sess.OwnClientID && talk.Whispering && !prevTalk.Whispering {
+			s.PlayCue(sounds.CueWhisperNotify)
+		}
+		if p.ClientID == sess.OwnClientID && p.SessionID == s.ActiveSessionID {
+			s.Voice.Talking = talk.Talking
+			s.Voice.Whispering = talk.Whispering
 			s.notifyTrayDirty()
 		}
 

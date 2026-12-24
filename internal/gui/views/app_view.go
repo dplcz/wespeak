@@ -8,6 +8,7 @@ import (
 
 	"ts3client/internal/gui/components"
 	"ts3client/internal/gui/store"
+	"ts3client/service"
 )
 
 const (
@@ -96,18 +97,14 @@ func renderActivePage(c *ui.Context, st *store.AppStore) {
 }
 
 func handleWindowKeys(c *ui.Context, st *store.AppStore) {
-	// Interactive hotkey recording (desktop only)
-	if runtime.GOOS != "android" && st.RecordingHotkey != "" {
-		if c.Shortcut(0, ui.KeyEscape) {
-			st.CancelHotkeyRecording()
-			return
+	// While recording, leave even application shortcuts to the recording button.
+	if kind := st.RecordingHotkey; runtime.GOOS != "android" && kind != "" {
+		visible := st.ActivePage == store.PageSettings
+		if st.ActivePage == store.PageAudio {
+			visible = kind == "whisper" || (kind == "ptt" && !st.PhoneMode && st.Voice.CaptureMode == service.CaptureModePTT)
 		}
-		if acc, ok := capturePressedHotkey(c, st.RecordingHotkey == "ptt" || st.RecordingHotkey == "whisper"); ok {
-			kind := st.RecordingHotkey
+		if !visible || !c.WindowActive() || c.WindowHidden() {
 			st.CancelHotkeyRecording()
-			st.SetHotkey(kind, acc)
-			st.PushToast(store.ToastNotice{Title: "快捷键已设置为 " + acc, Type: "success"})
-			return
 		}
 		return
 	}

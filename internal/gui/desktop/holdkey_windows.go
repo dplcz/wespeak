@@ -18,6 +18,7 @@ var (
 type activeWinBinding struct {
 	vk       uint16
 	pressed  bool
+	blocked  bool
 	onChange func(bool)
 }
 
@@ -75,6 +76,7 @@ func (m *windowsHoldKeyMonitor) Configure(bindings []HoldKeyBinding) {
 		}
 		next = append(next, &activeWinBinding{
 			vk:       vk,
+			blocked:  isWindowsVKDown(vk),
 			onChange: b.OnChange,
 		})
 	}
@@ -140,18 +142,23 @@ func (m *windowsHoldKeyMonitor) pollLoop(stopCh <-chan struct{}, doneCh chan str
 		case <-ticker.C:
 			m.mu.Lock()
 			for _, b := range m.bindings {
-				down := isWindowsVKDown(b.vk)
-				if down != b.pressed {
-					b.pressed = down
-					cb := b.onChange
-					state := down
-					if cb != nil {
-						go cb(state)
-					}
-				}
+				b.update(isWindowsVKDown(b.vk))
 			}
 			m.mu.Unlock()
 		}
+	}
+}
+
+func (b *activeWinBinding) update(down bool) {
+	// Do not activate voice on the same press used to record this key.
+	if b.blocked {
+		b.blocked = down
+		return
+	}
+	if down != b.pressed {
+		b.pressed = down
+		// Queue both edges in order so a late press cannot undo a release.
+		b.onChange(down)
 	}
 }
 
@@ -178,6 +185,8 @@ func buildWinCaptureCandidates() []winCaptureCandidate {
 		{0x12, "Alt"},
 		{0x20, "Space"},
 		{0x09, "Tab"},
+		{0x0D, "Enter"},
+		{0xDC, "\\"},
 		{0xC0, "Backquote"},
 		{0x2D, "Insert"},
 		{0x2E, "Delete"},
@@ -288,6 +297,10 @@ func windowsVKForKey(raw string) (uint16, bool) {
 		return 0x06, true // VK_XBUTTON2
 	case "tab":
 		return 0x09, true
+	case "enter":
+		return 0x0D, true // VK_RETURN
+	case "\\":
+		return 0xDC, true // VK_OEM_5
 	case "shift":
 		return 0x10, true
 	case "ctrl":

@@ -102,12 +102,15 @@ type Engine struct {
 	channelQuality   uint8
 	channelEncrypted bool
 
-	sender        Sender
-	ownClientID   protocol.ClientId
-	localTalking  bool
-	localWhisper  bool
-	lastLevel     pipeline.AudioLevel
-	lastLevelEmit time.Time
+	sender          Sender
+	ownClientID     protocol.ClientId
+	localTalking    bool
+	localWhisper    bool
+	lastLocalSignal time.Time
+	dispatchingTalk bool
+	pendingTalk     []vproto.TalkChange
+	lastLevel       pipeline.AudioLevel
+	lastLevelEmit   time.Time
 
 	running        bool
 	stopCh         chan struct{}
@@ -252,11 +255,19 @@ func (e *Engine) DetachSession(flushEOS bool) {
 	if wasLocal && ownID != 0 {
 		e.emitTalkingChanged(ownID, false, false)
 	}
+	e.resetRemoteStreams()
+	e.resetEcho()
+}
+
+func (e *Engine) resetRemoteStreams() {
+	e.mixer.Reset()
+	e.resetRemoteTalkers()
+}
+
+func (e *Engine) resetRemoteTalkers() {
 	for _, ch := range e.tracker.Reset() {
 		e.emitTalkingChanged(ch.ClientID, false, false)
 	}
-	e.mixer.Reset()
-	e.resetEcho()
 }
 
 // SetHardwareEnabled updates whether capture and playback hardware should be opened by Start.
@@ -337,6 +348,7 @@ func (e *Engine) Stop() error {
 
 	e.closeCaptureInternal(nil, "")
 	e.wg.Wait()
+	e.resetRemoteStreams()
 	e.closePlaybackInternal(nil)
 	e.mu.Lock()
 	e.stopCh = nil
@@ -379,10 +391,7 @@ func (e *Engine) HardwareStatus() (inputHW, outputHW bool) {
 func (e *Engine) SetChannelAudio(c protocol.Codec, quality uint8, encrypted bool, resetStreams bool) {
 	if resetStreams {
 		_ = e.FlushTX()
-		for _, ch := range e.tracker.Reset() {
-			e.emitTalkingChanged(ch.ClientID, false, false)
-		}
-		e.mixer.Reset()
+		e.resetRemoteStreams()
 		e.resetEcho()
 	}
 
@@ -413,8 +422,8 @@ func (e *Engine) SetChannelAudio(c protocol.Codec, quality uint8, encrypted bool
 	}
 }
 
-// HandleIncomingVoice decodes an S2C Voice/VoiceWhisper payload, updates talking indicators,
-// and enqueues audio into the sender's JitterBuffer.
+// HandleIncomingVoice queues voice data. Only successfully decoded audio
+// updates speaking indicators, including when playback hardware is disabled.
 func (e *Engine) HandleIncomingVoice(payload []byte, whisper bool, receivedAt time.Time) {
 	vp, err := vproto.DecodeS2CVoice(payload, whisper)
 	if err != nil {
@@ -424,18 +433,15 @@ func (e *Engine) HandleIncomingVoice(payload []byte, whisper bool, receivedAt ti
 		receivedAt = time.Now()
 	}
 
-	if ch, changed := e.tracker.OnPacket(vp.ClientID, vp.Whisper, vp.IsEndOfStream(), receivedAt); changed {
-		e.emitTalkingChanged(ch.ClientID, ch.Talking, ch.Whispering)
-	}
 	e.mixer.PushPacket(vp, receivedAt)
 }
 
 // OnClientLeft clears a remote client's talking state and reclaims its decoder immediately.
 func (e *Engine) OnClientLeft(clientID protocol.ClientId) {
+	e.mixer.RemoveClient(clientID)
 	if ch, changed := e.tracker.Remove(clientID); changed {
 		e.emitTalkingChanged(ch.ClientID, false, false)
 	}
-	e.mixer.RemoveClient(clientID)
 }
 
 // SendSyntheticFrame injects one 20ms float32 PCM frame through TXProcessor -> Opus -> Transport.
@@ -450,12 +456,11 @@ func (e *Engine) SendSyntheticFrame(pcm []float32, channels int, now time.Time) 
 // FlushTX sends an explicit empty end-of-stream packet (§4.6) if currently transmitting.
 func (e *Engine) FlushTX() error {
 	pkt := e.tx.FlushEndOfStream()
+	e.updateLocalTalking(false, false, false, time.Time{})
 	if pkt == nil {
 		return nil
 	}
-	err := e.sendTXPacket(*pkt)
-	e.updateLocalTalking(false, false)
-	return err
+	return e.sendTXPacket(*pkt)
 }
 
 // --- Runtime controls & device management ---
@@ -572,6 +577,7 @@ func (e *Engine) SetOutputMuted(muted bool) {
 	e.mixer.SetOutputMuted(muted)
 	e.tx.SetOutputMuted(muted)
 	if muted {
+		e.resetRemoteTalkers()
 		_ = e.FlushTX()
 	}
 }
@@ -702,6 +708,7 @@ func (e *Engine) Status() EngineStatus {
 	chQual := e.channelQuality
 	chEnc := e.channelEncrypted
 	lastLvl := e.lastLevel
+	talking, whispering := e.localTalking, e.localWhisper
 	e.mu.Unlock()
 
 	e.capMu.Lock()
@@ -724,7 +731,8 @@ func (e *Engine) Status() EngineStatus {
 	}
 	e.playMu.Unlock()
 
-	talking, whispering := e.tx.IsTransmitting()
+	mixStats := e.mixer.Stats()
+	mixStats.ActiveTalkers = e.tracker.Count()
 	wActive, wTarget := e.tx.WhisperState()
 	vadMode, vadSens, txVadDB, txHang := e.tx.VADSettings()
 	_ = vadDB
@@ -757,7 +765,7 @@ func (e *Engine) Status() EngineStatus {
 		WhisperActive:     wActive,
 		WhisperTarget:     wTarget,
 		LastLevel:         lastLvl,
-		MixerStats:        e.mixer.Stats(),
+		MixerStats:        mixStats,
 		CaptureOverruns:   capOverruns,
 		PlaybackUnderflow: playUnderflows,
 	}
@@ -995,15 +1003,16 @@ func (e *Engine) playbackAndTimeoutLoop(stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		case now := <-ticker.C:
-			// 1. Expire remote talking states past 300ms inactivity timeout.
+			// Update indicators in playout order, even with no audio device.
+			_, changes := e.mixer.MixFrameWithActivity(stereoBuf, now, e.tracker)
+			for _, ch := range changes {
+				e.emitTalkingChanged(ch.ClientID, ch.Talking, ch.Whispering)
+			}
 			for _, ch := range e.tracker.Expire(now) {
 				e.emitTalkingChanged(ch.ClientID, false, false)
 			}
 
-			// 2. Mix active remote speakers into 20ms stereo float32 frame.
-			e.mixer.MixFrame(stereoBuf, now)
-
-			// 3. Write to playback stream if open.
+			// Write to playback stream if open.
 			e.playMu.Lock()
 			pb := e.playback
 			aec := e.echo.Load()
@@ -1131,17 +1140,19 @@ func (e *Engine) processAndSendTXFrame(pcm []float32, chans int, now time.Time) 
 	}
 
 	if err != nil {
+		e.updateLocalTalking(false, false, false, now)
 		return err
 	}
 
 	for _, pkt := range res.Packets {
 		if sendErr := e.sendTXPacket(pkt); sendErr != nil {
+			e.updateLocalTalking(false, false, false, now)
 			return sendErr
 		}
 	}
 
 	talking, whispering := e.tx.IsTransmitting()
-	e.updateLocalTalking(talking, whispering)
+	e.updateLocalTalking(talking, whispering, pipeline.HasVoiceSignal(res.Level.RMSDB), now)
 	return nil
 }
 
@@ -1184,9 +1195,18 @@ func (e *Engine) sendTXPacket(pkt pipeline.TXPacket) error {
 	return err
 }
 
-func (e *Engine) updateLocalTalking(talking, whispering bool) {
+func (e *Engine) updateLocalTalking(transmitting, whispering, signal bool, now time.Time) {
 	e.mu.Lock()
 	ownID := e.ownClientID
+	// Continuous mode and held keys may keep sending during a pause. Match
+	// the remote indicator's hangover without changing what goes on the wire.
+	talking := transmitting && !e.inputMuted && !e.outputMuted
+	if talking && signal {
+		e.lastLocalSignal = now
+	} else {
+		talking = talking && e.localTalking && e.localWhisper == whispering && now.Sub(e.lastLocalSignal) < e.cfg.TalkTimeout
+	}
+	whispering = talking && whispering
 	changed := e.localTalking != talking || e.localWhisper != whispering
 	e.localTalking = talking
 	e.localWhisper = whispering
@@ -1220,8 +1240,36 @@ func (e *Engine) reportHardwareIfChanged(force bool) {
 }
 
 func (e *Engine) emitTalkingChanged(clientID protocol.ClientId, talking, whispering bool) {
-	if e.cfg.OnTalkingChanged != nil {
-		e.cfg.OnTalkingChanged(clientID, talking, whispering)
+	if e.cfg.OnTalkingChanged == nil {
+		return
+	}
+	// Muting, leaving, or switching channels can invalidate a batch from the
+	// mixer, even inside an earlier callback. Serialize notifications without
+	// holding a lock across callbacks, and drop obsolete transitions.
+	change := vproto.TalkChange{ClientID: clientID, Talking: talking, Whispering: whispering}
+	e.mu.Lock()
+	if e.dispatchingTalk {
+		e.pendingTalk = append(e.pendingTalk, change)
+		e.mu.Unlock()
+		return
+	}
+	e.dispatchingTalk = true
+	for {
+		on, whisper := e.localTalking, e.localWhisper
+		if change.ClientID != e.ownClientID {
+			on, whisper = e.tracker.State(change.ClientID)
+		}
+		if on == change.Talking && whisper == change.Whispering {
+			e.mu.Unlock()
+			e.cfg.OnTalkingChanged(change.ClientID, on, whisper)
+			e.mu.Lock()
+		}
+		if len(e.pendingTalk) == 0 {
+			e.dispatchingTalk = false
+			e.mu.Unlock()
+			return
+		}
+		change, e.pendingTalk = e.pendingTalk[0], e.pendingTalk[1:]
 	}
 }
 

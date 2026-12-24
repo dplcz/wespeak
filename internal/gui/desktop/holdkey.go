@@ -52,6 +52,10 @@ func NormalizeHoldKeyName(raw string) string {
 		return "CapsLock"
 	case "space", "spacebar":
 		return "Space"
+	case "enter", "return":
+		return "Enter"
+	case "\\", "backslash":
+		return "\\"
 	case "tab":
 		return "Tab"
 	case "`", "~", "backquote", "grave":
@@ -101,6 +105,10 @@ func KeyNameFromUIKey(k ui.Key) string {
 	switch k {
 	case ui.KeySpace:
 		return "Space"
+	case ui.KeyEnter:
+		return "Enter"
+	case ui.KeyBackslash:
+		return "\\"
 	case ui.KeyTab:
 		return "Tab"
 	case ui.KeyBackquote:
@@ -181,6 +189,10 @@ func UIKeyFromName(raw string) (ui.Key, bool) {
 		return ui.KeyF12, true
 	case "Space":
 		return ui.KeySpace, true
+	case "Enter":
+		return ui.KeyEnter, true
+	case "\\":
+		return ui.KeyBackslash, true
 	case "Tab":
 		return ui.KeyTab, true
 	case "Backquote":

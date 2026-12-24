@@ -80,8 +80,7 @@ func InspectorPane(c *ui.Context, st *store.AppStore) {
 func renderClientInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
 	isSelf := cl.ID == sess.OwnClientID
 	talk := sess.Talkers[cl.ID]
-	talking := cl.IsTalking || talk.Talking
-	whispering := cl.IsWhispering || talk.Whispering
+	talking, whispering := talk.Talking, talk.Whispering
 
 	// Hero profile header
 	ui.Column(c).AlignItems(ui.Center).Gap(8).Padding(8, 0).Children(func() {

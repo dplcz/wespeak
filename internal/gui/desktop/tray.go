@@ -102,7 +102,7 @@ func (tc *TrayController) currentStateAndTip() (trayVisualState, string) {
 		}
 		return trayOffline, "WeSpeak · 未连接"
 	}
-	me, _ := st.OwnClient()
+	me, hasMe := st.OwnClient()
 	srvName := st.Session().Server.Name
 	if srvName == "" {
 		srvName = "已连接"
@@ -114,7 +114,7 @@ func (tc *TrayController) currentStateAndTip() (trayVisualState, string) {
 		return trayMuted, "WeSpeak · " + srvName + "（已闭麦）"
 	case me.IsAway:
 		return trayAway, "WeSpeak · " + srvName + "（离开）"
-	case st.Voice.Talking || me.IsTalking:
+	case me.IsTalking || (!hasMe && st.Voice.Talking):
 		return trayTalking, "WeSpeak · " + srvName + "（正在说话）"
 	default:
 		return trayOnline, "WeSpeak · " + srvName

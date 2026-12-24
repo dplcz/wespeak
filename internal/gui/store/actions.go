@@ -566,7 +566,7 @@ func (s *AppStore) RefreshChannelTree() {
 				return
 			}
 			if cur, ok := s.Sessions[snap.SessionID]; ok && cur != nil {
-				cur.ApplySnapshot(snap)
+				s.applySessionSnapshot(cur, snap)
 			}
 		})
 	}()
@@ -2887,54 +2887,90 @@ func (s *AppStore) CancelIdentityUpgrade() {
 
 // --- Settings & Hotkey Actions ---
 
-// SetHotkey persists a hotkey setting (core or GUI-only) and refreshes desktop shortcut registration.
+// Multiple edits may be in flight for a single action. Keep the last value
+// actually written, not an intermediate key that may also fail to save.
+type pendingHotkey struct {
+	saved  string
+	writes int
+}
+
+// SetHotkey asks the desktop to claim toggle keys before saving them. A rejected
+// shortcut must leave both the active binding and the saved one untouched.
 func (s *AppStore) SetHotkey(kind, value string) {
 	value = strings.TrimSpace(value)
-	switch kind {
-	case "show":
-		s.Prefs.ShowWindowHotkey = value
-		s.SavePrefs()
-		s.notifyHotkeysDirty()
-		return
-	case "away":
-		s.Prefs.ToggleAwayHotkey = value
-		s.SavePrefs()
-		s.notifyHotkeysDirty()
-		return
-	}
-
+	var dst *string
 	var key string
 	switch kind {
+	case "show":
+		dst = &s.Prefs.ShowWindowHotkey
+	case "away":
+		dst = &s.Prefs.ToggleAwayHotkey
 	case "ptt":
-		key = "hotkeys.push_to_talk"
-		s.Settings.Hotkeys.PushToTalk = value
+		dst, key = &s.Settings.Hotkeys.PushToTalk, "hotkeys.push_to_talk"
 	case "whisper":
-		key = "hotkeys.whisper"
-		s.Settings.Hotkeys.Whisper = value
+		dst, key = &s.Settings.Hotkeys.Whisper, "hotkeys.whisper"
 	case "mute":
-		key = "hotkeys.toggle_input_mute"
-		s.Settings.Hotkeys.ToggleInputMute = value
+		dst, key = &s.Settings.Hotkeys.ToggleInputMute, "hotkeys.toggle_input_mute"
 	case "deafen":
-		key = "hotkeys.toggle_output_mute"
-		s.Settings.Hotkeys.ToggleOutputMute = value
+		dst, key = &s.Settings.Hotkeys.ToggleOutputMute, "hotkeys.toggle_output_mute"
 	default:
 		return
 	}
-	s.notifyHotkeysDirty()
-	go func() {
-		resp, err := s.App.Connection.SetSetting(context.Background(), service.SetSettingReq{
-			Key:   key,
-			Value: value,
-		})
-		s.DispatchUI(func() {
-			if err != nil {
-				s.PushErrorToast(err)
-				return
+	hold := kind == "ptt" || kind == "whisper"
+	if !hold && s.BindGlobalHotkey != nil && !s.BindGlobalHotkey(kind, value) {
+		return
+	}
+	if s.pendingHotkeys == nil {
+		s.pendingHotkeys = make(map[string]*pendingHotkey)
+	}
+	pending := s.pendingHotkeys[kind]
+	if pending == nil {
+		pending = &pendingHotkey{saved: *dst}
+		s.pendingHotkeys[kind] = pending
+	}
+	pending.writes++
+	*dst = value
+	if hold {
+		s.notifyHotkeysDirty()
+	}
+	complete := func(err error) {
+		// Never replay a full Settings snapshot over newer edits.
+		if err == nil {
+			pending.saved = value
+		}
+		pending.writes--
+		if pending.writes != 0 {
+			return
+		}
+		delete(s.pendingHotkeys, kind)
+		if *dst != value {
+			return
+		}
+		if err != nil {
+			*dst = pending.saved
+			if hold {
+				s.notifyHotkeysDirty()
+			} else if s.BindGlobalHotkey != nil && !s.BindGlobalHotkey(kind, pending.saved) {
+				// The old shortcut may already have been claimed elsewhere.
+				s.BindGlobalHotkey(kind, "")
 			}
-			s.Settings = resp.Settings
-			s.notifyHotkeysDirty()
-		})
-	}()
+			s.PushToast(ToastNotice{Title: "快捷键保存失败，请检查配置目录", Type: "error"})
+			return
+		}
+		title := "快捷键已保存为 " + value
+		if value == "" {
+			title = "快捷键已清除"
+		}
+		s.PushToast(ToastNotice{Title: title, Type: "success"})
+	}
+	if key == "" {
+		s.savePrefs(complete)
+		return
+	}
+	s.queuePrefsWrite(func() error {
+		_, err := s.App.Connection.SetSetting(context.Background(), service.SetSettingReq{Key: key, Value: value})
+		return err
+	}, complete)
 }
 
 // ResetAllSettings resets both core storage.Settings and GUIPrefs back to defaults.
