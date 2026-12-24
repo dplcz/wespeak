@@ -986,6 +986,7 @@ func (s *AppStore) SendActiveChatMessage() {
 		return
 	}
 	tab.Draft = ""
+	tab.RecordSentMessage(msg, s.Prefs.ChatHistoryLimit)
 	sessID := s.ActiveSessionID
 	kind := tab.Kind
 	peerID := tab.PeerClientID

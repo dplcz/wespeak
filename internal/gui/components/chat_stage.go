@@ -452,7 +452,17 @@ func renderComposer(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *s
 					Padding(4, 8).Radius(6).Background(p.Surface).Border(1, p.Border).SingleLine().Shrink(0)
 			}
 
-			in := ui.TextInput(c.Key("chat-in-"+tab.ID), &tab.Draft).Placeholder(placeholder).Grow(1).MinWidth(0)
+			in := bbcodeTextInput(c, "chat-in-"+tab.ID, &tab.Draft, p, bbcodeInputOptions{
+				label:       "聊天消息输入框",
+				placeholder: placeholder,
+				popupAbove:  true,
+				grow:        1,
+				hasMinWidth: true,
+				minWidth:    0,
+				phoneMode:   st.PhoneMode,
+				history:     tab.RecentSentMessages(st.Prefs.ChatHistoryLimit),
+				historyRev:  tab.SentRevision,
+			})
 			canSend := strings.TrimSpace(tab.Draft) != "" && st.IsConnected()
 			if in.Submitted() && canSend {
 				st.SendActiveChatMessage()

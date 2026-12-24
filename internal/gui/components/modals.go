@@ -476,7 +476,12 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 						ui.TextInput(c, &m.Topic).Placeholder("可选简短说明").WidthPercent(100)
 					})
 					labeledField(c, p, "频道说明", func() {
-						ui.TextInput(c, &m.Description).Placeholder("可选详细说明").WidthPercent(100)
+						bbcodeTextInput(c, "channel-desc", &m.Description, p, bbcodeInputOptions{
+							label:       "频道说明输入框",
+							placeholder: "可选详细说明",
+							widthPct:    100,
+							phoneMode:   st.PhoneMode,
+						})
 					})
 					pwHint := "可选，留空表示不设密码"
 					if m.Editing && m.HasPassword {
@@ -731,7 +736,13 @@ func pokeModal(c *ui.Context, st *store.AppStore) {
 				ui.Icon(c, theme.IconPoke).Size(18, 18).TextColor(p.Whisper)
 				ui.Text(c, "戳一戳 "+m.ClientName).FontSize(16).Bold()
 			})
-			in := ui.TextInput(c, &m.Message).Placeholder("输入提醒内容（可留空）").AutoFocus().WidthPercent(100)
+			in := bbcodeTextInput(c, "poke-message", &m.Message, p, bbcodeInputOptions{
+				label:       "戳一戳内容输入框",
+				placeholder: "输入提醒内容（可留空）",
+				autoFocus:   true,
+				widthPct:    100,
+				phoneMode:   st.PhoneMode,
+			})
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Clicked() {
 					m.Open = false
