@@ -66,8 +66,12 @@ func globalHotkey(key ui.Key, mods ui.Modifiers) string {
 	if mods&ui.Shift != 0 {
 		parts = append(parts, "Shift")
 	}
-	// Never intercept typing or a bare Enter system-wide.
-	if len(parts) == 0 && (key < ui.KeyF1 || key > ui.KeyF12) {
+	// Allow the two explicit single-key bindings without making ordinary
+	// letters and numbers system-wide shortcuts.
+	if len(parts) == 0 {
+		if key == ui.KeyEnter || key == ui.KeyBackslash || (key >= ui.KeyF1 && key <= ui.KeyF12) {
+			return name
+		}
 		return ""
 	}
 	return strings.Join(append(parts, name), "+")

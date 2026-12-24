@@ -163,7 +163,7 @@ func (sc *ShortcutController) triggerShortcut(kind, acc, label string, run func(
 		// Finish the recording without firing the existing command.
 		sc.store.CancelHotkeyRecording()
 		if target != kind {
-			sc.store.PushToast(store.ToastNotice{Title: acc + " 已用于「" + label + "」，请换用其他组合键", Type: "error"})
+			sc.store.PushToast(store.ToastNotice{Title: acc + " 已用于「" + label + "」，请换用其他快捷键", Type: "error"})
 		}
 	})
 }

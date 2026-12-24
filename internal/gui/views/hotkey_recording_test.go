@@ -90,7 +90,7 @@ func TestHotkeyRecording(t *testing.T) {
 		view.KeyUp(ui.KeyF9)
 		view.KeyRepeat(ui.Cmd, ui.KeyG)
 		view.Key(0, ui.KeyF)
-		view.Key(0, ui.KeyEnter)
+		view.Key(0, ui.KeySpace)
 		if st.RecordingHotkey != "show" {
 			t.Fatalf("recording unexpectedly quit with %q", st.Prefs.ShowWindowHotkey)
 		}
@@ -127,4 +127,67 @@ func TestHotkeyRecording(t *testing.T) {
 			t.Fatal("recording should stop on blur")
 		}
 	})
+}
+
+// Each action must accept either key without a modifier. Start from different
+// labels so a previous binding cannot make the next click pass by accident.
+func TestStandaloneGlobalHotkeys(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		key  ui.Key
+		want string
+	}{
+		{"show", ui.KeyEnter, "Enter"}, {"show", ui.KeyBackslash, "\\"},
+		{"away", ui.KeyEnter, "Enter"}, {"away", ui.KeyBackslash, "\\"},
+		{"mute", ui.KeyEnter, "Enter"}, {"mute", ui.KeyBackslash, "\\"},
+		{"deafen", ui.KeyEnter, "Enter"}, {"deafen", ui.KeyBackslash, "\\"},
+	} {
+		t.Run(tc.kind+"/"+tc.want, func(t *testing.T) {
+			app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close()
+			st := store.NewAppStore(app)
+			defer st.Shutdown()
+			st.ActivePage = store.PageSettings
+			st.Prefs.ShowWindowHotkey, st.Prefs.ToggleAwayHotkey = "F1", "F2"
+			st.Settings.Hotkeys.ToggleInputMute, st.Settings.Hotkeys.ToggleOutputMute = "F3", "F4"
+			var registered string
+			st.BindGlobalHotkey = func(kind, key string) bool {
+				if kind == tc.kind {
+					registered = key
+				}
+				return true
+			}
+			view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 2200)
+			view.SetWindowActive(true)
+			view.Frame()
+			label := map[string]string{"show": "F1", "away": "F2", "mute": "F3", "deafen": "F4"}[tc.kind]
+			if err := view.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			if st.RecordingHotkey != tc.kind {
+				t.Fatalf("recording %q, want %q", st.RecordingHotkey, tc.kind)
+			}
+			view.Key(0, tc.key)
+			view.Frame()
+			if registered != tc.want || st.RecordingHotkey != "" || !view.HasText(tc.want) {
+				t.Fatalf("unmodified %q: registered=%q, still recording=%q", tc.want, registered, st.RecordingHotkey)
+			}
+			st.WaitPrefs()
+			cfg, err := app.Connection.GetSettings(t.Context(), service.GetSettingsReq{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefs := store.LoadGUIPrefs(app.ConfigDir())
+			saved := map[string]string{
+				"show": prefs.ShowWindowHotkey, "away": prefs.ToggleAwayHotkey,
+				"mute": cfg.Settings.Hotkeys.ToggleInputMute, "deafen": cfg.Settings.Hotkeys.ToggleOutputMute,
+			}
+			if saved[tc.kind] != tc.want {
+				t.Fatalf("on disk: %q, want %q", saved[tc.kind], tc.want)
+			}
+		})
+	}
 }

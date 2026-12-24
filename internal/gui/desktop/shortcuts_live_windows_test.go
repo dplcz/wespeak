@@ -44,9 +44,9 @@ func TestWindowsGlobalHotkey(t *testing.T) {
 	defer runtime.UnlockOSThread()
 	register := user32DLL.NewProc("RegisterHotKey")
 	unregister := user32DLL.NewProc("UnregisterHotKey")
-	claim := func(vk uintptr) bool {
+	claim := func(vk, modifiers uintptr) bool {
 		t.Helper()
-		ok, _, err := register.Call(0, vk, mods, vk)
+		ok, _, err := register.Call(0, vk, modifiers, vk)
 		if ok == 0 && err != windows.ERROR_HOTKEY_ALREADY_REGISTERED {
 			t.Fatalf("RegisterHotKey(%#x): %v", vk, err)
 		}
@@ -58,13 +58,13 @@ func TestWindowsGlobalHotkey(t *testing.T) {
 			t.Errorf("UnregisterHotKey(%#x): %v", vk, err)
 		}
 	}
-	check := func(key string, vk uintptr, active bool) {
+	check := func(key string, vk, modifiers uintptr, active bool) {
 		t.Helper()
-		free := claim(vk)
+		free := claim(vk, modifiers)
 		if free {
 			release(vk)
 		}
-		if registered := mygo.GlobalShortcut.IsRegistered(prefix + key); registered != active || free == active {
+		if registered := mygo.GlobalShortcut.IsRegistered(key); registered != active || free == active {
 			t.Fatalf("%s: mygo registered=%t, Windows free=%t, want active=%t", key, registered, free, active)
 		}
 	}
@@ -72,32 +72,41 @@ func TestWindowsGlobalHotkey(t *testing.T) {
 	defer mygo.RunOnMain(sc.Close)
 	bind := func(key string, want bool) {
 		t.Helper()
-		if key != "" {
-			key = prefix + key
-		}
 		var ok bool
 		mygo.RunOnMain(func() { ok = sc.BindGlobalHotkey("show", key) })
 		if ok != want {
 			t.Fatalf("bind %q: got %t, want %t", key, ok, want)
 		}
 	}
-	bind("Enter", true)
-	check("Enter", enter, true)
+	bind(prefix+"Enter", true)
+	check(prefix+"Enter", enter, mods, true)
 	func() {
-		if !claim(f11) {
+		if !claim(f11, mods) {
 			t.Fatal("test combination Ctrl+Alt+Shift+F11 is already in use")
 		}
 		defer release(f11)
-		bind("F11", false)
-		check("Enter", enter, true)
+		bind(prefix+"F11", false)
+		check(prefix+"Enter", enter, mods, true)
 	}()
-	bind("\\", true)
-	check("Enter", enter, false)
-	check("\\", backslash, true)
+	bind(prefix+"\\", true)
+	check(prefix+"Enter", enter, mods, false)
+	check(prefix+"\\", backslash, mods, true)
 	bind("", true)
-	check("\\", backslash, false)
-	bind("F11", true)
-	check("F11", f11, true)
+	check(prefix+"\\", backslash, mods, false)
+	// No modifier bits: these must be standalone registrations at the OS
+	// level, independent of the chord tests above. Release each immediately.
+	for _, tc := range []struct {
+		name string
+		vk   uintptr
+	}{{"Enter", enter}, {"\\", backslash}} {
+		t.Logf("check standalone %q registration and release", tc.name)
+		bind(tc.name, true)
+		check(tc.name, tc.vk, 0, true)
+		bind("", true)
+		check(tc.name, tc.vk, 0, false)
+	}
+	bind(prefix+"F11", true)
+	check(prefix+"F11", f11, mods, true)
 	mygo.RunOnMain(sc.Close)
-	check("F11", f11, false)
+	check(prefix+"F11", f11, mods, false)
 }

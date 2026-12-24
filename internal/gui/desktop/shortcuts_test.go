@@ -52,13 +52,13 @@ func TestGlobalShortcutPersistenceAndConflicts(t *testing.T) {
 		sc.Sync()
 		return sc
 	}
-	const show = "CmdOrCtrl+\\"
-	const mute = "Alt+Enter"
+	const show = "\\"
+	const mute = "Enter"
 	sc := start()
 	st.SetHotkey("show", show)
 	st.SetHotkey("mute", mute)
-	st.SetHotkey("away", "F8")
-	st.SetHotkey("deafen", "F9")
+	st.SetHotkey("away", "CmdOrCtrl+\\")
+	st.SetHotkey("deafen", "Alt+Enter")
 	sc.Sync()
 	if registry.attempts != 4 || len(registry.actions) != 4 {
 		t.Fatalf("unexpected registrations: attempts=%d, active=%d", registry.attempts, len(registry.actions))
