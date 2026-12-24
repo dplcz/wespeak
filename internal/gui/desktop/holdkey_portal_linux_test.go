@@ -13,7 +13,7 @@ import (
 )
 
 func TestPortalTriggerNames(t *testing.T) {
-	for key, want := range map[string]string{"V": "v", "F12": "F12", "CapsLock": "Caps_Lock", "PageDown": "Page_Down", "Space": "space", "Mouse4": "", "bad": ""} {
+	for key, want := range map[string]string{"V": "v", "F12": "F12", "CapsLock": "Caps_Lock", "PageDown": "Page_Down", "Space": "space", "Enter": "Return", "\\": "backslash", "Mouse4": "", "bad": ""} {
 		if got := portalTrigger(key); got != want {
 			t.Errorf("trigger(%q) = %q, want %q", key, got, want)
 		}

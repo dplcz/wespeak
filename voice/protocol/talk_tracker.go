@@ -48,6 +48,13 @@ func (t *TalkTracker) Timeout() time.Duration {
 	return t.timeout
 }
 
+// Count returns the current number of remote speakers, including whispers.
+func (t *TalkTracker) Count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.active)
+}
+
 // OnPacket processes an incoming voice packet for clientID at timestamp now.
 // It returns a TalkChange and changed=true only when the client's (Talking, Whispering) state changed.
 func (t *TalkTracker) OnPacket(clientID tsproto.ClientId, whisper bool, endOfStream bool, now time.Time) (TalkChange, bool) {

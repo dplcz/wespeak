@@ -22,6 +22,9 @@ func TestNormalizeHoldKeyNameAndUIKeyRoundTrip(t *testing.T) {
 		{"caps_lock", "CapsLock"},
 		{"capital", "CapsLock"},
 		{"spacebar", "Space"},
+		{"Return", "Enter"},
+		{"enter", "Enter"},
+		{"Backslash", "\\"},
 		{"`", "Backquote"},
 		{"v", "V"},
 		{"f10", "F10"},
@@ -33,7 +36,7 @@ func TestNormalizeHoldKeyNameAndUIKeyRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, k := range []ui.Key{ui.KeyA, ui.KeyV, ui.Key0, ui.KeyF1, ui.KeyF10, ui.KeyF12, ui.KeySpace, ui.KeyBack, ui.KeyForward} {
+	for _, k := range []ui.Key{ui.KeyA, ui.KeyV, ui.Key0, ui.KeyF1, ui.KeyF10, ui.KeyF12, ui.KeySpace, ui.KeyBack, ui.KeyForward, ui.KeyEnter, ui.KeyBackslash} {
 		name := KeyNameFromUIKey(k)
 		if name == "" {
 			t.Fatalf("KeyNameFromUIKey(%v) returned empty", k)

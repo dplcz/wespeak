@@ -146,12 +146,29 @@ func TestClientVoiceEncryptionSwitchWhisperAndTalkingEvents(t *testing.T) {
 		return ok
 	}, "remote client 9 entered Book")
 
-	// Incoming S2C VoiceWhisper from remote client 9 -> Book.IsWhispering=true -> timeout after 150ms -> false!
-	enc, _ := codec.NewEncoder(protocol.CodecOpusVoice, codec.EncoderOptions{Quality: 6, QualitySet: true})
+	// Encrypted continuous silence must reach the decoder without creating
+	// even a brief normal speaking event. The next whisper must still work.
+	enc, err := codec.NewEncoder(protocol.CodecOpusVoice, codec.EncoderOptions{Quality: 6, QualitySet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
 	pktBuf := make([]byte, vproto.MaxC2SVoiceDataSize)
+	for id := uint16(1); id <= 6; id++ {
+		n, err := enc.EncodeFloat32(make([]float32, codec.FrameSamplesPerChannel), pktBuf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := (vproto.S2CVoicePacket{VoiceID: id, ClientID: 9, Codec: protocol.CodecOpusVoice, Data: pktBuf[:n]}).Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.pushVoice(packet.TypeVoice, true, data)
+	}
+	// Incoming S2C VoiceWhisper from remote client 9 -> Book.IsWhispering=true -> timeout after 150ms -> false!
 	n, _ := enc.EncodeFloat32(synthTestFrame(1), pktBuf)
 	s2cWhisp, _ := (vproto.S2CVoicePacket{
-		VoiceID:  1,
+		VoiceID:  7,
 		ClientID: 9,
 		Codec:    protocol.CodecOpusVoice,
 		Data:     pktBuf[:n],
@@ -170,6 +187,10 @@ func TestClientVoiceEncryptionSwitchWhisperAndTalkingEvents(t *testing.T) {
 		return ok && !cl.IsTalking && !cl.IsWhispering
 	}, "remote client 9 auto-expired to silent")
 
+	if stats := c.VoiceStatus().MixerStats; stats.PacketsPlayed < 7 || stats.ActiveTalkers != 0 {
+		t.Errorf("expected all silent frames and whisper played with no remaining speakers: %+v", stats)
+	}
+
 	// Drain event bus and confirm ClientTalkingChangedEvent was emitted.
 	var sawTalkOn, sawTalkOff bool
 	drainDeadline := time.After(300 * time.Millisecond)
@@ -178,6 +199,9 @@ drain:
 		select {
 		case ev := <-evCh:
 			if te, ok := ev.(ClientTalkingChangedEvent); ok && te.ClientID == 9 {
+				if te.Talking && !te.Whispering {
+					t.Error("silent voice packets raised a speaking event")
+				}
 				if te.Talking && te.Whispering {
 					sawTalkOn = true
 				}

@@ -60,6 +60,12 @@ type AudioLevel struct {
 	Whispering   bool    `json:"whispering"`
 }
 
+// HasVoiceSignal excludes digital silence and very low codec noise from
+// speaking indicators. This is deliberately separate from transmission gating.
+func HasVoiceSignal(rmsDB float64) bool {
+	return rmsDB > autoVADMinFloorDB
+}
+
 // ComputeAudioLevel computes RMS and Peak levels in dBFS ([-120, 0]) for float32 PCM.
 func ComputeAudioLevel(pcm []float32) (rmsDB, peakDB float64) {
 	if len(pcm) == 0 {

@@ -19,7 +19,7 @@ func TestWaylandSkipsXWaylandHoldKeys(t *testing.T) {
 }
 
 func TestX11KeyMapping(t *testing.T) {
-	for sym, want := range map[uint32]string{'v': "V", '6': "6", 0xffc9: "F12", 0xffe2: "Shift", 0xffe5: "CapsLock", 0xff51: ""} {
+	for sym, want := range map[uint32]string{'v': "V", '6': "6", 0xffc9: "F12", 0xffe2: "Shift", 0xffe5: "CapsLock", 0xff51: "", 0xff0d: "Enter", 0xff8d: "Enter", 0x5c: "\\"} {
 		if got := xKeyName(sym); got != want {
 			t.Errorf("keysym %#x = %q, want %q", sym, got, want)
 		}
@@ -65,5 +65,27 @@ func TestX11HoldKeys(t *testing.T) {
 	send("keyup", "v")
 	waitHoldChange(t, ptt, false)
 	send("mouseup", "8")
+	waitHoldChange(t, whisper, false)
+
+	m.Configure([]HoldKeyBinding{
+		{Action: HoldActionPTT, KeyName: "Enter", OnChange: func(v bool) { ptt <- v }},
+		{Action: HoldActionWhisper, KeyName: "\\", OnChange: func(v bool) { whisper <- v }},
+	})
+	until = time.Now().Add(3 * time.Second)
+	for !m.Available("Enter") || !m.Available("\\") {
+		if time.Now().After(until) {
+			t.Fatal("X11 Enter or backslash unavailable")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	send("keydown", "Return")
+	defer send("keyup", "Return")
+	waitHoldChange(t, ptt, true)
+	send("keyup", "Return")
+	waitHoldChange(t, ptt, false)
+	send("keydown", "backslash")
+	defer send("keyup", "backslash")
+	waitHoldChange(t, whisper, true)
+	send("keyup", "backslash")
 	waitHoldChange(t, whisper, false)
 }

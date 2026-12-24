@@ -224,8 +224,16 @@ func (m *Mixer) PushPacket(pkt vproto.S2CVoicePacket, receivedAt time.Time) {
 // mixing all currently speaking clients with per-user & master volume gains and soft-clipping.
 // Returns the number of streams that contributed audio to this frame.
 func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
+	count, _ := m.MixFrameWithActivity(dstStereo, now, nil)
+	return count
+}
+
+// MixFrameWithActivity tracks decoded frames before per-user and master gain.
+// Missing-packet concealment must not prolong speech. Callers dispatch changes
+// after the mixer lock has been released.
+func (m *Mixer) MixFrameWithActivity(dstStereo []float32, now time.Time, tracker *vproto.TalkTracker) (int, []vproto.TalkChange) {
 	if len(dstStereo) < StereoFrameSamples {
-		return 0
+		return 0, nil
 	}
 	dst := dstStereo[:StereoFrameSamples]
 	clear(dst)
@@ -235,9 +243,23 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 
 	if m.outputMuted {
 		m.reclaimIdleLocked(now)
-		return 0
+		return 0, nil
 	}
 
+	var changes []vproto.TalkChange
+	record := func(id protocol.ClientId, pkt JitterPacket, pcm []float32) {
+		if tracker == nil {
+			return
+		}
+		if !pkt.EndOfStream {
+			if rms, _ := ComputeAudioLevel(pcm); !HasVoiceSignal(rms) {
+				return
+			}
+		}
+		if ch, changed := tracker.OnPacket(id, pkt.Whisper, pkt.EndOfStream, now); changed {
+			changes = append(changes, ch)
+		}
+	}
 	activeCount := 0
 	for _, s := range m.streams {
 		res := s.jb.Pop()
@@ -246,6 +268,7 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 			continue
 
 		case PopEndOfStream:
+			record(s.clientID, res.Packet, nil)
 			if s.dec != nil {
 				s.dec.Reset()
 			}
@@ -262,6 +285,7 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 				continue
 			}
 			s.lastActive = now
+			record(s.clientID, res.Packet, m.scratch[:n*chans])
 			m.accumulateLocked(dst, m.scratch[:n*chans], n, chans, s.clientID)
 			activeCount++
 
@@ -276,6 +300,7 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 				continue
 			}
 			s.lastActive = now
+			record(s.clientID, res.NextPacket, m.scratch[:n*chans])
 			m.accumulateLocked(dst, m.scratch[:n*chans], n, chans, s.clientID)
 			activeCount++
 
@@ -310,7 +335,7 @@ func (m *Mixer) MixFrame(dstStereo []float32, now time.Time) int {
 	}
 
 	m.reclaimIdleLocked(now)
-	return activeCount
+	return activeCount, changes
 }
 
 // RemoveClient immediately closes and removes a speaker's decoder and jitter buffer.

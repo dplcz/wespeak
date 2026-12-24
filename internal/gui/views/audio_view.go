@@ -251,7 +251,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 							pttKey = "未设置"
 						}
 						if st.RecordingHotkey == "ptt" {
-							if ui.PrimaryButton(c, "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
+							if hotkeyRecorder(c, st, "ptt", "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
 								st.CancelHotkeyRecording()
 							}
 						} else {
@@ -388,7 +388,7 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 						})
 						ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 							if st.RecordingHotkey == "whisper" {
-								if ui.PrimaryButton(c, "请按下按键…").Height(30).Clicked() {
+								if hotkeyRecorder(c, st, "whisper", "请按下按键…").Height(30).Clicked() {
 									st.CancelHotkeyRecording()
 								}
 							} else {

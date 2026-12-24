@@ -78,6 +78,7 @@ func (m *portalHoldMonitor) Close() {
 
 var portalKeysyms = map[string]string{
 	"Space": "space", "CapsLock": "Caps_Lock", "Backquote": "grave",
+	"Enter": "Return", "\\": "backslash",
 	"PageUp": "Page_Up", "PageDown": "Page_Down", "Ctrl": "Control_L", "Alt": "Alt_L", "Shift": "Shift_L",
 	"-": "minus", "=": "equal", "[": "bracketleft", "]": "bracketright",
 	";": "semicolon", ",": "comma", ".": "period", "/": "slash",

@@ -609,6 +609,7 @@ type AppStore struct {
 	NotifyDesktop            func(title, body string)
 	OnTrayDirty              func()
 	OnHotkeysDirty           func()
+	BindGlobalHotkey         func(kind, key string) bool
 	GlobalHoldKey            func(action, key string) (description string, available bool)
 	OnRecordingHotkeyChanged func(kind string)
 	OnThemeDirty             func(mode theme.Mode)
@@ -643,9 +644,9 @@ type AppStore struct {
 	bbcodeImageClient *http.Client
 
 	// Async preference persistence tracking (prevents concurrent .tmp races and stale overwrites)
-	savePrefsMu  sync.Mutex
-	savePrefsWG  sync.WaitGroup
-	savePrefsSeq atomic.Uint64
+	savePrefsDone  chan struct{}
+	savePrefsSeq   atomic.Uint64
+	pendingHotkeys map[string]*pendingHotkey
 }
 
 // NewAppStore initializes an AppStore backed by a live service.App.
@@ -817,6 +818,7 @@ func (s *AppStore) SessionByID(sessionID string) *SessionState {
 			oldID := s.PendingReplaceTabID
 			s.PendingReplaceTabID = ""
 			old.SessionID = sessionID
+			old.Revision = 0 // A replacement backend session starts its own revision sequence.
 			old.LatestStats = nil
 			old.BytesSentTotal = 0
 			old.BytesRecvTotal = 0
@@ -1032,6 +1034,10 @@ func (s *AppStore) playCueInternal(cue sounds.Cue, ignoreOutputMute bool) {
 // Writes are serialized and coalesced so older snapshots never overwrite newer ones,
 // and tests or shutdown paths can call WaitPrefs before removing config directories.
 func (s *AppStore) SavePrefs() {
+	s.savePrefs(nil)
+}
+
+func (s *AppStore) savePrefs(complete func(error)) {
 	if s == nil || s.App == nil {
 		return
 	}
@@ -1041,24 +1047,47 @@ func (s *AppStore) SavePrefs() {
 		return
 	}
 	seq := s.savePrefsSeq.Add(1)
-	s.savePrefsWG.Add(1)
-	go func() {
-		defer s.savePrefsWG.Done()
-		s.savePrefsMu.Lock()
-		defer s.savePrefsMu.Unlock()
-		if seq < s.savePrefsSeq.Load() {
-			return
+	s.queuePrefsWrite(func() error {
+		if complete == nil && seq < s.savePrefsSeq.Load() {
+			return nil
 		}
-		_ = SaveGUIPrefs(dir, prefs)
-	}()
+		return SaveGUIPrefs(dir, prefs)
+	}, complete)
+}
+
+// Queue writes on the UI thread in edit order. A quick clear must always
+// reach disk after the binding it replaced, even for core hotkey settings.
+func (s *AppStore) queuePrefsWrite(write func() error, complete func(error)) {
+	previous, dispatch := s.savePrefsDone, s.Dispatch
+	done := make(chan struct{})
+	s.savePrefsDone = done
+	run := func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		err := write()
+		if complete != nil {
+			if dispatch == nil {
+				complete(err)
+			} else {
+				dispatch(func() { complete(err) })
+			}
+		}
+	}
+	if complete != nil && dispatch == nil {
+		// Headless callers have no UI thread to post completion back to.
+		run()
+		return
+	}
+	go run()
 }
 
 // WaitPrefs blocks until all in-flight asynchronous preference writes finish.
 func (s *AppStore) WaitPrefs() {
-	if s == nil {
-		return
+	if s != nil && s.savePrefsDone != nil {
+		<-s.savePrefsDone
 	}
-	s.savePrefsWG.Wait()
 }
 
 // Navigate switches the L1 page and auto-stops offline mic test when leaving Audio.
@@ -1302,10 +1331,43 @@ func (s *AppStore) AppendActivity(sess *SessionState, kind, summary string) {
 	}
 }
 
+// updateClient keeps the live flags and the sparse set of speaking members in sync.
+// A mute update may carry the previous frame's speaking flags.
+func (sess *SessionState) updateClient(cl service.ClientDTO) {
+	if cl.InputMuted || (cl.OutputMuted && !cl.OutputOnlyMuted) {
+		cl.IsTalking, cl.IsWhispering = false, false
+	}
+	sess.ClientsByID[cl.ID] = cl
+	sess.setTalker(cl.ID, cl.IsTalking, cl.IsWhispering)
+}
+
+func (sess *SessionState) setTalker(id uint16, talking, whispering bool) {
+	if talking || whispering {
+		sess.Talkers[id] = TalkerState{Talking: talking, Whispering: whispering}
+	} else {
+		delete(sess.Talkers, id)
+	}
+}
+
+// A full refresh also repairs an own-client stop missed by the tray.
+func (s *AppStore) applySessionSnapshot(sess *SessionState, snap service.ChannelTreeSnapshotDTO) {
+	sess.ApplySnapshot(snap)
+	if sess.SessionID == s.ActiveSessionID {
+		talk := sess.Talkers[sess.OwnClientID]
+		s.Voice.Talking, s.Voice.Whispering = talk.Talking, talk.Whispering
+		s.notifyTrayDirty()
+	}
+}
+
 // ApplySnapshot replaces the session's channel/client/group snapshot atomically.
 func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
+	// A manual refresh can complete after the stop event for the same member.
+	if snap.Revision != 0 && snap.Revision < sess.Revision {
+		return
+	}
 	sess.SessionID = snap.SessionID
 	sess.Revision = snap.Revision
+	sess.Talkers = make(map[uint16]TalkerState)
 	sess.OwnClientID = snap.OwnClientID
 	sess.Server = snap.Server
 	sess.Tree = snap.Tree
@@ -1328,12 +1390,9 @@ func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
 				copy(cls, n.Clients)
 				sess.ClientsByCh[n.Channel.ID] = cls
 				for _, cl := range cls {
-					sess.ClientsByID[cl.ID] = cl
+					sess.updateClient(cl)
 					if cl.ID == sess.OwnClientID {
 						sess.OwnChannelID = cl.ChannelID
-					}
-					if cl.IsTalking || cl.IsWhispering {
-						sess.Talkers[cl.ID] = TalkerState{Talking: cl.IsTalking, Whispering: cl.IsWhispering}
 					}
 				}
 			}

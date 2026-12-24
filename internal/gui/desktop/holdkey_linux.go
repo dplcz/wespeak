@@ -252,7 +252,8 @@ var xKeyNames = map[uint32]string{
 	0xff1b: "Escape", 0xff09: "Tab", 0xffe5: "CapsLock",
 	0xffe1: "Shift", 0xffe2: "Shift", 0xffe3: "Ctrl", 0xffe4: "Ctrl", 0xffe9: "Alt", 0xffea: "Alt",
 	0xff50: "Home", 0xff57: "End", 0xff55: "PageUp", 0xff56: "PageDown", 0xffff: "Delete", 0xff63: "Insert",
-	0x20: "Space", 0x60: "Backquote",
+	0x20: "Space", 0x60: "Backquote", 0x5c: "\\",
+	0xff0d: "Enter", 0xff8d: "Enter",
 }
 
 func xKeyName(sym uint32) string {

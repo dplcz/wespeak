@@ -51,6 +51,20 @@ func TestLiveChannelStatus(t *testing.T) {
 	if err != nil || self.Client.Name != nick || self.Client.UID != conn.Identity.UID {
 		t.Fatal("unexpected test identity or nickname")
 	}
+	t.Run("silent_self", func(t *testing.T) {
+		// Check only this no-audio session. Never use a live channel for test audio.
+		for range 5 {
+			member, err := app.Channel.GetClient(ctx, get)
+			if err != nil || member.Client.IsTalking || member.Client.IsWhispering {
+				t.Fatal("idle test member should be silent")
+			}
+			status, err := app.Voice.GetStatus(ctx, GetVoiceStatusReq{SessionID: conn.SessionID})
+			if err != nil || status.InputHardware || status.OutputHardware || status.Talking || status.Whispering {
+				t.Fatal("expected an idle voice engine with no active audio hardware")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	t.Run("read_settings", func(t *testing.T) {
 		server, err := app.Connection.GetServerInfo(ctx, GetServerInfoReq{SessionID: conn.SessionID, Refresh: true})
 		if err != nil || server.Server.Name == "" || server.Server.VoiceEncryptionMode == "" {

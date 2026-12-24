@@ -20,6 +20,12 @@ func TestQuartzHoldKeyState(t *testing.T) {
 	if !q.down("A") || !q.down("Ctrl") || !q.down("Mouse4") || q.down("V") || q.down("Mouse5") || q.down("Unknown") {
 		t.Fatal("Quartz held state or key-code mapping is wrong")
 	}
+	for code, name := range map[uint16]string{36: "Enter", 76: "Enter", 42: "\\"} {
+		q.keyDown = func(_ int32, key uint16) bool { return key == code }
+		if !q.down(name) {
+			t.Errorf("Quartz code %d not mapped to %q", code, name)
+		}
+	}
 	if q.sample() {
 		t.Fatal("permission loss must stop native polling")
 	}

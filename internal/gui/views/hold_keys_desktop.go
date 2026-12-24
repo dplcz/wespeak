@@ -12,41 +12,65 @@ import (
 	"ts3client/internal/gui/store"
 )
 
-func capturePressedHotkey(c *ui.Context, singleHoldKey bool) (string, bool) {
-	down := c.KeysDown()
-	if len(down) == 0 {
-		return "", false
+// Listen on the focused recording button so a quick tap between frames is
+// retained, and Enter/Space cannot activate the button and cancel recording.
+// Use a separate widget ID: the next Enter press after recording must not
+// click the newly assigned shortcut button and restart recording.
+func hotkeyRecorder(c *ui.Context, st *store.AppStore, kind, label string) ui.Element {
+	button := ui.PrimaryButton(c.Key("recording-"+kind), label)
+	return button.Focus().HandleInput(func(ev ui.InputEvent) bool {
+		if st.RecordingHotkey != kind || ev.Kind != ui.InputKeyDown {
+			return false
+		}
+		if ev.Repeat {
+			return true
+		}
+		key := ev.Key
+		if key == ui.KeyEscape {
+			st.CancelHotkeyRecording()
+			return true
+		}
+		name := desktop.KeyNameFromUIKey(key)
+		if kind != "ptt" && kind != "whisper" {
+			name = globalHotkey(key, ev.Mods)
+		}
+		if name != "" {
+			st.CancelHotkeyRecording()
+			st.SetHotkey(kind, name)
+		}
+		return true
+	})
+}
+
+func globalHotkey(key ui.Key, mods ui.Modifiers) string {
+	name := desktop.KeyNameFromUIKey(key)
+	if name == "" || key == ui.KeyBack || key == ui.KeyForward {
+		return ""
 	}
-	mods := c.Modifiers()
-	for _, k := range down {
-		if k == ui.KeyEscape || k == ui.KeyUnknown {
-			continue
-		}
-		name := desktop.KeyNameFromUIKey(k)
-		if name == "" {
-			continue
-		}
-		if singleHoldKey {
-			return name, true
-		}
-		var parts []string
-		if mods&ui.Cmd != 0 {
-			parts = append(parts, "CmdOrCtrl")
-		}
-		if mods&ui.Alt != 0 {
-			parts = append(parts, "Alt")
-		}
-		if mods&ui.Shift != 0 {
-			parts = append(parts, "Shift")
-		}
-		// Require at least one modifier or F1..F12 for global toggle hotkeys to avoid eating normal typing.
-		if len(parts) == 0 && !strings.HasPrefix(name, "F") {
-			continue
-		}
-		parts = append(parts, name)
-		return strings.Join(parts, "+"), true
+	if key == ui.KeyBackquote {
+		name = "`"
 	}
-	return "", false
+	var parts []string
+	if mods&ui.Cmd != 0 {
+		parts = append(parts, "CmdOrCtrl")
+	}
+	if ui.Cmd != ui.Ctrl && mods&ui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if ui.Cmd != ui.Super && mods&ui.Super != 0 {
+		parts = append(parts, "Super")
+	}
+	if mods&ui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if mods&ui.Shift != 0 {
+		parts = append(parts, "Shift")
+	}
+	// Never intercept typing or a bare Enter system-wide.
+	if len(parts) == 0 && (key < ui.KeyF1 || key > ui.KeyF12) {
+		return ""
+	}
+	return strings.Join(append(parts, name), "+")
 }
 
 func pollFocusedHoldKeys(c *ui.Context, st *store.AppStore) {
