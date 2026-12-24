@@ -315,6 +315,18 @@ func runConnect(ctx context.Context, leadingConfigDir string, args []string, std
 	if err != nil {
 		_ = app.Close()
 		<-evDone
+		var se *service.Error
+		if errors.As(err, &se) && se.Code == service.ErrCodeHostMessageQuit {
+			label := se.ServerName
+			if label == "" {
+				label = "server"
+			}
+			msg := strings.TrimSpace(se.HostMessage)
+			if msg == "" {
+				msg = "Server requested disconnect (modalquit)."
+			}
+			printLine("========================================\nDisconnected by %s (modalquit):\n%s\n========================================", label, msg)
+		}
 		return fmt.Errorf("connect failed: %w", err)
 	}
 
@@ -391,6 +403,9 @@ func renderEvent(ev service.Event, app *service.App, state *replState, out *cliO
 		}
 		if e.Server.WelcomeMessage != "" {
 			fmt.Fprintf(&b, "  Welcome    : %s\n", e.Server.WelcomeMessage)
+		}
+		if e.Server.HostMessage != "" && (e.Server.HostMessageMode == "log" || e.Server.HostMessageMode == "modal") {
+			fmt.Fprintf(&b, "  HostMsg    : [%s] %s\n", e.Server.HostMessageMode, e.Server.HostMessage)
 		}
 		if e.Server.AskForPrivilegekey {
 			fmt.Fprintf(&b, "  Note       : Server is asking for a privilege key; run /token <key> to redeem one.\n")

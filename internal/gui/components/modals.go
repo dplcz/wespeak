@@ -17,6 +17,7 @@ func Modals(c *ui.Context, st *store.AppStore) {
 	bookmarkModal(c, st)
 	channelPasswordModal(c, st)
 	privilegeKeyModal(c, st)
+	hostMessageModal(c, st)
 	clientModerationModal(c, st)
 	moveClientModal(c, st)
 	channelEditorModal(c, st)
@@ -317,6 +318,62 @@ func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
 	})
 	if !m.Open || (st.PhoneMode && panel.OverlayShortcut(0, ui.KeyBack)) {
 		st.ClosePrivilegeKeyModal()
+	}
+}
+
+func hostMessageModal(c *ui.Context, st *store.AppStore) {
+	m := &st.HostMessageModal
+	if !m.Open {
+		return
+	}
+	p := st.PaletteTokens()
+	title := "服务器公告"
+	icon := theme.IconServer
+	iconColor := p.Accent
+	fallbackMsg := "服务器没有提供公告内容"
+	if m.IsQuit {
+		title = "服务器已断开连接"
+		icon = theme.IconDisconnect
+		iconColor = p.Danger
+		fallbackMsg = "服务器要求断开连接"
+	}
+	maxImgW := float32(390)
+	if st.PhoneMode {
+		maxImgW = 260
+	}
+	panel := ui.Modal(c, &m.Open, func() {
+		modalBody(c, st, 440, 12, func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icon).Size(18, 18).TextColor(iconColor).Shrink(0)
+				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+					ui.Text(c, title).FontSize(16).Bold().TextColor(p.Text).SingleLine()
+					if m.ServerName != "" {
+						ui.Text(c, m.ServerName).FontSize(12).TextColor(p.TextMuted).SingleLine()
+					}
+				})
+			})
+			ui.Box(c).Padding(10, 12).Radius(8).Background(p.Elevated).Border(1, p.BorderSubtle).FillWidth().Children(func() {
+				if strings.TrimSpace(m.Message) == "" {
+					ui.Text(c, fallbackMsg).FontSize(13.5).TextColor(p.TextSecondary)
+				} else {
+					BBCodeText(c, st, p, m.Message, BBCodeOptions{
+						FontSize:                 13.5,
+						TextColor:                p.Text,
+						MaxImgW:                  maxImgW,
+						MaxImgH:                  260,
+						UseHostMessageImageCache: true,
+					})
+				}
+			})
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.PrimaryButton(c, "我知道了").AutoFocus().Clicked() {
+					m.Open = false
+				}
+			})
+		})
+	})
+	if !m.Open || (st.PhoneMode && panel.OverlayShortcut(0, ui.KeyBack)) {
+		st.CloseHostMessageModal()
 	}
 }
 

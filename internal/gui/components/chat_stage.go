@@ -46,6 +46,9 @@ func ChatStage(c *ui.Context, st *store.AppStore) {
 		// 52px current channel top bar
 		channelTopBar(c, st, p, sess)
 
+		// Optional server HostBanner (collapsible, safe http/https image + click URL)
+		HostBannerStrip(c, st, p, sess)
+
 		// Chat tab bar + independent Activity Feed toggle
 		chatTabBar(c, st, p, sess)
 

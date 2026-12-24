@@ -223,13 +223,15 @@ func (ChatClosedEvent) EventType() string { return "chat_closed" }
 // DisconnectedEvent is emitted when the connection ends (voluntary, kicked/banned, or network error).
 type DisconnectedEvent struct {
 	BaseEvent
-	Reason        protocol.Reason `json:"reason"`
-	ReasonMessage string          `json:"reasonMessage,omitempty"`
-	InvokerName   string          `json:"invokerName,omitempty"`
-	BanTime       *time.Duration  `json:"banTime,omitempty"`
-	Err           error           `json:"-"`
-	Voluntary     bool            `json:"voluntary"`
-	WillReconnect bool            `json:"willReconnect"`
+	Reason          protocol.Reason `json:"reason"`
+	ReasonMessage   string          `json:"reasonMessage,omitempty"`
+	InvokerName     string          `json:"invokerName,omitempty"`
+	ServerName      string          `json:"serverName,omitempty"`
+	HostMessageQuit bool            `json:"hostMessageQuit,omitempty"`
+	BanTime         *time.Duration  `json:"banTime,omitempty"`
+	Err             error           `json:"-"`
+	Voluntary       bool            `json:"voluntary"`
+	WillReconnect   bool            `json:"willReconnect"`
 }
 
 func (DisconnectedEvent) EventType() string { return "disconnected" }

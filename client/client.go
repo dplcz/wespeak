@@ -27,6 +27,23 @@ var (
 	ErrChannelNotFound = errors.New("ts3client: channel not found")
 )
 
+// HostMessageQuitError is returned when a server enforces virtualserver_hostmessage_mode=modalquit,
+// causing the client to disconnect without starting voice capture/playback or entering auto-reconnect.
+type HostMessageQuitError struct {
+	ServerName  string
+	HostMessage string
+}
+
+func (e *HostMessageQuitError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.HostMessage != "" {
+		return fmt.Sprintf("ts3client: server requested disconnect (modalquit): %s", e.HostMessage)
+	}
+	return "ts3client: server requested disconnect (modalquit)"
+}
+
 type notifyKey struct {
 	kind string
 	id   uint64
@@ -337,6 +354,31 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 			c.clearTransport(gen, tr)
 			return ErrClientClosed
 		}
+	}
+
+	// Enforce virtualserver_hostmessage_mode=modalquit before restoring channels, entering StateConnected,
+	// or starting voice capture/playback so rejected sessions never activate audio hardware or auto-reconnect.
+	if srv := c.book.Server(); srv.HostmessageMode == protocol.HostMessageModeModalquit {
+		quitErr := &HostMessageQuitError{
+			ServerName:  srv.Name,
+			HostMessage: srv.Hostmessage,
+		}
+		c.mu.Lock()
+		if c.connectLostCh == connectLostCh {
+			c.connectLostCh = nil
+		}
+		if c.sessionGen == gen {
+			c.sessionGen++
+		}
+		if c.tr == tr {
+			c.tr = nil
+		}
+		c.mu.Unlock()
+		_ = tr.DisconnectFast("hostmessage modalquit", 200*time.Millisecond)
+		if !isReconnect {
+			c.setState(StateDisconnected, quitErr)
+		}
+		return quitErr
 	}
 
 	// On auto-reconnect, restore the channel occupied before disconnection before syncing

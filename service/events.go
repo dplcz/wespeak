@@ -66,14 +66,16 @@ type ReadyEvent struct {
 }
 
 type DisconnectedEvent struct {
-	SessionID     string `json:"sessionId"`
-	Reason        string `json:"reason"`
-	ReasonMessage string `json:"reasonMessage,omitempty"`
-	InvokerName   string `json:"invokerName,omitempty"`
-	BanTimeSec    *int64 `json:"banTimeSec,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Voluntary     bool   `json:"voluntary"`
-	WillReconnect bool   `json:"willReconnect"`
+	SessionID       string `json:"sessionId"`
+	Reason          string `json:"reason"`
+	ReasonMessage   string `json:"reasonMessage,omitempty"`
+	InvokerName     string `json:"invokerName,omitempty"`
+	ServerName      string `json:"serverName,omitempty"`
+	HostMessageQuit bool   `json:"hostMessageQuit,omitempty"`
+	BanTimeSec      *int64 `json:"banTimeSec,omitempty"`
+	Error           string `json:"error,omitempty"`
+	Voluntary       bool   `json:"voluntary"`
+	WillReconnect   bool   `json:"willReconnect"`
 }
 
 type ReconnectingEvent struct {

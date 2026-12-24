@@ -454,6 +454,15 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 						s.ActiveSessionID = ""
 					}
 				}
+				var se *service.Error
+				if errors.As(err, &se) && se.Code == service.ErrCodeHostMessageQuit {
+					s.QuickConnectModalOpen = false
+					s.QuickConnect.Error = ""
+					s.PlayCue(sounds.CueDisconnected)
+					s.OpenHostMessageModal("", se.ServerName, se.HostMessage, true, false)
+					s.notifyTrayDirty()
+					return
+				}
 				msg := theme.FriendlyError(err)
 				if fromQuick {
 					s.QuickConnect.Error = msg
@@ -490,6 +499,7 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			sess.BookmarkName = resp.BookmarkName
 			sess.OwnClientID = resp.OwnClientID
 			sess.Server = resp.Server
+			s.SyncHostMedia(sess)
 			s.ActivePage = PageWorkspace
 			s.RefreshBookmarks()
 			s.RefreshIdentities()
@@ -3098,6 +3108,10 @@ func (s *AppStore) stopStatsPolling() {
 // Shutdown cancels background polling, mining, debouncers, and mic test cleanly.
 func (s *AppStore) Shutdown() {
 	s.stopStatsPolling()
+	s.clearHostMessageModalImages()
+	for _, sess := range s.Sessions {
+		sess.clearHostMedia()
+	}
 	s.inspectMu.Lock()
 	if s.inspectCancel != nil {
 		s.inspectCancel()
