@@ -1208,8 +1208,9 @@ func (s *wasapiPlaybackStream) WriteFrame(pcm []float32) error {
 		return s.getTermErr()
 	default:
 	}
-	s.hasWritten.Store(true)
-	s.ring.Write(pcm)
+	if s.ring.WriteAll(pcm) {
+		s.hasWritten.Store(true)
+	}
 	return nil
 }
 
