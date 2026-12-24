@@ -133,7 +133,7 @@ func parseSafeHTTPURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Opaque != "" {
+	if err != nil || u.Opaque != "" || u.User != nil {
 		return nil, false
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -318,15 +318,51 @@ func (cache *remoteImageCache) put(urlKey string, bitmap *ui.Bitmap, status Remo
 // BBCodeImage lazily fetches, validates, downscales, and caches a safe remote [img] URL.
 // Unsafe protocols/local paths/private hosts are blocked without network requests.
 func (s *AppStore) BBCodeImage(rawURL string) RemoteImageResult {
-	safeURL, ok := ValidateBBCodeImageURL(rawURL)
-	if !ok {
-		return RemoteImageResult{Status: RemoteImageBlocked}
-	}
 	if s == nil || !s.IsConnected() {
+		if _, ok := ValidateBBCodeImageURL(rawURL); !ok {
+			return RemoteImageResult{Status: RemoteImageBlocked}
+		}
 		return RemoteImageResult{Status: RemoteImageIdle}
 	}
 	sess := s.Session()
 	cache := sess.remoteImageCache()
+	return s.fetchRemoteImageIntoCache(cache, func() bool {
+		return sess.remoteImages == cache
+	}, rawURL)
+}
+
+// HostMessageBBCodeImage lazily fetches safe remote [img] assets shown inside the
+// application-scoped HostMessageModal, allowing modalquit messages to still render
+// images after the session has disconnected. Cache entries are cleared when the modal closes.
+func (s *AppStore) HostMessageBBCodeImage(rawURL string) RemoteImageResult {
+	safeURL, ok := ValidateBBCodeImageURL(rawURL)
+	if !ok {
+		return RemoteImageResult{Status: RemoteImageBlocked}
+	}
+	if s == nil || !s.HostMessageModal.Open {
+		return RemoteImageResult{Status: RemoteImageIdle}
+	}
+	m := &s.HostMessageModal
+	if m.images == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.images = &remoteImageCache{
+			ctx:     ctx,
+			cancel:  cancel,
+			entries: make(map[string]remoteImageEntry),
+			loading: make(map[string]bool),
+		}
+	}
+	cache := m.images
+	return s.fetchRemoteImageIntoCache(cache, func() bool {
+		return s.HostMessageModal.Open && s.HostMessageModal.images == cache
+	}, safeURL)
+}
+
+func (s *AppStore) fetchRemoteImageIntoCache(cache *remoteImageCache, valid func() bool, rawURL string) RemoteImageResult {
+	safeURL, ok := ValidateBBCodeImageURL(rawURL)
+	if !ok {
+		return RemoteImageResult{Status: RemoteImageBlocked}
+	}
 	if v, found := cache.entries[safeURL]; found && (v.status == RemoteImageReady || time.Now().Before(v.retryAt)) {
 		v.lastUsed = time.Now()
 		cache.entries[safeURL] = v
@@ -351,7 +387,7 @@ func (s *AppStore) BBCodeImage(rawURL string) RemoteImageResult {
 		img, status := fetchAndSanitizeBBCodeImage(ctx, client, safeURL, allowLoopback)
 		s.DispatchUI(func() {
 			delete(cache.loading, safeURL)
-			if sess.remoteImages != cache {
+			if !valid() {
 				return
 			}
 			var bmp *ui.Bitmap
@@ -367,6 +403,10 @@ func (s *AppStore) BBCodeImage(rawURL string) RemoteImageResult {
 }
 
 func fetchAndSanitizeBBCodeImage(ctx context.Context, client *http.Client, rawURL string, allowLoopback bool) (*image.NRGBA, RemoteImageStatus) {
+	return fetchAndSanitizeImage(ctx, client, rawURL, allowLoopback, maxBBCodeImageRenderedW, maxBBCodeImageRenderedH)
+}
+
+func fetchAndSanitizeImage(ctx context.Context, client *http.Client, rawURL string, allowLoopback bool, maxW, maxH int) (*image.NRGBA, RemoteImageStatus) {
 	if allowLoopback {
 		if _, ok := ValidateBBCodeURL(rawURL); !ok {
 			return nil, RemoteImageBlocked
@@ -423,7 +463,7 @@ func fetchAndSanitizeBBCodeImage(ctx context.Context, client *http.Client, rawUR
 		return nil, RemoteImageTooLarge
 	}
 
-	scaled, ok := decodeAndBoundBBCodeImage(data)
+	scaled, ok := decodeAndBoundImage(data, maxW, maxH)
 	if !ok {
 		return nil, RemoteImageFailed
 	}
@@ -431,6 +471,10 @@ func fetchAndSanitizeBBCodeImage(ctx context.Context, client *http.Client, rawUR
 }
 
 func decodeAndBoundBBCodeImage(data []byte) (*image.NRGBA, bool) {
+	return decodeAndBoundImage(data, maxBBCodeImageRenderedW, maxBBCodeImageRenderedH)
+}
+
+func decodeAndBoundImage(data []byte, maxW, maxH int) (*image.NRGBA, bool) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
@@ -454,7 +498,7 @@ func decodeAndBoundBBCodeImage(data []byte) (*image.NRGBA, bool) {
 	if w < 1 || h < 1 {
 		return nil, false
 	}
-	dw, dh := fitWithinBounds(w, h, maxBBCodeImageRenderedW, maxBBCodeImageRenderedH)
+	dw, dh := fitWithinBounds(w, h, maxW, maxH)
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 	if dw == w && dh == h {
 		draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)

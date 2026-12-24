@@ -70,13 +70,20 @@ type GroupOpRecord struct {
 
 // ServerEditRecord captures the live server properties managed by the mock server.
 type ServerEditRecord struct {
-	Name          string
-	Welcome       string
-	HostMessage   string
-	HostMsgMode   int
-	Password      string
-	MaxClients    uint16
-	SecurityLevel uint8
+	Name              string
+	Welcome           string
+	HostMessage       string
+	HostMsgMode       int
+	BannerURL         string
+	BannerGfxURL      string
+	BannerGfxInterval int
+	BannerMode        int
+	ButtonTooltip     string
+	ButtonURL         string
+	ButtonGfxURL      string
+	Password          string
+	MaxClients        uint16
+	SecurityLevel     uint8
 }
 
 // Server simulates a full TS3 3.1+ UDP server for offline service/CLI integration and stress tests.
@@ -401,6 +408,21 @@ func (m *Server) ServerEditState() ServerEditRecord {
 	defer m.mu.Unlock()
 	m.ensureSrvStateLocked(m.sessions)
 	return m.srvState
+}
+
+// SetServerState mutates the mock server's live properties (used by initserver/serveredit/servergetvariables tests).
+func (m *Server) SetServerState(fn func(*ServerEditRecord)) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureSrvStateLocked(m.sessions)
+	prevName := m.srvState.Name
+	fn(&m.srvState)
+	if m.srvState.Name != prevName {
+		m.srvNameCustom = true
+	}
 }
 
 // TokensSnapshot returns a copy of active mock privilege keys.
@@ -845,10 +867,12 @@ func (m *Server) serve() {
 					askKey = 1
 				}
 				m.ensureSrvStateLocked(sessNum)
-				initSrv := fmt.Sprintf(`initserver virtualserver_name=%s virtualserver_welcomemessage=%s virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=%d virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage=%s virtualserver_hostmessage_mode=%d virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=%d virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
+				initSrv := fmt.Sprintf(`initserver virtualserver_name=%s virtualserver_welcomemessage=%s virtualserver_platform=Linux virtualserver_version=3.13.7 virtualserver_maxclients=%d virtualserver_created=0 virtualserver_codec_encryption_mode=0 virtualserver_hostmessage=%s virtualserver_hostmessage_mode=%d virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url=%s virtualserver_hostbanner_gfx_url=%s virtualserver_hostbanner_gfx_interval=%d virtualserver_priority_speaker_dimm_modificator=-18 virtualserver_id=1 virtualserver_hostbutton_tooltip=%s virtualserver_hostbutton_url=%s virtualserver_hostbutton_gfx_url=%s virtualserver_name_phonetic virtualserver_icon_id=0 virtualserver_ask_for_privilegekey=%d virtualserver_hostbanner_mode=%d virtualserver_channel_temp_delete_delay_default=0 pv=6 lt=7 aclid=%d acn=%s client_talk_power=50 client_needed_serverquery_view_power=75`,
 					command.Escape(m.srvState.Name), command.Escape(m.srvState.Welcome), m.srvState.MaxClients,
 					command.Escape(m.srvState.HostMessage), m.srvState.HostMsgMode,
-					askKey, curClientID, command.Escape(curNick))
+					command.Escape(m.srvState.BannerURL), command.Escape(m.srvState.BannerGfxURL), m.srvState.BannerGfxInterval,
+					command.Escape(m.srvState.ButtonTooltip), command.Escape(m.srvState.ButtonURL), command.Escape(m.srvState.ButtonGfxURL),
+					askKey, m.srvState.BannerMode, curClientID, command.Escape(curNick))
 				m.sendS2CCommandLocked(packet.TypeCommand, []byte(initSrv))
 
 				chRows := []string{
@@ -1086,6 +1110,36 @@ func (m *Server) serve() {
 				if mode, ok := row.Get("virtualserver_hostmessage_mode"); ok {
 					_ = mode
 					m.srvState.HostMsgMode = int(row.GetInt("virtualserver_hostmessage_mode"))
+				}
+				if v, ok := row.Get("virtualserver_hostbanner_url"); ok {
+					m.srvState.BannerURL = v
+					eb.Param("virtualserver_hostbanner_url", v)
+				}
+				if v, ok := row.Get("virtualserver_hostbanner_gfx_url"); ok {
+					m.srvState.BannerGfxURL = v
+					eb.Param("virtualserver_hostbanner_gfx_url", v)
+				}
+				if _, ok := row.Get("virtualserver_hostbanner_gfx_interval"); ok {
+					iv := int(row.GetInt("virtualserver_hostbanner_gfx_interval"))
+					m.srvState.BannerGfxInterval = iv
+					eb.ParamInt("virtualserver_hostbanner_gfx_interval", int64(iv))
+				}
+				if _, ok := row.Get("virtualserver_hostbanner_mode"); ok {
+					bm := int(row.GetInt("virtualserver_hostbanner_mode"))
+					m.srvState.BannerMode = bm
+					eb.ParamInt("virtualserver_hostbanner_mode", int64(bm))
+				}
+				if v, ok := row.Get("virtualserver_hostbutton_tooltip"); ok {
+					m.srvState.ButtonTooltip = v
+					eb.Param("virtualserver_hostbutton_tooltip", v)
+				}
+				if v, ok := row.Get("virtualserver_hostbutton_url"); ok {
+					m.srvState.ButtonURL = v
+					eb.Param("virtualserver_hostbutton_url", v)
+				}
+				if v, ok := row.Get("virtualserver_hostbutton_gfx_url"); ok {
+					m.srvState.ButtonGfxURL = v
+					eb.Param("virtualserver_hostbutton_gfx_url", v)
 				}
 				if pw, ok := row.Get("virtualserver_password"); ok {
 					m.srvState.Password = pw

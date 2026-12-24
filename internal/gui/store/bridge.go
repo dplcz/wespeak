@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -345,10 +346,32 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		} else {
 			s.AppendActivity(sess, "server", "已连接到 "+p.Server.Name)
 		}
-		if p.Server.AskForPrivilegekey && !sess.PrivilegeKeyPrompted {
+		hostMode := strings.ToLower(strings.TrimSpace(p.Server.HostMessageMode))
+		hostMsg := strings.TrimSpace(p.Server.HostMessage)
+		sameHostMsg := p.Reconnected && sess.LastHostMessageMode == hostMode && sess.LastHostMessage == hostMsg
+		sess.LastHostMessageMode = hostMode
+		sess.LastHostMessage = hostMsg
+		modalOpened := false
+		switch hostMode {
+		case "log":
+			if hostMsg != "" && !sameHostMsg {
+				s.AppendActivity(sess, "server", "服务器公告："+summarizeHostMessage(hostMsg))
+			}
+		case "modal":
+			if hostMsg != "" && !sameHostMsg {
+				deferPrivKey := p.Server.AskForPrivilegekey && !sess.PrivilegeKeyPrompted
+				if deferPrivKey {
+					sess.PrivilegeKeyPrompted = true
+				}
+				s.OpenHostMessageModal(p.SessionID, p.Server.Name, p.Server.HostMessage, false, deferPrivKey)
+				modalOpened = true
+			}
+		}
+		if !modalOpened && p.Server.AskForPrivilegekey && !sess.PrivilegeKeyPrompted {
 			sess.PrivilegeKeyPrompted = true
 			s.OpenPrivilegeKeyModal(p.SessionID, true)
 		}
+		s.SyncHostMedia(sess)
 		s.RefreshVoiceStatus()
 		s.RefreshDevices()
 		s.startStatsPolling(p.SessionID)
@@ -410,7 +433,10 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			if s.ActiveSessionID == p.SessionID && !keepActive {
 				s.ActiveSessionID = ""
 			}
-			if p.Voluntary {
+			if p.HostMessageQuit {
+				s.PlayCue(sounds.CueDisconnected)
+				s.OpenHostMessageModal(p.SessionID, p.ServerName, p.ReasonMessage, true, false)
+			} else if p.Voluntary {
 				s.PlayCue(sounds.CueDisconnected)
 			} else {
 				if p.Reason == "KickServer" || p.Reason == "KickServerBan" {
@@ -449,6 +475,7 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		if p.Edited {
 			s.AppendActivity(sess, "server", "服务器信息已更新")
 		}
+		s.SyncHostMedia(sess)
 		s.notifyTrayDirty()
 
 	case service.EventServerGroupsUpdated:

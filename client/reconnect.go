@@ -198,6 +198,21 @@ func (c *Client) reconnectLoop(initialErr error) {
 			c.cfg.Logger.Printf("[client] reconnected on attempt %d", attempt)
 			return
 		}
+		var quitErr *HostMessageQuitError
+		if errors.As(err, &quitErr) {
+			c.bus.publish(DisconnectedEvent{
+				BaseEvent:       nowBase(),
+				Reason:          protocol.ReasonClientdisconnect,
+				ReasonMessage:   quitErr.HostMessage,
+				ServerName:      quitErr.ServerName,
+				HostMessageQuit: true,
+				Err:             quitErr,
+				Voluntary:       false,
+				WillReconnect:   false,
+			})
+			c.setState(StateDisconnected, quitErr)
+			return
+		}
 		lastErr = err
 		c.cfg.Logger.Printf("[client] reconnect attempt %d failed: %v", attempt, err)
 

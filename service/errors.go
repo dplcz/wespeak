@@ -29,7 +29,8 @@ const (
 	ErrCodeTS3Flooding          ErrorCode = "TS3_FLOODING"
 	ErrCodeTS3InvalidPassword     ErrorCode = "TS3_INVALID_PASSWORD"
 	ErrCodeTS3InvalidPrivilegeKey ErrorCode = "TS3_INVALID_PRIVILEGE_KEY"
-	ErrCodeTS3Error             ErrorCode = "TS3_ERROR"
+	ErrCodeHostMessageQuit        ErrorCode = "HOST_MESSAGE_QUIT"
+	ErrCodeTS3Error               ErrorCode = "TS3_ERROR"
 	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
 	ErrCodeMicrophonePermission ErrorCode = "MICROPHONE_PERMISSION"
 	ErrCodeBluetoothUnavailable ErrorCode = "BLUETOOTH_UNAVAILABLE"
@@ -51,6 +52,8 @@ type Error struct {
 	Message      string    `json:"message"`
 	TS3Code      uint16    `json:"ts3Code,omitempty"`
 	RetryAfterMs int64     `json:"retryAfterMs,omitempty"`
+	ServerName   string    `json:"serverName,omitempty"`
+	HostMessage  string    `json:"hostMessage,omitempty"`
 	Cause        error     `json:"-"`
 }
 
@@ -142,6 +145,21 @@ func mapError(err error) error {
 			se.RetryAfterMs = retry.Milliseconds()
 		}
 		return se
+	}
+
+	var quitErr *client.HostMessageQuitError
+	if errors.As(err, &quitErr) {
+		msg := quitErr.HostMessage
+		if msg == "" {
+			msg = "server requested disconnect"
+		}
+		return &Error{
+			Code:        ErrCodeHostMessageQuit,
+			Message:     msg,
+			ServerName:  quitErr.ServerName,
+			HostMessage: quitErr.HostMessage,
+			Cause:       err,
+		}
 	}
 
 	switch {

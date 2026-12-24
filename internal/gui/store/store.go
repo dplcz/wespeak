@@ -150,6 +150,9 @@ type SessionState struct {
 	OwnChannelID         uint64
 	JoiningChannelID     uint64
 	PrivilegeKeyPrompted bool
+	LastHostMessageMode  string
+	LastHostMessage      string
+	BannerCollapsed      bool
 	Revision             uint64
 	ReadyAt              time.Time
 
@@ -165,6 +168,7 @@ type SessionState struct {
 	avatars       *avatarCache
 	icons         *iconCache
 	remoteImages  *remoteImageCache
+	hostMedia     *hostMediaState
 
 	// Channel tree UI state
 	ChannelFilter     string
@@ -606,6 +610,7 @@ type AppStore struct {
 	BookmarkModal         BookmarkModalState
 	ChannelPasswordModal  ChannelPasswordModalState
 	PrivilegeKeyModal     PrivilegeKeyModalState
+	HostMessageModal      HostMessageModalState
 	privilegeRedemption   *privilegeKeyRedemption
 	ClientModerationModal ClientModerationModalState
 	MoveClientModal       MoveClientModalState
@@ -789,6 +794,7 @@ func (s *AppStore) resetSessionOperations(sessionID string) {
 		sess.offlineCount = offlineCount{}
 		sess.clearIcons()
 		sess.clearRemoteImages()
+		sess.clearHostMedia()
 	}
 	if d := s.ProfileModal.Avatar; d != nil && d.sessionID == sessionID {
 		s.ProfileModal = ProfileModalState{}
@@ -956,6 +962,7 @@ func (s *AppStore) removeSessionTab(sessionID string) {
 		sess.clearAvatars()
 		sess.clearIcons()
 		sess.clearRemoteImages()
+		sess.clearHostMedia()
 	}
 	delete(s.Sessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {

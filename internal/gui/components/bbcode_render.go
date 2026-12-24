@@ -9,10 +9,11 @@ import (
 
 // BBCodeOptions configures typography and maximum embedded image bounds for BBCodeText.
 type BBCodeOptions struct {
-	FontSize  float32
-	TextColor ui.Color
-	MaxImgW   float32
-	MaxImgH   float32
+	FontSize                 float32
+	TextColor                ui.Color
+	MaxImgW                  float32
+	MaxImgH                  float32
+	UseHostMessageImageCache bool
 }
 
 // BBCodeText safely parses and renders TS3 BBCode (bold, italic, underline, strikethrough,
@@ -55,7 +56,7 @@ func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string,
 
 	ui.Column(c).Gap(4).MinWidth(0).FillWidth().Children(func() {
 		for _, blk := range blocks {
-			renderBBBlock(c, st, p, blk, fontSize, textColor, maxImgW, maxImgH)
+			renderBBBlock(c, st, p, blk, fontSize, textColor, maxImgW, maxImgH, opts.UseHostMessageImageCache)
 		}
 	})
 }
@@ -69,7 +70,7 @@ func blockHasNonText(blk bbBlock) bool {
 	return false
 }
 
-func renderBBBlock(c *ui.Context, st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor ui.Color, maxImgW, maxImgH float32) {
+func renderBBBlock(c *ui.Context, st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor ui.Color, maxImgW, maxImgH float32, useModalCache bool) {
 	body := func() {
 		i := 0
 		for i < len(blk.Items) {
@@ -81,7 +82,7 @@ func renderBBBlock(c *ui.Context, st *store.AppStore, p *theme.Palette, blk bbBl
 				})
 				i++
 			case bbNodeImage:
-				renderBBImage(c, st, p, it, maxImgW, maxImgH)
+				renderBBImage(c, st, p, it, maxImgW, maxImgH, useModalCache)
 				i++
 			default:
 				j := i + 1
@@ -186,7 +187,7 @@ func applyBBStyle(el ui.Element, s bbSpanStyle, baseSize float32, p *theme.Palet
 	}
 }
 
-func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32) {
+func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32, useModalCache bool) {
 	if it.Blocked || it.ImageURL == "" {
 		ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
 			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
@@ -200,7 +201,12 @@ func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInl
 		return
 	}
 
-	res := st.BBCodeImage(it.ImageURL)
+	var res store.RemoteImageResult
+	if useModalCache {
+		res = st.HostMessageBBCodeImage(it.ImageURL)
+	} else {
+		res = st.BBCodeImage(it.ImageURL)
+	}
 	renderBBImageResult(c, st, p, it, res, maxW, maxH)
 }
 

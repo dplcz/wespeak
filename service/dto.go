@@ -13,6 +13,11 @@ const (
 	VoiceEncryptionForcedOff  = "forced_off"
 	VoiceEncryptionForcedOn   = "forced_on"
 
+	// HostBannerMode constants mirror TS3 virtualserver_hostbanner_mode values for GUI consumers.
+	HostBannerModeNoAdjust           uint8 = 0
+	HostBannerModeAdjustIgnoreAspect uint8 = 1
+	HostBannerModeAdjustKeepAspect   uint8 = 2
+
 	CaptureModeVAD        = "vad"
 	CaptureModePTT        = "ptt"
 	CaptureModeContinuous = "continuous"

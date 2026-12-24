@@ -169,6 +169,9 @@ func handlePhoneBack(st *store.AppStore) bool {
 	case st.ChannelPasswordModal.Open:
 		st.ChannelPasswordModal.Open = false
 		return true
+	case st.HostMessageModal.Open:
+		st.CloseHostMessageModal()
+		return true
 	case st.PrivilegeKeyModal.Open:
 		st.ClosePrivilegeKeyModal()
 		return true

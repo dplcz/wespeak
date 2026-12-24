@@ -474,6 +474,7 @@ func renderServerInspector(c *ui.Context, st *store.AppStore, p *theme.Palette, 
 			})
 		})
 	}
+	hostButtonInspectorCard(c, st, p, sess)
 }
 
 func inspectorCard(c *ui.Context, p *theme.Palette, title string, body func()) {

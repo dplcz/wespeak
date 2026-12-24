@@ -151,6 +151,7 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			btnSize = 32
 		}
 		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			HostButtonBadge(c, st, p, sess, btnSize)
 			subBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
 				Disabled(!isConnected).Tooltip("显示全部频道成员").Label("显示全部频道成员")
 			subIconColor := p.TextMuted.Alpha(0.45)

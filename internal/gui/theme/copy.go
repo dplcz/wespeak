@@ -24,6 +24,11 @@ func FriendlyError(err error) string {
 			return "密码不正确，请重新输入"
 		case service.ErrCodeTS3InvalidPrivilegeKey:
 			return "权限密钥无效或已被使用"
+		case service.ErrCodeHostMessageQuit:
+			if msg := strings.TrimSpace(se.HostMessage); msg != "" {
+				return msg
+			}
+			return "服务器要求断开连接"
 		case service.ErrCodeTS3Flooding:
 			if se.RetryAfterMs > 0 {
 				sec := int(math.Ceil(float64(se.RetryAfterMs) / 1000.0))
