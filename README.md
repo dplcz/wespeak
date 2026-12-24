@@ -40,7 +40,7 @@
 * **声明驱动代码生成**：通过 `cmd/tsgen` 生成 16 组枚举、196 个错误码（支持 `errors.Is`）、249 个权限常量、228 条 S2C/C2S 消息以及完整的 `book/` 内存状态树增量同步逻辑。
 * **生产级传输层**：支持 QuickLZ 1.5.0 压缩、`Command`/`CommandLow` 双通道 Selective Repeat ARQ、`return_code` 异步请求-响应关联、16-bit `PacketId`/`GenId` 回绕处理、兼容 TS3 `3.13.7` 明文 `Ack`，以及 60s 滑动窗口带宽/Ping 抖动/丢包统计。
 * **高可用客户端 SDK (`client/`)**：自动全频道订阅、断线指数退避重连与重连后状态树/语音/静音状态自动重建、**断线自动重连时恢复断线前所在频道及会话期间缓存的频道密码哈希**（手动断开或重启后重新连接进入默认频道；若原临时频道已删除或无权进入则平滑回退默认频道）、防抖硬件状态上报与 `524` 防洪退避重试。
-* **在线权限密钥与服务器管理 (`client/` · `service/`)**：支持连接后在线兑换权限密钥（优先 `tokenuse`，遇不支持命令自动回退 `privilegekeyuse`，服务端要求密钥时会话首次自动弹窗），并覆盖高频成员管控（踢出频道/服务器、临时/永久封禁、移动成员、授予/撤销发言权）、频道增删改、服务器组/频道组分配、权限密钥生成/查看/删除（兼容 `token*` 与 `privilegekey*` 回退）、服务器设置编辑（名称/欢迎消息/公告及模式/密码/最大人数/最低安全等级，`serveredit` 后自动刷新 `servergetvariables`）及封禁记录管理。
+* **在线权限密钥与服务器管理 (`client/` · `service/`)**：支持连接后在线兑换权限密钥（优先 `tokenuse`，遇不支持命令自动回退 `privilegekeyuse`，服务端要求密钥时会话首次自动弹窗），并覆盖高频成员管控（踢出频道/服务器、临时/永久封禁、移动成员、授予/撤销发言权）、频道增删改及移动排序（`channelmove` / `channeledit`）、自定义图标下载缓存（`/icon_<id>`）、频道指挥官与录音状态标识、服务器组/频道组分配、权限密钥生成/查看/删除（兼容 `token*` 与 `privilegekey*` 回退）、服务器设置编辑（名称/欢迎消息/公告及模式/密码/最大人数/最低安全等级，`serveredit` 后自动刷新 `servergetvariables`）及封禁记录管理；此外已合入频道/服务器高级编辑参数、客户端数据库与成员/频道检索、离线消息收发管理（待专项验收）。
 
 ### 2. 纯 Go 零 CGO 实时语音引擎与蓝牙接收 (`voice/`)
 * **Opus 全频带编解码**：基于纯 Go `gopus` 封装 `OpusVoice` / `OpusMusic`，支持品质码率映射、In-Band FEC 丢包恢复、Opus PLC 隐藏与防削波软限幅。
@@ -48,7 +48,7 @@
 * **智能语音检测与动态控制**：
   * **Automatic VAD（默认）**：融合 RNNoise 与 `gopus` 神经语音概率 + 自适应底噪 SNR + 抗敲击确认，配合 60ms Pre-roll 前导防吃字头、淡入淡出与 500ms Hangover。
   * **Manual Volume Gate / PTT / 持续发送**：支持双阈值滞回、可调 TX 输入增益（`-24 ~ +24 dB`）、下压式温和语音限幅、可选双向慢速 AGC 与 `NP=0`/`NP=1` Whisper 密语路由。
-* **低延迟接收混音与音频驱动**：支持 16-bit `VId` 回绕、自适应抖动缓冲、多路立体声混音与**每用户 UID 独立音量（0% ~ 400%）**；四个平台的音频后端共用 SPSC 环形缓冲与语音引擎的设备恢复逻辑，并已防止取消试麦或切换设备时迟到完成的旧打开请求泄露音频流。Android 端采用 `voice/audio/aaudio_android.go` 阻塞式 AAudio 工作线程驱动（`VOICE_COMMUNICATION` 开启硬件回声消除/降噪，支持采样率重采样、断流恢复与只听不说权限降级）。
+* **低延迟接收混音与音频驱动**：支持 16-bit `VId` 回绕、自适应抖动缓冲、多路立体声混音与**每用户 UID 独立音量（0% ~ 400%）**；四个平台的音频后端共用 SPSC 环形缓冲与语音引擎的设备恢复逻辑，并已防止取消试麦或切换设备时迟到完成的旧打开请求泄露音频流，同时修正连续静音包与过期快照导致的发言标识误亮。桌面端已接入默认关闭的可选软件回声消除（AEC，待三端真机外放验收）；Android 端采用 `voice/audio/aaudio_android.go` 阻塞式 AAudio 工作线程驱动（`VOICE_COMMUNICATION` 开启硬件回声消除/降噪，支持采样率重采样、断流恢复与只听不说权限降级）。
 * **手机蓝牙音频接收（A2DP Sink，`voice/btaudio/`）**：纯 Go 零 CGO 封装 Windows 10 (2004+) / Windows 11 WinRT `AudioPlaybackConnection`，独立常驻 MTA COM 工作线程，可将已配对手机媒体音频直接叠加播放到电脑默认耳机；针对 Windows 11 重连后“已连接但无声”问题，实现基于 `AudioPolicyConfig`（`SetPersistedDefaultAudioEndpoint`）的**单会话输出路由唤醒**（仅刷新蓝牙会话，不中断通话、游戏或全机音频），并检测蓝牙耳机带宽冲突。Linux 通过系统 D-Bus 连接 BlueZ 已配对手机的媒体配置，播放由桌面音频服务负责。macOS 暂不支持在应用内接收手机蓝牙音频。
 
 ### 3. 跨端共享原生 GPU 界面 (`internal/gui/` · `cmd/ts3gui/`)
@@ -59,9 +59,10 @@
   * **个人头像**可在语音栏点击自己的昵称，依次选择「选择头像」和「确认上传」。支持最大 8 MB 的 PNG、JPEG、GIF，居中裁剪为 128 × 128 静态图。成员详情、聊天与语音栏按需显示头像。服务器需要允许上传并开放文件传输端口，无法获取时显示名字首字。
   * **16ms 事件批合并**（`EventBridge`）+ 独立 **20Hz 音频电平信号**局部重绘，实时麦克风测试电平条支持可选耳返。
   * **多服务器保留标签页与流量统计**：切服或点击标题栏「断开当前连接」按钮时干净断开并保留标签页、历史记录与本次连接累计收发字节数（自适应 `B / KB / MB / GB / TB`）；手动重连原地复用槽位、重置流量计数并进入默认频道（断线自动重连仍恢复原频道），并通过 `ClosedSessions` 彻底杜绝关闭标签页后的异步幽灵复活。
-  * **在线权限密钥与服务器管理界面**：内置权限密钥兑换/生成/列表/删除弹窗（含一键复制、`Ctrl+K` 与服务器详情入口），以及成员管控、成员分组分配、频道编辑/删除、服务器设置编辑与封禁记录管理弹窗及右键/移动端详情卡操作入口。
+  * **在线权限密钥、图标与管理界面**：内置权限密钥兑换/生成/列表/删除弹窗（含一键复制、`Ctrl+K` 与服务器详情入口），成员管控、成员分组分配、频道编辑/删除/拖拽移动排序、服务器设置编辑、封禁记录管理及频道指挥官/录音标识；频道树支持成员小头像、管理员拖拽移动成员（移动端长按点选）、自定义图标与常见 TS3 内建分组图标回退。
+  * **BBCode 富文本安全渲染与输入增强**：聊天消息、戳一戳、频道说明及服务器欢迎语/公告支持安全解析常用 BBCode 标签与受限远程图片；上述单行输入框支持 BBCode 标签自动补全与光标定位，聊天框另支持 `↑`/`↓` 回溯最近已发消息（数量可配）。
   * **应用内手动更新（`UpdateService`）** 支持 Windows、macOS 和 Linux。客户端从 GitHub Releases 获取 `latest.json`，验证 Ed25519 签名和版本。可使用 Windows 系统代理或配置 HTTPS 加速镜像，镜像失败时自动尝试直连。下载和安装前均核对文件大小及 SHA-256，替换后若无法启动新进程会尝试恢复旧版。
-  * **桌面集成**：提供系统托盘、全局快捷键、按住说话与密语、29 类提示音。Windows 支持单文件图标打包，macOS 可构建临时签名的 `.app`，Linux 可生成含启动器和图标的 `tar.gz`。
+  * **桌面集成**：提供系统托盘、全局快捷键（支持组合键或单键 `Enter` / `\` / `F1–F12`）、按住说话与密语、29 类无损压缩内嵌提示音（`2.06 MiB`）。Windows 支持单文件图标打包，macOS 可构建临时签名的 `.app`，Linux 可生成含启动器和图标的 `tar.gz`。
 
 ### 4. Android 原生客户端 (`cmd/ts3android/` · `internal/androidvoice/`)
 * **竖屏响应式移动 UI**：基于 `egoist/mygo v0.11.1` 加速路径构建（`minSdk = 26`，主推 `arm64`）。在 Android 或紧凑竖屏视口下自动切换底部导航与移动 Sheet 面板，支持系统返回键优先级、`.ini` 身份经 `SaveCopy`（Android SAF）导出，并自动隐藏桌面专属项（PTT 热键、悄悄话、数据目录迁移与手机蓝牙接收）。
@@ -203,7 +204,7 @@ wespeak/
 
 ## 📍 开发进度与路线图
 
-项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md) 分阶段推进，协作问题与需求清单见 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。截至当前 **`v0.2.0`**（正式版），**Windows、Linux、macOS 与 Android 四端均已实机测试通过并纳入自动发布流水线**。
+项目严格按照 [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md) 分阶段推进，协作问题与需求清单见 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。截至当前正式版 **`v0.2.1`**（`2026-12-23`），**Windows、Linux、macOS 与 Android 四端均已纳入自动发布流水线**（`main` 分支后续已合入 PR #24–#26，待随下一版本发布）。
 
 | 阶段 | 里程碑目标 | 状态 | 交付摘要 |
 | :---: | :--- | :---: | :--- |
@@ -212,8 +213,8 @@ wespeak/
 | **M3** | 本地持久化与身份/书签管理 | ✅ 已完成 | `storage/` 原子落盘、多身份与异步安全等级挖矿、官方 `.ini` 双向互导、书签与用户配置。 |
 | **M4** | 纯 Go 零 CGO 实时语音子系统 | ✅ 已完成 | `gopus` 全频带 Opus、自适应 Jitter、多路混音、纯 Go RNNoise 降噪、Automatic/Manual VAD、Windows WASAPI。 |
 | **M5** | 服务门面层、统计与稳定性加固 | ✅ 已完成 | `service/` 门面、DTO 契约测试与 20Hz 事件总线、连接统计与权限优雅降级、`ts3cli` 全面迁移、`ts3mock` 并发压测。 |
-| **M6** | `mygo` 跨端原生界面与 `v0.2.0` 四端发布 | ✅ 已完成（`v0.2.0`） | `v0.1.x` 交付 5 大视图、29 类内嵌提示音、内存专项优化（PR #1）、Ed25519 更新器（PR #3）、标签页流量统计/手动断开/防幽灵复活（PR #5）、重连频道恢复（PR #7）与 Windows 蓝牙接收（PR #8）。`v0.2.0-rc.1` 合入 RNNoise 大音量防失真修复（PR #10）、macOS/Linux 原生音频/PTT/BlueZ 与设备打开竞态修复（PR #11）。`v0.2.0-rc.2` 合入收藏金色星标、设置页音频入口及 **Android Phase A1–A3 与诊断日志**（PR #12）。`v0.2.0` 进一步合入 PulseAudio 初始化诊断与 Android `desktop` 依赖隔离（PR #13）、在线权限密钥兑换与手动重连进入默认频道（PR #14）、第一批成员管控/频道增删改与书签星标重启持久化修复（PR #15）；四端均已完成实机测试通过。 |
-| **M7** | 高级扩展能力 | 🟡 分项推进 | 头像显示与上传（`FEAT-010`）待实机验收。通用文件传输、多会话并发连接与语音焦点切换、AEC 回声消除、自定义外部音效包、旧版协议兼容仍在规划中。 |
+| **M6** | `mygo` 跨端原生界面与 `v0.2.x` 四端发布 | ✅ 已完成（`v0.2.1`） | `v0.1.x` 交付 5 大视图、29 类内嵌提示音、内存专项优化（PR #1）、Ed25519 更新器（PR #3）、标签页流量统计/手动断开/防幽灵复活（PR #5）、重连频道恢复（PR #7）与 Windows 蓝牙接收（PR #8）。`v0.2.0-rc.1` 合入 RNNoise 大音量防失真修复（PR #10）、macOS/Linux 原生音频/PTT/BlueZ 与设备打开竞态修复（PR #11）。`v0.2.0-rc.2` 合入收藏金色星标、设置页音频入口及 **Android Phase A1–A3 与诊断日志**（PR #12）。`v0.2.0` 合入 PulseAudio 诊断与 Android `desktop` 依赖隔离（PR #13）、在线权限密钥兑换（PR #14）、第一批成员管控/频道增删改与书签星标重启持久化修复（PR #15）。`v0.2.1` 合入分组/密钥/服务器设置/封禁管理（PR #16）、macOS/Linux 更新器/提示音压缩/音频边界/身份二维码/Android 发布签名（PR #17）、同服多书签防误删与头像上传显示（PR #18）、指挥官与录音标识/高级编辑/成员检索/离线消息（PR #20）、桌面可选 AEC（PR #21）、频道树头像/拖拽/自定义图标/频道排序（PR #22）与 BBCode 安全渲染（PR #23）；后续 `main` 已合入 CI 优化（PR #24）、静默发言标识与全局快捷键单键修复（PR #25）及 BBCode 自动补全与输入历史回溯（PR #26）。 |
+| **M7** | 高级扩展能力 | 🟡 分项推进 | **已完成**：头像显示与上传（`FEAT-010`）、自定义/内建图标（`FEAT-011`）、频道移动排序（`FEAT-013`）、BBCode 安全渲染（`FEAT-014`）、频道指挥官与录音标识（`FEAT-016`）、BBCode 自动补全与输入历史（`FEAT-021`）。**已合入待测试**：高级编辑参数（`FEAT-017`）、成员与频道检索（`FEAT-018`）、离线消息（`FEAT-019`）、桌面可选软件 AEC（`FEAT-020`）。**待评估/未完成/搁置**：服务器欢迎弹窗与横幅（`FEAT-015`）、通用文件传输（`FEAT-012`）、多会话并发语音焦点切换/外部音效包/旧版协议兼容（`FEAT-005`）。 |
 
 ### 🖥 平台支持矩阵
 
@@ -232,21 +233,26 @@ wespeak/
 以下摘录自 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) 与 [`docs/ANDROID_INTEGRATION_PLAN.md`](docs/ANDROID_INTEGRATION_PLAN.md)：
 
 * **近期已验收（`已完成`）**：
-  * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），已确认完成。
-  * **分组、密钥与服务器设置管理 (`FEAT-009`)** 已通过测试并合入 `main`（PR #16）。
+  * **成员管控与频道基础管理 (`FEAT-007` / `FEAT-008`)**：已合入 `main`（PR #15），2026-12-22 验收通过。
+  * **分组、密钥与服务器设置管理 (`FEAT-009`)**：已合入 `main`（PR #16），2026-12-22 验收通过。
+  * **书签持久化与多书签防误删、权限密钥与头像 (`BUG-004` / `BUG-005` / `FEAT-001` / `FEAT-010`)**：已合入 `main`（PR #14 / #15 / #18），2026-12-23 验收通过。
+  * **身份二维码导入、提示音压缩与音频边界 (`FEAT-006` / `TASK-007` / `TASK-009`)**：已合入 `main`（PR #17），29 个 WAV 无损压缩（3.96 MiB → 2.06 MiB）并按需解压缓存，2026-12-23 验收通过。
+  * **频道树头像、成员拖拽、图标与频道排序 (`UI-003` / `UI-004` / `FEAT-011` / `FEAT-013`)**：已合入 `main`（PR #22），2026-12-23 实机测试通过。
+  * **BBCode 富文本安全渲染 (`FEAT-014`)**：已合入 `main`（PR #23）并随 `v0.2.1` 发布，2026-12-23 实机测试通过。
+  * **频道指挥官与录音标识 (`FEAT-016`)**：已合入 `main`（PR #20）并随 `v0.2.1` 发布，2026-12-24 测试通过。
+  * **静默发言标识误亮与全局快捷键/单键绑定修复 (`BUG-006` / `BUG-007` / `BUG-008`)**：已合入 `main`（PR #25），2026-12-24 测试通过。
+  * **BBCode 自动补全与聊天输入历史回溯 (`FEAT-021`)**：已合入 `main`（PR #26），2026-12-24 测试通过。
 * **待回归验证（`待测试`）**：
-  * **身份二维码展示与扫码导入 (`FEAT-006`)**：桌面端确认后限时展示，Android 离线扫码并核对 UID 后导入。待实机验证相机授权、取消与跨设备导入。
-  * **在线权限密钥兑换 (`FEAT-001`)**：已合入 `main`（PR #14），待真实 TS3 `3.13.7` 服务器验证 `tokenuse` 与 `virtualserver_ask_for_privilegekey=1` 自动弹窗。
-  * **提示音压缩 (`TASK-007`)** 将 29 个 WAV 无损压缩，从 3.96 MiB 减至 2.06 MiB。播放器按需解压并缓存 PCM，待四端回归。
-  * **书签星标重启持久化修复 (`BUG-004`)**：已合入 `main`（PR #15），待实机重启回归验证。
-  * **macOS CI (`TASK-001`)** 要求 BlackHole 专项测试实际通过，应用启动后至少运行 3 秒。默认使用 `macos-15`。如 GitHub 未分配运行器，可在手动运行 CI 时改选 `macos-latest`，两种镜像均执行完整的 Apple Silicon 测试。
-  * **桌面更新 (`TASK-004`)** 支持 Windows、macOS 和 Linux，待通过正式发布包验证下载、安装和重启。
-  * **音频编译边界 (`TASK-009`)** 将蓝牙模拟后端移到测试包，隔离 Android AAudio 辅助代码，保留离线转换测试。
-  * **Android 发布 (`TASK-011`)** 已接入 APK 重签名、证书指纹校验和四端发布清单。待配置正式密钥并完成多机型通话验收。
+  * **频道/服务器高级编辑、成员与频道检索、离线消息 (`FEAT-017` / `FEAT-018` / `FEAT-019`)**：已随 `v0.2.1` 发布（PR #20），待专用环境验收管理写入及双账号离线消息互发。
+  * **桌面端可选软件回声消除 (`FEAT-020`)**：默认关闭，已随 `v0.2.1` 发布（PR #21），待三端真机外放对听验收。
+  * **macOS CI (`TASK-001`)**：BlackHole 回环与应用启动 3 秒检查已设为必过项（PR #17）。PR #24 起默认运行器调整为 `macos-latest`（手动运行 CI 仍可切换 `macos-15`），并跳过仅文档变更的 CI 触发；待持续观察主分支稳定性。
+  * **桌面应用内更新 (`TASK-004`)**：支持 Windows、macOS 和 Linux（PR #17），`v0.2.1` 发布清单已覆盖四端，待通过正式发布包验证下载、安装、重启与配置保留。
+  * **Android 发布签名与后台通话 (`TASK-011`)**：已接入 APK 重签名、证书指纹校验和四端发布清单（PR #17）；`v0.2.1` 仍为调试签名，待维护者配置正式密钥并完成多机型后台通话验收。
 * **近期计划（`未完成`）**：
-  * **macOS 发布签名 (`TASK-003`)** 接入 Developer ID 签名与 Apple 公证。
+  * **服务器欢迎弹窗与横幅 (`FEAT-015`)**：按 `virtualserver_hostmessage_mode` 触发 `modal`/`modalquit` 并透出展示 `HostBanner`/`HostButton`。
+  * **macOS 发布签名 (`TASK-003`)**：接入 Developer ID 签名与 Apple 公证。
   * **`mygo v1.0` 大版本迁移 (`TASK-006`)**：与 Android 加速路径解耦，独立分支迁移至 Retained 树 + `ui.Signal` 并升级 Linux 构建至 GTK 4 + Vulkan。
-* **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
+* **远期规划（`已搁置`）**：M7 其余扩展能力（`FEAT-005`）、频道文件浏览器与通用文件传输（`FEAT-012`，需人工评估后再开发）与 Android 条件编译剥离 `rnnoise-go/model` 权重（`TASK-010`）。
 
 ---
 
@@ -255,7 +261,7 @@ wespeak/
 ### 直接下载预编译版本
 * 在本仓库 **Releases** 页面下载 Windows 单文件 `WeSpeak-<version>-windows-amd64.exe`、macOS 临时签名包 `WeSpeak-<version>-macos-arm64.zip`、Linux 包 `WeSpeak-<version>-linux-amd64.tar.gz`、Android 包 `WeSpeak-<version>-android-arm64.apk` 或三平台 `ts3cli` 归档包。发布附件包括 `SHA256SUMS.txt`、四端发布清单 `latest.json` 和 Ed25519 签名 `latest.json.sig`。
 * 在「设置」中手动检查更新。Windows amd64 替换单个程序，Linux amd64 仅替换名为 `WeSpeak` 的可执行文件，保留桌面快捷方式和图标。macOS arm64 校验代码签名后整体替换 `.app`，请将配置目录放在应用包外。程序或应用包的上级目录需可写，文件系统需支持替换操作。无法原地更新时请从 Releases 手动安装。
-* `v0.2.0` 的清单只有 Windows 版本。macOS 和 Linux 用户需先手动安装包含新更新器的版本，后续发布的清单包含对应平台时才能使用应用内更新。
+* 自 `v0.2.1` 起发布清单 `latest.json` 已覆盖四端（`v0.2.0` 的清单只有 Windows 版本，旧版 macOS 和 Linux 用户需先手动安装 `v0.2.1` 或更高版本后方可使用应用内更新）。
 * macOS 临时签名包首次打开若遇拦截提示，请执行：`xattr -cr /Applications/WeSpeak.app`。
 * Android 从发布页手动安装 APK，签名类型见发布说明。CI 提供的 APK 为调试签名。切换证书前请备份身份和配置，卸载旧版会清除本机应用数据。另见[正式签名配置](docs/ANDROID_INTEGRATION_PLAN.md#正式-apk-签名配置)与[后台通话设置](docs/ANDROID_BACKGROUND_CALLS.md)。
 
@@ -326,7 +332,7 @@ Android 客户端（`minSdk = 26`，主推 `arm64`）基于 `egoist/mygo v0.11.1
 
 ```bash
 # 默认构建 arm64，也可传入 arm 或 amd64；可选注入 VERSION
-VERSION=v0.2.0 sh scripts/build-android.sh arm64
+VERSION=v0.2.1 sh scripts/build-android.sh arm64
 # 产物输出于 cmd/ts3android/dist/android/*.apk
 ```
 
@@ -342,7 +348,7 @@ VERSION=v0.2.0 sh scripts/build-android.sh arm64
 .\scripts\build-windows.ps1
 
 # 指定版本标签（如正式/预发布构建，同时写入 exe 资源版本与应用内更新版本号）
-.\scripts\build-windows.ps1 -Arch amd64 -Version v0.2.0 -Output "dist\WeSpeak.exe"
+.\scripts\build-windows.ps1 -Arch amd64 -Version v0.2.1 -Output "dist\WeSpeak.exe"
 ```
 
 > 打包产物在独立双击启动时会自动调用 `FreeConsole()` 脱离控制台窗口，同时保留命令行启动时的终端日志输出，避免未签名 `-H=windowsgui` 可执行文件触发杀毒软件误报。
