@@ -143,8 +143,9 @@ func (s *queuePlayback) WriteFrame(pcm []float32) error {
 		return s.termErr
 	default:
 	}
-	s.ring.Write(pcm)
-	s.written.Store(true)
+	if s.ring.WriteAll(pcm) {
+		s.written.Store(true)
+	}
 	return nil
 }
 

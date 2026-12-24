@@ -97,6 +97,35 @@ func (r *Float32Ring) Write(src []float32) int {
 	return n
 }
 
+// WriteAll appends src only if the entire slice fits without blocking.
+// Otherwise it writes nothing, counts len(src) in Overruns(), and returns false,
+// avoiding mid-frame tears in frame-oriented playback queues. Producer-only.
+func (r *Float32Ring) WriteAll(src []float32) bool {
+	if len(src) == 0 {
+		return true
+	}
+	tail := r.tail.Load()
+	head := r.head.Load()
+	capU := uint64(len(r.buf))
+	used := tail - head
+	if used >= capU || int(capU-used) < len(src) {
+		r.overruns.Add(uint64(len(src)))
+		return false
+	}
+	n := len(src)
+	start := int(tail & r.mask)
+	first := len(r.buf) - start
+	if first > n {
+		first = n
+	}
+	copy(r.buf[start:start+first], src[:first])
+	if second := n - first; second > 0 {
+		copy(r.buf[:second], src[first:n])
+	}
+	r.tail.Store(tail + uint64(n))
+	return true
+}
+
 // WriteZeros writes count zero samples (silence) without allocating. Producer-only.
 func (r *Float32Ring) WriteZeros(count int) int {
 	if count <= 0 {

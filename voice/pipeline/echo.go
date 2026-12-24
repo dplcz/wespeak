@@ -163,13 +163,13 @@ func (a *echoAlignment) locate(history, mic []float32, written int64) (start int
 		best, score := followEcho(history, mic, expected, first, last)
 		// A partial device write may splice two phases into one frame.
 		// Even a wrong position can still correlate on repetitive audio.
-		// Compare the best alternative right away, and again on the next
-		// complete frame. Back off during sustained double talk.
+		// Recheck immediately across brief bursts of disrupted frames,
+		// then back off during sustained double talk.
 		if score >= 0.96 {
 			a.misses = 0
 		} else {
 			a.misses++
-			if newPlayback && (a.misses <= 2 || a.misses%4 == 0) {
+			if newPlayback && (a.misses <= 3 || a.misses%4 == 0) {
 				pos, alt := findEcho(history, mic, first, last)
 				if alt >= 0.94 && alt > score+0.02 {
 					a.next = base + int64(pos+echoFrame)
@@ -388,6 +388,31 @@ func (f *echoFilter) cancel(mic []float32, stride int, ref []float32) {
 	}
 	coherence := xy * xy / (xx * yy)
 	gain := xy / yy
+	// If a brief splice or phase shift poisoned the learned taps while
+	// the raw direct reference closely matches the mic, re-seed immediately
+	// instead of staying stuck below the adaptation threshold.
+	if coherence < 0.84 && echoMatch(direct, input[:]) > 0.96 {
+		var cross, power float64
+		for i, v := range direct {
+			cross += float64(v) * float64(input[i])
+			power += float64(v) * float64(v)
+		}
+		if directGain := cross / power; math.Abs(directGain) <= 8 {
+			f.weights = [echoTaps]float32{}
+			f.weights[echoTaps-1] = float32(directGain)
+			f.converged = false
+			xx, yy, xy = 0, 0, 0
+			for i, v := range input {
+				y := direct[i] * float32(directGain)
+				prediction[i] = y
+				xx += float64(v) * float64(v)
+				yy += float64(y) * float64(y)
+				xy += float64(v) * float64(y)
+			}
+			coherence = xy * xy / (xx * yy)
+			gain = xy / yy
+		}
+	}
 	// Never inject playback into an unrelated or silent microphone. During
 	// double talk, freeze the filter and only subtract the previous estimate
 	// when that would lower the energy of this frame.

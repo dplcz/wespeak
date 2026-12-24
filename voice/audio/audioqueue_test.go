@@ -144,6 +144,38 @@ func TestAudioQueuePlayback(t *testing.T) {
 	}
 }
 
+func TestAudioQueuePlaybackDropsWholeFrameWhenFull(t *testing.T) {
+	s, q := newTestQueue(t, DeviceKindPlayback, StreamConfig{FrameSize: 3, Channels: 2})
+	out := &queuePlayback{s}
+	// Ring capacity is rounded up from 8*3*2=48 to 64 samples (10 full 6-sample frames, 4 left free).
+	frame := []float32{1, 2, 3, 4, 5, 6}
+	for range 10 {
+		if err := out.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := out.WriteFrame([]float32{9, 9, 9, 9, 9, 9}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ring.Available(); got != 60 {
+		t.Fatalf("available = %d, want 60 (no torn partial frame)", got)
+	}
+	if got := s.ring.Overruns(); got != 6 {
+		t.Fatalf("overruns = %d, want 6", got)
+	}
+	dst := make([]float32, 6)
+	for i := range 10 {
+		q.transfer(t, dst)
+		if !slices.Equal(dst, frame) {
+			t.Fatalf("frame %d corrupted: %v", i, dst)
+		}
+	}
+	q.transfer(t, dst)
+	if !slices.Equal(dst, make([]float32, 6)) {
+		t.Fatalf("unexpected trailing samples after whole-frame drop: %v", dst)
+	}
+}
+
 func TestAudioQueueCloseAndDeviceLoss(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		notify := make(chan error, 1)
