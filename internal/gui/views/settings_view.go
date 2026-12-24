@@ -145,9 +145,9 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 					ui.Divider(c)
 					hotkeyRow(c, st, p, "whisper", "发送悄悄话（按住）", st.Settings.Hotkeys.Whisper, true)
 					ui.Divider(c)
-					ui.Text(c, "全局快捷键支持组合键，也可单独使用 Enter、反斜杠（\\）或 F1–F12。按 Esc 取消。").
+					ui.Text(c, "全局快捷键支持组合键或单键（Enter、\\、F1–F12），Esc 取消。").
 						FontSize(12).TextColor(p.TextMuted)
-					ui.Text(c, "绑定单键后，其他应用可能无法正常使用该键。").
+					ui.Text(c, "单键绑定可能与其他应用按键冲突。").
 						FontSize(12).TextColor(p.TextMuted)
 					hotkeyRow(c, st, p, "mute", "切换闭麦（全局）", st.Settings.Hotkeys.ToggleInputMute, false)
 					ui.Divider(c)
