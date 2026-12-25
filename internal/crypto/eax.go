@@ -6,10 +6,28 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // ErrInvalidMAC is returned when AES-EAX tag verification fails.
 var ErrInvalidMAC = errors.New("crypto: invalid EAX authentication tag")
+
+// eaxScratch holds the 16-byte temporary blocks passed to cipher.Block.Encrypt.
+// Reusing them via sync.Pool prevents interface calls from escaping local [16]byte
+// arrays to the heap on every UDP packet.
+type eaxScratch struct {
+	zero   [16]byte
+	l      [16]byte
+	mac    [16]byte
+	tBlock [16]byte
+	padded [16]byte
+	ctr    [16]byte
+	ks     [16]byte
+}
+
+var eaxScratchPool = sync.Pool{
+	New: func() any { return new(eaxScratch) },
+}
 
 func dbl128(in [16]byte) (out [16]byte) {
 	carry := byte(0)
@@ -23,74 +41,116 @@ func dbl128(in [16]byte) (out [16]byte) {
 	return out
 }
 
-func omac1Subkeys(block cipher.Block) (k1, k2 [16]byte) {
-	var zero [16]byte
-	var l [16]byte
-	block.Encrypt(l[:], zero[:])
-	k1 = dbl128(l)
+func omac1Subkeys(block cipher.Block, sc *eaxScratch) (k1, k2 [16]byte) {
+	clear(sc.zero[:])
+	block.Encrypt(sc.l[:], sc.zero[:])
+	k1 = dbl128(sc.l)
 	k2 = dbl128(k1)
 	return k1, k2
 }
 
 // omac1Tag computes OMAC1_K([t]_n || data) as defined in the EAX specification.
-func omac1Tag(block cipher.Block, k1, k2 [16]byte, tag byte, data []byte) (mac [16]byte) {
-	var tBlock [16]byte
-	tBlock[15] = tag
+func omac1Tag(block cipher.Block, sc *eaxScratch, k1, k2 [16]byte, tag byte, data []byte) [16]byte {
+	clear(sc.tBlock[:])
+	sc.tBlock[15] = tag
 
 	if len(data) == 0 {
 		for i := 0; i < 16; i++ {
-			tBlock[i] ^= k1[i]
+			sc.tBlock[i] ^= k1[i]
 		}
-		block.Encrypt(mac[:], tBlock[:])
-		return mac
+		block.Encrypt(sc.mac[:], sc.tBlock[:])
+		return sc.mac
 	}
 
-	block.Encrypt(mac[:], tBlock[:])
+	block.Encrypt(sc.mac[:], sc.tBlock[:])
 
 	fullBlocks := (len(data) - 1) / 16
 	for b := 0; b < fullBlocks; b++ {
 		off := b * 16
 		for i := 0; i < 16; i++ {
-			mac[i] ^= data[off+i]
+			sc.mac[i] ^= data[off+i]
 		}
-		block.Encrypt(mac[:], mac[:])
+		block.Encrypt(sc.mac[:], sc.mac[:])
 	}
 
 	rem := data[fullBlocks*16:]
 	if len(rem) == 16 {
 		for i := 0; i < 16; i++ {
-			mac[i] ^= rem[i] ^ k1[i]
+			sc.mac[i] ^= rem[i] ^ k1[i]
 		}
 	} else {
-		var padded [16]byte
-		copy(padded[:], rem)
-		padded[len(rem)] = 0x80
+		clear(sc.padded[:])
+		copy(sc.padded[:], rem)
+		sc.padded[len(rem)] = 0x80
 		for i := 0; i < 16; i++ {
-			mac[i] ^= padded[i] ^ k2[i]
+			sc.mac[i] ^= sc.padded[i] ^ k2[i]
 		}
 	}
-	block.Encrypt(mac[:], mac[:])
-	return mac
+	block.Encrypt(sc.mac[:], sc.mac[:])
+	return sc.mac
+}
+
+func prepareOutBuf(dst []byte, n int) []byte {
+	if n == 0 {
+		return dst[:0]
+	}
+	if cap(dst) < n {
+		return make([]byte, n)
+	}
+	return dst[:n]
+}
+
+// eaxCTR applies AES-CTR with the given 128-bit big-endian initial counter block
+// without allocating a heap-backed cipher.Stream. Safe for disjoint or identical-start in-place buffers.
+func eaxCTR(block cipher.Block, sc *eaxScratch, iv [16]byte, dst, src []byte) {
+	if len(src) == 0 {
+		return
+	}
+	sc.ctr = iv
+	for off := 0; off < len(src); off += 16 {
+		block.Encrypt(sc.ks[:], sc.ctr[:])
+		for i := 15; i >= 0; i-- {
+			sc.ctr[i]++
+			if sc.ctr[i] != 0 {
+				break
+			}
+		}
+		end := off + 16
+		if end > len(src) {
+			end = len(src)
+		}
+		for i := off; i < end; i++ {
+			dst[i] = src[i] ^ sc.ks[i-off]
+		}
+	}
 }
 
 // EAXEncryptFull encrypts plaintext with AES-128-EAX and returns ciphertext and full 16-byte tag.
 func EAXEncryptFull(key, nonce, header, plaintext []byte) ([]byte, [16]byte, error) {
+	return EAXEncryptFullTo(nil, key, nonce, header, plaintext)
+}
+
+// EAXEncryptFullTo encrypts plaintext into dst (reusing dst if cap(dst) >= len(plaintext),
+// or allocating a new slice otherwise) and returns ciphertext and full 16-byte tag.
+// Safe for in-place encryption when dst and plaintext share the same starting offset.
+func EAXEncryptFullTo(dst, key, nonce, header, plaintext []byte) ([]byte, [16]byte, error) {
 	var tag [16]byte
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, tag, fmt.Errorf("eax: aes key: %w", err)
 	}
-	k1, k2 := omac1Subkeys(block)
+	sc := eaxScratchPool.Get().(*eaxScratch)
+	defer eaxScratchPool.Put(sc)
 
-	n := omac1Tag(block, k1, k2, 0, nonce)
-	h := omac1Tag(block, k1, k2, 1, header)
+	k1, k2 := omac1Subkeys(block, sc)
 
-	ciphertext := make([]byte, len(plaintext))
-	if len(plaintext) > 0 {
-		cipher.NewCTR(block, n[:]).XORKeyStream(ciphertext, plaintext)
-	}
+	n := omac1Tag(block, sc, k1, k2, 0, nonce)
+	h := omac1Tag(block, sc, k1, k2, 1, header)
 
-	c := omac1Tag(block, k1, k2, 2, ciphertext)
+	ciphertext := prepareOutBuf(dst, len(plaintext))
+	eaxCTR(block, sc, n, ciphertext, plaintext)
+
+	c := omac1Tag(block, sc, k1, k2, 2, ciphertext)
 	for i := 0; i < 16; i++ {
 		tag[i] = n[i] ^ h[i] ^ c[i]
 	}
@@ -99,15 +159,24 @@ func EAXEncryptFull(key, nonce, header, plaintext []byte) ([]byte, [16]byte, err
 
 // EAXDecryptFull verifies the 16-byte AES-128-EAX tag and decrypts ciphertext.
 func EAXDecryptFull(key, nonce, header, ciphertext []byte, tag [16]byte) ([]byte, error) {
+	return EAXDecryptFullTo(nil, key, nonce, header, ciphertext, tag)
+}
+
+// EAXDecryptFullTo verifies the 16-byte AES-128-EAX tag and decrypts ciphertext into dst
+// (reusing dst if cap(dst) >= len(ciphertext)). dst is untouched on authentication failure.
+func EAXDecryptFullTo(dst, key, nonce, header, ciphertext []byte, tag [16]byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("eax: aes key: %w", err)
 	}
-	k1, k2 := omac1Subkeys(block)
+	sc := eaxScratchPool.Get().(*eaxScratch)
+	defer eaxScratchPool.Put(sc)
 
-	n := omac1Tag(block, k1, k2, 0, nonce)
-	h := omac1Tag(block, k1, k2, 1, header)
-	c := omac1Tag(block, k1, k2, 2, ciphertext)
+	k1, k2 := omac1Subkeys(block, sc)
+
+	n := omac1Tag(block, sc, k1, k2, 0, nonce)
+	h := omac1Tag(block, sc, k1, k2, 1, header)
+	c := omac1Tag(block, sc, k1, k2, 2, ciphertext)
 
 	var expected [16]byte
 	for i := 0; i < 16; i++ {
@@ -117,17 +186,20 @@ func EAXDecryptFull(key, nonce, header, ciphertext []byte, tag [16]byte) ([]byte
 		return nil, ErrInvalidMAC
 	}
 
-	plaintext := make([]byte, len(ciphertext))
-	if len(ciphertext) > 0 {
-		cipher.NewCTR(block, n[:]).XORKeyStream(plaintext, ciphertext)
-	}
+	plaintext := prepareOutBuf(dst, len(ciphertext))
+	eaxCTR(block, sc, n, plaintext, ciphertext)
 	return plaintext, nil
 }
 
 // EAXEncrypt encrypts plaintext with AES-128-EAX and returns the 8-byte TS3 MAC tag.
 func EAXEncrypt(key, nonce, header, plaintext []byte) ([]byte, [8]byte, error) {
+	return EAXEncryptTo(nil, key, nonce, header, plaintext)
+}
+
+// EAXEncryptTo encrypts plaintext into dst and returns the 8-byte TS3 MAC tag.
+func EAXEncryptTo(dst, key, nonce, header, plaintext []byte) ([]byte, [8]byte, error) {
 	var mac [8]byte
-	ct, fullTag, err := EAXEncryptFull(key, nonce, header, plaintext)
+	ct, fullTag, err := EAXEncryptFullTo(dst, key, nonce, header, plaintext)
 	if err != nil {
 		return nil, mac, err
 	}
@@ -137,15 +209,24 @@ func EAXEncrypt(key, nonce, header, plaintext []byte) ([]byte, [8]byte, error) {
 
 // EAXDecrypt verifies the 8-byte TS3 MAC tag and decrypts ciphertext.
 func EAXDecrypt(key, nonce, header, ciphertext []byte, mac [8]byte) ([]byte, error) {
+	return EAXDecryptTo(nil, key, nonce, header, ciphertext, mac)
+}
+
+// EAXDecryptTo verifies the 8-byte TS3 MAC tag and decrypts ciphertext into dst.
+// dst is untouched on authentication failure.
+func EAXDecryptTo(dst, key, nonce, header, ciphertext []byte, mac [8]byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("eax: aes key: %w", err)
 	}
-	k1, k2 := omac1Subkeys(block)
+	sc := eaxScratchPool.Get().(*eaxScratch)
+	defer eaxScratchPool.Put(sc)
 
-	n := omac1Tag(block, k1, k2, 0, nonce)
-	h := omac1Tag(block, k1, k2, 1, header)
-	c := omac1Tag(block, k1, k2, 2, ciphertext)
+	k1, k2 := omac1Subkeys(block, sc)
+
+	n := omac1Tag(block, sc, k1, k2, 0, nonce)
+	h := omac1Tag(block, sc, k1, k2, 1, header)
+	c := omac1Tag(block, sc, k1, k2, 2, ciphertext)
 
 	var expected [8]byte
 	for i := 0; i < 8; i++ {
@@ -155,9 +236,7 @@ func EAXDecrypt(key, nonce, header, ciphertext []byte, mac [8]byte) ([]byte, err
 		return nil, ErrInvalidMAC
 	}
 
-	plaintext := make([]byte, len(ciphertext))
-	if len(ciphertext) > 0 {
-		cipher.NewCTR(block, n[:]).XORKeyStream(plaintext, ciphertext)
-	}
+	plaintext := prepareOutBuf(dst, len(ciphertext))
+	eaxCTR(block, sc, n, plaintext, ciphertext)
 	return plaintext, nil
 }

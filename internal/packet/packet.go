@@ -100,15 +100,34 @@ func (h C2SHeader) Meta() [5]byte {
 	return m
 }
 
+// WriteTo writes the 13-byte C2S header into dst[:C2SHeaderSize].
+// The caller must ensure len(dst) >= C2SHeaderSize.
+func (h C2SHeader) WriteTo(dst []byte) {
+	copy(dst[0:8], h.MAC[:])
+	binary.BigEndian.PutUint16(dst[8:10], h.PId)
+	binary.BigEndian.PutUint16(dst[10:12], h.CId)
+	dst[12] = h.PT()
+}
+
+// EncodeTo serializes header + payload into dst, reusing dst when cap(dst) is sufficient.
+// Safe when payload already starts at dst[C2SHeaderSize:].
+func (h C2SHeader) EncodeTo(dst, payload []byte) []byte {
+	n := C2SHeaderSize + len(payload)
+	if cap(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
+	h.WriteTo(dst)
+	if len(payload) > 0 && &dst[C2SHeaderSize] != &payload[0] {
+		copy(dst[C2SHeaderSize:], payload)
+	}
+	return dst
+}
+
 // Encode serializes header + payload into a complete UDP datagram.
 func (h C2SHeader) Encode(payload []byte) []byte {
-	buf := make([]byte, C2SHeaderSize+len(payload))
-	copy(buf[0:8], h.MAC[:])
-	binary.BigEndian.PutUint16(buf[8:10], h.PId)
-	binary.BigEndian.PutUint16(buf[10:12], h.CId)
-	buf[12] = h.PT()
-	copy(buf[13:], payload)
-	return buf
+	return h.EncodeTo(nil, payload)
 }
 
 // S2CPacket represents a decoded raw Server->Client UDP packet before decryption.
@@ -121,24 +140,33 @@ type S2CPacket struct {
 	Payload []byte
 }
 
-// ParseS2C parses a raw Server->Client UDP datagram header.
-func ParseS2C(raw []byte) (*S2CPacket, error) {
+// ParseS2CTo parses a raw Server->Client UDP datagram header into dst without allocating.
+// dst.Payload aliases raw[S2CHeaderSize:] and remains valid only until raw is modified.
+func ParseS2CTo(dst *S2CPacket, raw []byte) error {
 	if len(raw) < S2CHeaderSize {
-		return nil, fmt.Errorf("packet: S2C packet too short (%d bytes)", len(raw))
+		return fmt.Errorf("packet: S2C packet too short (%d bytes)", len(raw))
 	}
 	pType := PacketType(raw[10] & 0x0F)
 	if pType > TypeInit {
-		return nil, fmt.Errorf("packet: invalid S2C packet type 0x%02x", uint8(pType))
+		return fmt.Errorf("packet: invalid S2C packet type 0x%02x", uint8(pType))
 	}
-	pkt := &S2CPacket{
-		PId:     binary.BigEndian.Uint16(raw[8:10]),
-		Flags:   raw[10] & 0xF0,
-		Type:    pType,
-		Payload: append([]byte(nil), raw[S2CHeaderSize:]...),
+	copy(dst.MAC[:], raw[0:8])
+	dst.PId = binary.BigEndian.Uint16(raw[8:10])
+	dst.Flags = raw[10] & 0xF0
+	dst.Type = pType
+	copy(dst.Meta[:], raw[8:11])
+	dst.Payload = raw[S2CHeaderSize:]
+	return nil
+}
+
+// ParseS2C parses a raw Server->Client UDP datagram header and copies the payload.
+func ParseS2C(raw []byte) (*S2CPacket, error) {
+	var pkt S2CPacket
+	if err := ParseS2CTo(&pkt, raw); err != nil {
+		return nil, err
 	}
-	copy(pkt.MAC[:], raw[0:8])
-	copy(pkt.Meta[:], raw[8:11])
-	return pkt, nil
+	pkt.Payload = append([]byte(nil), pkt.Payload...)
+	return &pkt, nil
 }
 
 // IsUnencrypted reports whether this S2C packet does not use AES-EAX encryption.

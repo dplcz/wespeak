@@ -601,18 +601,20 @@ func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload 
 		Type:  pType,
 	}
 
+	var wireBuf [packet.MaxPacketSize]byte
 	var wire []byte
 	if !encrypted {
 		hdr.MAC = c.session.SharedMac()
-		wire = hdr.Encode(payload)
+		wire = hdr.EncodeTo(wireBuf[:0], payload)
 	} else {
 		meta := hdr.Meta()
-		ct, mac, err := c.session.EncryptC2S(byte(pType), pID, genID, meta[:], payload, false)
+		ct, mac, err := c.session.EncryptC2STo(wireBuf[packet.C2SHeaderSize:packet.C2SHeaderSize], byte(pType), pID, genID, meta[:], payload, false)
 		if err != nil {
 			return 0, fmt.Errorf("ts3: encrypt %s pid=%d gen=%d: %w", pType, pID, genID, err)
 		}
 		hdr.MAC = mac
-		wire = hdr.Encode(ct)
+		hdr.WriteTo(wireBuf[:packet.C2SHeaderSize])
+		wire = wireBuf[:packet.C2SHeaderSize+len(ct)]
 	}
 
 	if c.cfg.DebugPackets {
@@ -783,7 +785,10 @@ func (c *Client) sendPong(pingPId uint16, flags uint8) error {
 		Flags: flags,
 		Type:  packet.TypePong,
 	}
-	wire := hdr.Encode(packet.BuildAckPayload(pingPId))
+	var ackBuf [2]byte
+	binary.BigEndian.PutUint16(ackBuf[:], pingPId)
+	var wireBuf [packet.C2SHeaderSize + 2]byte
+	wire := hdr.EncodeTo(wireBuf[:0], ackBuf[:])
 	if c.cfg.DebugPackets {
 		c.cfg.Logger.Printf("[tx] Pong pid=%d for ping=%d flags=0x%02x", pID, pingPId, flags)
 	}
@@ -812,7 +817,8 @@ func (c *Client) sendPing() error {
 		Flags: flags,
 		Type:  packet.TypePing,
 	}
-	wire := hdr.Encode(nil)
+	var wireBuf [packet.C2SHeaderSize]byte
+	wire := hdr.EncodeTo(wireBuf[:0], nil)
 	if c.cfg.DebugPackets {
 		c.cfg.Logger.Printf("[tx] Ping pid=%d flags=0x%02x", pID, flags)
 	}
@@ -847,10 +853,12 @@ func (c *Client) markServerActivity() {
 
 func (c *Client) readLoop() {
 	defer c.wg.Done()
-	buf := make([]byte, 2048)
+	var buf [2048]byte
+	var ptBuf [packet.MaxPacketSize]byte
+	var pkt packet.S2CPacket
 
 	for {
-		n, err := c.conn.Read(buf)
+		n, err := c.conn.Read(buf[:])
 		if err != nil {
 			c.mu.Lock()
 			closed := c.closed
@@ -862,8 +870,7 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		pkt, err := packet.ParseS2C(buf[:n])
-		if err != nil {
+		if err := packet.ParseS2CTo(&pkt, buf[:n]); err != nil {
 			if c.cfg.DebugPackets {
 				c.cfg.Logger.Printf("[rx] ignoring malformed packet (%d B): %v", n, err)
 			}
@@ -875,19 +882,26 @@ func (c *Client) readLoop() {
 		}
 
 		if c.inHandshake.Load() {
+			cloned := pkt
+			cloned.Payload = append([]byte(nil), pkt.Payload...)
 			select {
-			case c.handshakeCh <- pkt:
+			case c.handshakeCh <- &cloned:
 			default:
 				c.cfg.Logger.Printf("[rx] handshake queue full, dropping %s pid=%d", pkt.Type, pkt.PId)
 			}
 			continue
 		}
 
-		c.handlePostHandshakePacket(pkt)
+		c.handlePostHandshakePacketTo(&pkt, ptBuf[:0])
 	}
 }
 
 func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
+	var ptBuf [packet.MaxPacketSize]byte
+	c.handlePostHandshakePacketTo(pkt, ptBuf[:0])
+}
+
+func (c *Client) handlePostHandshakePacketTo(pkt *packet.S2CPacket, ptDst []byte) {
 	switch pkt.Type {
 	case packet.TypeVoice, packet.TypeVoiceWhisper:
 		rxNow := time.Now()
@@ -923,7 +937,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			encrypted = false
 		} else {
 			var err error
-			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGen(pkt, estGen)
+			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGenTo(ptDst, pkt, estGen)
 			if err != nil {
 				if c.cfg.DebugPackets {
 					c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, estGen, err)
@@ -1025,7 +1039,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			usedGen = genID
 		} else {
 			var err error
-			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGen(pkt, genID)
+			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGenTo(ptDst, pkt, genID)
 			if err != nil {
 				c.cfg.Logger.Printf("[rx] decrypt %s pid=%d flags=0x%02x gen=%d failed: %v",
 					pkt.Type, pkt.PId, pkt.Flags, genID, err)
@@ -1069,7 +1083,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 		genID := c.estimateRecvGenID(stream, pkt.PId)
-		pt, _, err := c.decryptS2CSharedWithAdjacentGen(pkt, genID)
+		pt, _, err := c.decryptS2CSharedWithAdjacentGenTo(ptDst, pkt, genID)
 		if err != nil {
 			c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, genID, err)
 			return
@@ -1100,7 +1114,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			if _, exists := stream.buffer[pkt.PId]; exists {
 				shouldAck = true
 			} else if len(stream.buffer) < maxReorderBufferPackets {
-				stream.buffer[pkt.PId] = bufferedFragment{flags: pkt.Flags, data: pt}
+				stream.buffer[pkt.PId] = bufferedFragment{flags: pkt.Flags, data: append([]byte(nil), pt...)}
 				shouldAck = true
 			}
 			for {
@@ -1221,12 +1235,16 @@ func (c *Client) estimateRecvGenID(stream *commandStream, pID uint16) uint32 {
 }
 
 func (c *Client) decryptS2CSharedWithAdjacentGen(pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
-	if pt, err := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err == nil {
+	return c.decryptS2CSharedWithAdjacentGenTo(nil, pkt, genID)
+}
+
+func (c *Client) decryptS2CSharedWithAdjacentGenTo(dst []byte, pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
+	if pt, err := c.session.DecryptS2CTo(dst, byte(pkt.Type), pkt.PId, genID, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err == nil {
 		return pt, genID, nil
-	} else if pt2, err2 := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID+1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err2 == nil {
+	} else if pt2, err2 := c.session.DecryptS2CTo(dst, byte(pkt.Type), pkt.PId, genID+1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err2 == nil {
 		return pt2, genID + 1, nil
 	} else if genID > 0 {
-		if pt3, err3 := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID-1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err3 == nil {
+		if pt3, err3 := c.session.DecryptS2CTo(dst, byte(pkt.Type), pkt.PId, genID-1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err3 == nil {
 			return pt3, genID - 1, nil
 		}
 		return nil, genID, err
