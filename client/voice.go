@@ -220,8 +220,20 @@ func (c *Client) handleVoicePacket(gen uint64, pkt transport.IncomingVoicePacket
 	c.mu.Lock()
 	stale := c.sessionGen != gen || c.closed
 	v := c.voice
+	rawFn := c.rawWhisperHandler
 	c.mu.Unlock()
-	if stale || v == nil {
+	if stale {
+		return
+	}
+	if pkt.Type == packet.TypeVoiceWhisper {
+		if c.tryConsumeVLANWhisper(pkt.Payload, pkt.ReceivedAt) {
+			return
+		}
+		if rawFn != nil && rawFn(pkt) {
+			return
+		}
+	}
+	if v == nil {
 		return
 	}
 	v.HandleIncomingVoice(pkt.Payload, pkt.Type == packet.TypeVoiceWhisper, pkt.ReceivedAt)
@@ -394,4 +406,23 @@ func (c *Client) SendSyntheticVoiceFrame(pcm []float32, channels int) error {
 // FlushVoiceTX sends an explicit empty TS3 end-of-stream voice packet (§4.6) if currently transmitting.
 func (c *Client) FlushVoiceTX() error {
 	return c.voice.FlushTX()
+}
+
+// SetRawWhisperHandler installs an optional pre-dispatch hook invoked synchronously on incoming
+// VoiceWhisper packets before voice.Engine processes them. When fn returns true, the packet is
+// treated as consumed and will not enter the Opus mixer or talking/whispering indicators.
+// pkt.Payload is valid only for the duration of the callback; copy it if retained asynchronously.
+func (c *Client) SetRawWhisperHandler(fn func(pkt transport.IncomingVoicePacket) bool) {
+	c.mu.Lock()
+	c.rawWhisperHandler = fn
+	c.mu.Unlock()
+}
+
+// SendRawWhisper transmits a raw C2S VoiceWhisper payload without touching voice.Engine or Opus.
+func (c *Client) SendRawWhisper(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
+	tr, err := c.activeTransport()
+	if err != nil {
+		return 0, err
+	}
+	return tr.SendVoiceWhisper(payload, newProtocol, encrypted)
 }

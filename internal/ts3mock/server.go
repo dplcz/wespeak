@@ -165,6 +165,9 @@ type Server struct {
 	rxVoices              []VoiceRx
 	avatars               map[string][]byte
 	icons                 map[string][]byte
+	lastPluginCmd         string
+	onPluginCmd           func(fromClientID uint16, name, data string, targetMode int, targetClientID uint16)
+	onVoiceWhisper        func(fromClientID uint16, flags uint8, encrypted bool, payload []byte)
 
 	curAddr      *net.UDPAddr
 	curSharedIV  [64]byte
@@ -521,6 +524,27 @@ func (m *Server) PushVoice(pType packet.PacketType, encrypted bool, payload []by
 	m.sendS2CLocked(pType, flags, pid, payload, false)
 }
 
+// SetPluginCmdHandler installs a callback invoked for each incoming C2S plugincmd command.
+func (m *Server) SetPluginCmdHandler(fn func(fromClientID uint16, name, data string, targetMode int, targetClientID uint16)) {
+	m.mu.Lock()
+	m.onPluginCmd = fn
+	m.mu.Unlock()
+}
+
+// SetVoiceWhisperHandler installs a callback invoked for each verified/decrypted C2S VoiceWhisper packet.
+func (m *Server) SetVoiceWhisperHandler(fn func(fromClientID uint16, flags uint8, encrypted bool, payload []byte)) {
+	m.mu.Lock()
+	m.onVoiceWhisper = fn
+	m.mu.Unlock()
+}
+
+// PushPluginCmd injects an S2C notifyplugincmd notification into the active session.
+func (m *Server) PushPluginCmd(name, data string, invokerID uint16, invokerName, invokerUID string) {
+	raw := fmt.Sprintf("notifyplugincmd name=%s data=%s invokerid=%d invokername=%s invokeruid=%s",
+		command.Escape(name), command.Escape(data), invokerID, command.Escape(invokerName), command.Escape(invokerUID))
+	m.PushCommand(raw, false)
+}
+
 // SimulateServerShutdown sends ReasonClientdisconnectServerShutdown for the active client so
 // clients with auto-reconnect enabled trigger exponential backoff reconnection immediately.
 func (m *Server) SimulateServerShutdown() {
@@ -659,6 +683,14 @@ func (m *Server) serve() {
 					Encrypted: encrypted,
 					Payload:   pt,
 				})
+				if pType == packet.TypeVoiceWhisper && m.onVoiceWhisper != nil {
+					cb := m.onVoiceWhisper
+					from := curClientID
+					cp := append([]byte(nil), pt...)
+					m.mu.Unlock()
+					cb(from, flags, encrypted, cp)
+					m.mu.Lock()
+				}
 			}
 
 		case packet.TypeInit:
@@ -1387,6 +1419,31 @@ func (m *Server) serve() {
 					curClientID, command.Escape(curNick), command.Escape(curUID), command.Escape(msg))
 				m.sendS2CCommandLocked(packet.TypeCommandLow, []byte(poke))
 				sendAckAndErr(protocol.ErrOk, "ok")
+
+			case "plugincmd":
+				name := cmd.First().GetString("name")
+				data := cmd.First().GetString("data")
+				tmode := cmd.First().GetInt("targetmode")
+				var targetCID uint16
+				if rawT, ok := cmd.First().Get("target"); ok {
+					var parsed uint64
+					for _, ch := range rawT {
+						if ch < '0' || ch > '9' {
+							break
+						}
+						parsed = parsed*10 + uint64(ch-'0')
+					}
+					targetCID = uint16(parsed)
+				}
+				m.lastPluginCmd = data
+				cb := m.onPluginCmd
+				from := curClientID
+				sendAckAndErr(protocol.ErrOk, "ok")
+				if cb != nil {
+					m.mu.Unlock()
+					cb(from, name, data, int(tmode), targetCID)
+					m.mu.Lock()
+				}
 
 			case "clientdblist", "clientdbfind", "clientdbinfo", "clientdbedit", "clientdbdelete",
 				"clientgetnamefromuid", "clientgetnamefromdbid", "clientgetdbidfromuid",

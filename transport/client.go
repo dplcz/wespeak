@@ -145,6 +145,8 @@ type Client struct {
 	connectedAt              time.Time
 	packetsSentSpeech        uint64
 	bytesSentSpeech          uint64
+	packetsSentData          uint64
+	bytesSentData            uint64
 	packetsSentCtrl          uint64
 	bytesSentCtrl            uint64
 	packetsRetransmittedCtrl uint64
@@ -152,6 +154,8 @@ type Client struct {
 	bytesSentKeep            uint64
 	packetsRecvSpeech        uint64
 	bytesRecvSpeech          uint64
+	packetsRecvData          uint64
+	bytesRecvData            uint64
 	packetsRecvCtrl          uint64
 	bytesRecvCtrl            uint64
 	packetsRecvKeep          uint64
@@ -310,6 +314,10 @@ func (c *Client) Stats() ConnectionStats {
 		BytesSentSpeech:               c.bytesSentSpeech,
 		PacketsRecvSpeech:             c.packetsRecvSpeech,
 		BytesRecvSpeech:               c.bytesRecvSpeech,
+		PacketsSentData:               c.packetsSentData,
+		BytesSentData:                 c.bytesSentData,
+		PacketsRecvData:               c.packetsRecvData,
+		BytesRecvData:                 c.bytesRecvData,
 		PacketsSentCtrl:               c.packetsSentCtrl,
 		BytesSentCtrl:                 c.bytesSentCtrl,
 		PacketsRecvCtrl:               c.packetsRecvCtrl,
@@ -566,12 +574,27 @@ func (c *Client) SendVoiceWhisper(payload []byte, newProtocol bool, encrypted bo
 	if newProtocol {
 		flags |= packet.FlagNewProtocol
 	}
-	return c.SendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted)
+	return c.sendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted, false)
+}
+
+// SendDataWhisper sends a non-voice C2S VoiceWhisper payload (e.g. experimental VLAN WVL1)
+// using separate PacketsSentData/BytesSentData counters so speech stats reported via
+// setconnectioninfo are not polluted.
+func (c *Client) SendDataWhisper(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
+	var flags uint8
+	if newProtocol {
+		flags |= packet.FlagNewProtocol
+	}
+	return c.sendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted, true)
 }
 
 // SendVoicePayload sends a C2S Voice or VoiceWhisper UDP datagram using the packet type's
 // independent PId/GenId counter without ARQ retransmission (ts3protocol.md §1.11).
 func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload []byte, encrypted bool) (uint16, error) {
+	return c.sendVoicePayload(pType, flags, payload, encrypted, false)
+}
+
+func (c *Client) sendVoicePayload(pType packet.PacketType, flags uint8, payload []byte, encrypted bool, countAsData bool) (uint16, error) {
 	if pType != packet.TypeVoice && pType != packet.TypeVoiceWhisper {
 		return 0, fmt.Errorf("ts3: SendVoicePayload requires Voice or VoiceWhisper type, got %s", pType)
 	}
@@ -621,21 +644,26 @@ func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload 
 		c.cfg.Logger.Printf("[tx] %s pid=%d gen=%d flags=0x%02x enc=%v payload=%dB",
 			pType, pID, genID, cleanFlags, encrypted, len(payload))
 	}
-	if err := c.writeVoiceRaw(wire); err != nil {
+	if err := c.writeVoiceRaw(wire, countAsData); err != nil {
 		return 0, err
 	}
 	return pID, nil
 }
 
-func (c *Client) writeVoiceRaw(wire []byte) error {
+func (c *Client) writeVoiceRaw(wire []byte, countAsData bool) error {
 	_, err := c.conn.Write(wire)
 	if err == nil {
 		now := time.Now()
 		n := uint64(len(wire))
 		c.statsMu.Lock()
-		c.packetsSentSpeech++
-		c.bytesSentSpeech += n
-		c.txRing.add(now, n, 0, 0)
+		if countAsData {
+			c.packetsSentData++
+			c.bytesSentData += n
+		} else {
+			c.packetsSentSpeech++
+			c.bytesSentSpeech += n
+			c.txRing.add(now, n, 0, 0)
+		}
 		c.statsMu.Unlock()
 	}
 	return err
@@ -906,11 +934,6 @@ func (c *Client) handlePostHandshakePacketTo(pkt *packet.S2CPacket, ptDst []byte
 	case packet.TypeVoice, packet.TypeVoiceWhisper:
 		rxNow := time.Now()
 		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
-		c.statsMu.Lock()
-		c.packetsRecvSpeech++
-		c.bytesRecvSpeech += rxBytes
-		c.rxRing.add(rxNow, rxBytes, 0, 0)
-		c.statsMu.Unlock()
 
 		c.mu.Lock()
 		tracker := &c.voiceInGen
@@ -952,7 +975,20 @@ func (c *Client) handlePostHandshakePacketTo(pkt *packet.S2CPacket, ptDst []byte
 		tracker.observe(pkt.PId, usedGen)
 		c.lastServerPacketAt = now
 		cb := c.cfg.OnVoice
+		nonVoiceFn := c.cfg.IsNonVoiceWhisper
 		c.mu.Unlock()
+
+		isData := pkt.Type == packet.TypeVoiceWhisper && nonVoiceFn != nil && nonVoiceFn(pt)
+		c.statsMu.Lock()
+		if isData {
+			c.packetsRecvData++
+			c.bytesRecvData += rxBytes
+		} else {
+			c.packetsRecvSpeech++
+			c.bytesRecvSpeech += rxBytes
+			c.rxRing.add(rxNow, rxBytes, 0, 0)
+		}
+		c.statsMu.Unlock()
 
 		if cb != nil {
 			cb(IncomingVoicePacket{

@@ -95,6 +95,7 @@ func (c *Client) handleTransportLost(gen uint64, reason protocol.Reason, reasonM
 	if willReconnect && c.reconnecting {
 		// Another reconnect loop is already active.
 		c.mu.Unlock()
+		c.notifyVLANDisconnected()
 		if tr != nil {
 			_ = tr.Close()
 		}
@@ -103,6 +104,9 @@ func (c *Client) handleTransportLost(gen uint64, reason protocol.Reason, reasonM
 	if willReconnect {
 		c.reconnecting = true
 	}
+	c.mu.Unlock()
+	c.notifyVLANDisconnected()
+	c.mu.Lock()
 	c.mu.Unlock()
 
 	if c.voice != nil {

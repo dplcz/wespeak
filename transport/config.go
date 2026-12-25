@@ -40,6 +40,10 @@ type ConnectionStats struct {
 	BytesSentSpeech   uint64
 	PacketsRecvSpeech uint64
 	BytesRecvSpeech   uint64
+	PacketsSentData   uint64
+	BytesSentData     uint64
+	PacketsRecvData   uint64
+	BytesRecvData     uint64
 	PacketsSentCtrl   uint64
 	BytesSentCtrl     uint64
 	PacketsRecvCtrl   uint64
@@ -117,6 +121,10 @@ type Config struct {
 	// OnVoice is called for every valid incoming S2C Voice or VoiceWhisper packet.
 	// pkt.Payload is only valid for the duration of the callback; callers retaining it must copy.
 	OnVoice func(pkt IncomingVoicePacket)
+	// IsNonVoiceWhisper optionally classifies a decrypted S2C VoiceWhisper payload as non-voice
+	// data (e.g. experimental VLAN WVL1). Matching packets increment PacketsRecvData/BytesRecvData
+	// instead of speech counters reported via setconnectioninfo.
+	IsNonVoiceWhisper func(s2cPayload []byte) bool
 	// OnDisconnect is called if the connection closes due to timeout or server kick/error.
 	OnDisconnect func(err error)
 }

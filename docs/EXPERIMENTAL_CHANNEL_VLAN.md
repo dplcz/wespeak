@@ -1,0 +1,259 @@
+# 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
+
+> **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
+> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1 离线实现与全测已完成（待 CI `-race` 与 Phase 2）  
+> **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
+
+> [!WARNING]
+> 本方案利用 `VoiceWhisper(NP=0)` 透传加密二进制载荷属于**非官方协议用法**，闭源 `ts3server` 未承诺长期兼容性，请勿在未获授权的第三方公网服务器上启用。
+
+---
+
+## 1. 已确认范围与边界
+
+### 1.1 目标
+- **零新增服务端进程/端口**：仅依赖自建可控 TS3 主信道（UDP `9987`），将同一频道（`cid`）内**显式开启该实验功能的 2–4 个客户端**组成虚拟局域网。
+- **不干扰正常语音与官方客户端**：未开启该功能或使用官方 TS3 客户端的同频道成员不会收到任何非音频包；开启该功能的节点仍可正常语音通话。
+- **端到端安全**：即使频道处于 `ForcedOff` 或 `PerChannel` 明文模式，虚拟局域网载荷依然全程端到端加密（E2EE）并具备防重放保护。
+- **先无驱动、后 Windows TUN**：Phase 2 先通过无驱动的应用层端口转发与 Ping 基准快速验证真实延迟、丢包与语音共存；验收达标后再在 Phase 3 优先打通 **Windows L3 TUN**。
+- **可平滑演进**：通过抽象 `DataPlane` 接口解耦传输层；若实测表明 `VoiceWhisper` 不满足吞吐/抖动/语音共存要求，可直接切换为独立轻量 UDP/QUIC 中继，保留控制面与上层代码。
+
+### 1.2 非目标
+- 不支持 P2P / NAT 打洞。
+- 不支持 L2 以太网（TAP）与原生 ARP/ICMPv6 NDP 广播风暴；Phase 3 仅做 **L3（TUN）** + 受控应用层广播复制。
+- 不追求高吞吐（不承诺跑满数 Mbps 乃至大文件/视频流）；实验期硬限速默认 **单节点 50–100 pps / 几十~数百 kbps**。
+- 不污染现有默认构建与手机端编译边界：实验 VLAN 仅面向桌面/命令行平台（`//go:build !android && !ios`，手机端使用 `client/vlan_stub.go` 零开销空实现并由 `TestMobileDoesNotImportVLANPackage` 守护）；默认构建不引入 `Wintun` 等驱动依赖，保持仓库 `CGO_ENABLED=0` 约束。
+
+---
+
+## 2. 总体架构
+
+```mermaid
+flowchart TB
+    subgraph App["应用与接入层"]
+        CLI["cmd/ts3cli (实验命令 /vlan)"]
+        FWD["Phase 2: 无驱动本地 TCP/UDP 端口转发 & Ping 基准"]
+        TUN["Phase 3: Windows L3 TUN (build tag: windows && experimental_vlan)"]
+    end
+
+    subgraph VLAN["新增包: internal/vlan (纯 Go, 无 CGO)"]
+        CTL["控制面: Peer 状态机 / 能力白名单 / IP 租约 / X25519 密钥协商"]
+        CRYPTO["封装与安全层: WVL1 帧头 / AES-256-GCM / 64-bit 防重放 / 分片重组"]
+        LIMIT["流控层: 全局 + Per-Peer 令牌桶限速 / 语音让路"]
+        IFACE["DataPlane 接口 (MaxPayload / Send / Close)"]
+    end
+
+    subgraph TS3["现有 ts3client 挂载点"]
+        PC["client/: SendPluginCommand & notifyplugincmd 分发"]
+        WH["client/voice.go: handleVoicePacket 前置魔数分流"]
+        TR["transport/client.go: SendVoiceWhisper(NP=0)"]
+        VE["voice.Engine (真语音路径, 零改动)"]
+    end
+
+    CLI --> FWD
+    CLI -.达标后接入.-> TUN
+    FWD --> CRYPTO
+    TUN -.达标后接入.-> CRYPTO
+    CTL <--> PC
+    CRYPTO <--> LIMIT
+    LIMIT <--> IFACE
+    IFACE <-->|"当前实验实现"| WH
+    IFACE <-->|"当前实验实现"| TR
+    IFACE -.->|"未来平滑替换"| RELAY["独立轻量 UDP/QUIC 中继"]
+    WH -->|"非 WVL1 或非白名单"| VE
+```
+
+### 2.1 可插拔 `DataPlane` 接口
+
+```go
+// internal/vlan/dataplane.go
+type DataPlane interface {
+    // MaxPayload 返回给定目标节点集合下，单帧可用于 WVL1 密文封装的最大字节数。
+    MaxPayload(targets []protocol.ClientId) int
+    // Send 将封装后的裸字节发送给指定白名单目标（len(targets) >= 1）。
+    Send(targets []protocol.ClientId, frame []byte) error
+    // Close 释放底层资源。
+    Close() error
+}
+```
+
+- 实验期实现 `whisperDataPlane`（封装 `transport.Client.SendVoiceWhisper`）。
+- 未来若要脱离 `ts3server` 限制，仅需新增 `relayDataPlane` 替换数据面，控制面、加解密、分片与端口转发/TUN 上层代码零改动。
+
+### 2.2 零新依赖密码学选型
+当前 `go.mod` 为 Go `1.27.4` 且未引入 `golang.org/x/crypto`。标准库已提供全部所需原语，**无需新增任何第三方依赖**：
+- 密钥交换：`crypto/ecdh`（`ecdh.X25519()`）
+- 密钥派生：`crypto/hkdf` + `crypto/sha256`
+- AEAD 加密：`crypto/aes` + `crypto/cipher.NewGCM`（AES-256-GCM）
+- 身份绑定：将 `X25519` 公钥与 `notifyplugincmd` 的服务端字段 `invokeruid` 强绑定，后续可按需叠加 TS3 `prime256v1` 身份私钥签名。
+
+---
+
+## 3. 协议设计
+
+### 3.1 控制面：`plugincmd`（`wespeak.vlan.v1`）
+
+复用 TS3 官方 `PluginCommandRequest`（C2S `plugincmd`）和 `PluginCommand`（S2C `notifyplugincmd`），见 [messages_gen.go](../protocol/messages_gen.go)：
+- **`name`**：固定为 `"wespeak.vlan.v1"`
+- **`data`**：精简 JSON 字符串（单条严格控制在 **≤ 1 KiB**，避免触及 TS3 命令缓冲区与多字节膨胀风险）
+- **控制面频控**：独立令牌桶（例如 ≤ 4 条/秒，突发 ≤ 8），远低于默认 TS3 `command_block=150` / `tick_reduce=5` 阈值；遇到错误码 `524`（`ErrClientIsFlooding`）时按指数退避重试。
+- **人数上限**：实验默认 `maxNodes = 4`（含本机，即最多 `M = 3` 个远端 peer）；超出时拒绝接入并打印明确提示（配置结构保留后续扩至 8 的能力）。
+
+#### 消息类型
+
+| `op` | `targetmode` | 核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `hello` | `CurrentChannel (0)` | `sid`（频道会话随机 ID）, `epk`（Base64 X25519 公钥）, `vip`（期望虚拟 IP）, `cap`（支持的 MTU/模式）, `codec`（协商提示）, `ts` | 节点启用 VLAN 或切入新频道时广播 |
+| `hello_ack` | `Client (2)` | 同上 + `epoch` + `gk_env`（用对方 pairwise key 加密的自身发送组密钥） | 单播回应，完成双边发现、白名单准入与组密钥下发 |
+| `ip_conflict` | `CurrentChannel (0)` | `vip`, `prio`（UID 字典序）, `new_vip` | 冲突仲裁：低优先级节点自动重选 |
+| `rekey` | `Client (2)` | `epoch`, `epk` / `gk_env` | 定时（如 1 小时）或 `Seq >= 2^31` 时轮换密钥 |
+| `ping` | `Client (2)` | `seq`, `t0` | 控制面保活（如每 10s，可选）与能力探活 |
+| `leave` | `CurrentChannel (0)` | `sid` | 主动关闭 VLAN 时通知对端立即移除白名单与密钥 |
+
+> [!IMPORTANT]
+> **身份一致性与频道隔离**：接收端处理 `notifyplugincmd` 时，必须校对 `invokerid` 与 `invokeruid` 是否确系当前自身所在频道（`Book` 镜像）的成员；非本频道成员的消息直接丢弃。若 `notifyclientleftview` 或 `notifyclientmoved` 显示对端离开当前频道，或自身切换频道/重连，立即擦除对应对端的白名单、会话密钥和路由表项。
+
+#### 虚拟 IP 分配策略（无中心 DHCP）
+- 选用私有地址池 `10.244.<cid%250>.<host>/24`（实验期可固定 `10.244.0.0/24` 或按 `cid` 派生子网，避免与常见 `192.168.0/1.x`、`10.0.x.x` 冲突）。
+- 初始候选 `host = 1 + (fnv1a32(uid) % 253)`（避开 `.0` / `.254` / `.255`）。
+- 收到 `hello` 发现冲突时按 UID 字典序决定保留方，败方 `+1` 顺延并广播新 `hello`。
+
+---
+
+### 3.2 数据面：`VoiceWhisper(NP=0)` 载荷封装（`WVL1`）
+
+#### 字节预算核算（基于 [packet.go](../internal/packet/packet.go) 与 [voice/protocol/packet.go](../voice/protocol/packet.go)）
+
+| 层级 | 字节数 | 说明 |
+| :--- | :---: | :--- |
+| TS3 UDP 总包长硬上限 | **500** | 协议硬约束 |
+| TS3 C2S Header | 13 | `MAC(8) + PId(2) + CId(2) + PT(1)`，载荷上限 **487 B** |
+| `VoiceWhisper(NP=0)` 路由头 | `5 + 2×M` | `VId(2) + Codec(1) + N(1=0) + M(1) + ClientId[M]` |
+| → 单播（`M=1`）可用 `Data` | **480** | `487 - 7` |
+| → 4 人局域网广播（`M=3`）可用 `Data` | **476** | `487 - 11` |
+| `WVL1` 明文 AAD 头 | 10 | `Magic(4) + Flags(1) + KeyID(1) + Seq(4)` |
+| AES-256-GCM Tag | 16 | 完整性与认证 |
+| **单包净载荷上限（不分片）** | **454**（`M=1`）/ **450**（`M=3`） | S2C 头部仅 11+5=16 B，故 C2S 始终是瓶颈 |
+| **分片模式子头（在密文内）** | +4 | `MsgID(2) + FragIdx(1) + FragCnt(1)` → 单片净载荷 **450 B**（`M=1`）/ **446 B**（`M=3`） |
+
+> [!NOTE]
+> - 4 人局域网下，低 MTU **`440 B`** 可在**单播和群发广播**下均做到单包直达、零外层分片（留有 10 B 余量）。
+> - 分片模式下，`1280 B` 包在 `M=3` 广播下恰好拆为 **3 片**（`446 × 3 = 1338 ≥ 1280`）。
+> - 即使内层载荷为 0 字节（如数据面探测 Ping），加上 `WVL1` 头（10 B）与 GCM Tag（16 B）后也有 **26 B**，**永远不会发出空 `VoiceWhisper` 载荷**，因此不会误触发 TS3 §4.6 的语音结束帧（End-of-Stream）。
+
+#### 外层明文 AAD 头布局（Big-Endian，10 B）
+
+```text
+ 0   1   2   3   4   5   6   7   8   9
++---+---+---+---+---+---+---+---+---+---+
+| W | V | L | 1 |FLG|KID|      Seq      |
++---+---+---+---+---+---+---+---+---+---+
+```
+- `Magic` (4 B)：固定 `"WVL1"`（`0x57 0x56 0x4C 0x31`）。
+- `FLG` (1 B)：
+  - `bit 0..1`：版本号（当前 `0x01`）
+  - `bit 2..3`：载荷类型（`0=IPv4`, `1=AppRelay`, `2=DataPing`, `3=DataPong`）
+  - `bit 4`：`IsFrag`（1 表示密文前 4 字节为分片子头）
+  - `bit 5`：`IsGroup`（0=单播对偶密钥，1=发送方组密钥）
+  - `bit 6..7`：保留，须为 0
+- `KID` (1 B)：`epoch & 0xFF`（用于在密钥轮换瞬间快速选对 key）。
+- `Seq` (4 B)：该 `(sender, key)` 下的严格单调递增 `uint32` 序号。
+
+#### 密钥与 Nonce 唯一性保证
+- **单播密钥**：`shared = X25519(myPriv, peerPub)`，用 `HKDF-SHA256(shared, salt=cid||minEpoch, info="wespeak-vlan-v1|unicast|" + minUID + "|" + maxUID + "|" + dir)` 派生两个方向的独立 AES-256 密钥（`A->B` 与 `B->A` 不同密钥）。
+- **组密钥（用于受控广播）**：每个发送方在每个 `epoch` 生成随机 32 字节 `groupKey`，仅通过单播密钥加密后在 `hello_ack`/`rekey` 中下发给同频道白名单成员（广播 3 人只做 1 次加密和 1 次上行）。
+- **GCM 12 B Nonce**：`[purpose(1B), 0x00, 0x00, 0x00, epoch(4B), Seq(4B)]`，其中 `purpose` 为 `0x01`（单播 `lo->hi`）、`0x02`（单播 `hi->lo`）、`0x03`（组播）。每次会话生成临时 X25519 密钥、每个 `epoch` 更换新密钥且 `Seq` 在内存中严格递增（`>= 2^31` 或满 1 小时强制 `rekey`），**Nonce 绝不复用**。
+- **防重放**：每个 `(senderUID, IsGroup, epoch)` 维护 **64-bit 滑动窗口**；先做快速窗口预检，GCM 验签通过后再原子提交窗口状态。
+
+#### 分片与重组
+- 同时支持并实测对比两种模式：
+  - **低 MTU 不分片模式**：IPv4 MTU = **`440 B`**（TCP MSS Clamp 到 `400 B`），避免“丢 1 片整包作废”。
+  - **外层分片模式**：MTU = **`1280 B`**（拆 3 片），重组表设硬上限（每 peer 最多 16 个在途消息、超时 **250 ms** 淘汰）。
+
+#### `Codec` 字段策略与真语音隔离
+- **默认基线**：填入当前频道实际 `ch.Codec`（通常 `OpusVoice = 4` 或 `OpusMusic = 5`），降低闭源 `ts3server` 因未知 `Codec` 丢包的概率。
+- **Phase 0 探针项**：在自建服上测试 `codec_type = 6` / `0xFE` 是否被透传。
+- **接收端防误混音**：在 [client/voice.go](../client/voice.go) 的 `handleVoicePacket` 入口处，满足以下全部条件时立即分流并 `return`：
+  1. `pkt.Type == packet.TypeVoiceWhisper`
+  2. 解码 `S2CVoicePacket` 成功且 `len(Data) >= 26`
+  3. `Data[0:4] == "WVL1"` 且 `FromClientID` 在当前频道 VLAN 白名单内
+  - 不进入 `voice.Engine`、不触发 `IsWhispering` 指示灯、不污染 Opus 解码器。
+  - 真 Opus 语音前 4 字节偶发撞上 `"WVL1"` 的概率约 `2^-32`；即便撞上也会因 GCM 验签失败静默丢弃 1 帧（20 ms），无爆音风险。
+- **发送端流控与语音让路**：
+  - 双层令牌桶：每节点全局上限（默认 `60 pps` / `32 KB/s`，实验档位可测 `100 / 250 pps`）+ 单目标 peer 上限；
+  - 本机正在实时说话时可按策略降权/延后 `VLAN` 发送，优先保障语音不卡顿；
+  - 队列满时优先丢弃过期非关键帧，防止 Bufferbloat。
+
+---
+
+## 4. 仓库集成方案（最小侵入）
+
+| 文件/包 | 变更性质 | 具体改动 |
+| :--- | :---: | :--- |
+| `internal/vlan/`（新包） | 新增 | `protocol.go`（控制面 JSON）、`frame.go`（WVL1 编解码/分片重组）、`crypto.go`（X25519/HKDF/AES-GCM/防重放）、`limiter.go`（令牌桶）、`dataplane.go`（`DataPlane` 与 `WhisperDataPlane`）、`manager.go`（状态机、IP 仲裁、统计指标）、`relay_app.go`（Phase 2 应用层 Ping/Echo/端口转发） |
+| `internal/vlan/tun_windows.go`（Phase 3） | 新增 | 带 `//go:build windows && experimental_vlan` 隔离，动态加载 `wintun.dll`（纯 Go `syscall`/Windows API，**零 CGO**）创建 L3 适配器、配置 `10.244.x.y/24` 地址与 MTU（`440` 或 `1280`）、TCP MSS Clamping 与受控 UDP 发现广播白名单 |
+| `internal/vlan/tun_stub.go`（Phase 3） | 新增 | 默认构建/非 Windows 构建的空实现，确保零驱动依赖与 Android 传递依赖门禁不受影响 |
+| [client/client.go](../client/client.go) | 微改 | ① 新增 `SendPluginCommand(...)` 发送 `PluginCommandRequest`；② 捕获 `*protocol.PluginCommand` 分发给 `c.vlan`（校验本频道归属）；③ 在 `ClientLeftEvent` / `ClientMovedEvent` / 重连 / `Close` 通知 `c.vlan` 清理或重播 `hello` |
+| [client/voice.go](../client/voice.go) | 微改 | 在 `handleVoicePacket` 进入 `v.HandleIncomingVoice` 前置 `c.vlan.TryConsumeWhisper(...)` 分流 |
+| `client/vlan.go` | 新增 | 封装启用/停用/状态查询/统计快照 API 与事件 |
+| `internal/ts3mock/` | 扩展 | 支持 `plugincmd -> notifyplugincmd` 路由与 `VoiceWhisper(NP=0)` 按 `ClientIds` 定向转发，支撑离线端到端测试 |
+| `cmd/ts3vlan/`（Phase 0–2 决策已确认） | 新增 | 独立实验入口（避免提前将实验 DTO 固化进 `service/` 契约，并严格遵守 `cmd/ts3cli` `TestCLIConsumesOnlyServicePackage` 门禁）；提供 `on|off|status|ping|bench|fwd ...` 子命令（Phase 3 增加 `tun` 开关） |
+
+> [!TIP]
+> 实验功能默认关闭（`Config.VLAN.Enabled == false`），未开启时 `handleVoicePacket` 仅多一次 `c.vlan != nil` 指针判断，**零热路径开销、零行为回归**。
+
+---
+
+## 5. 自建可控 TS3 小服部署与实验观测
+
+### 5.1 部署建议
+- 使用自建可控 TS3 服务端（可参考仓库已有联调基线 `3.13.7`），单独启动测试虚拟服或独立实验频道 `vlan-lab`（设密码隔离普通/官方客户端）。
+- 分别测试 `channel_codec_is_unencrypted=1`（验证内层 E2EE）与 `=0`（验证双层加密下 CPU 与包开销）。
+
+### 5.2 关键服务器参数与权限
+
+| 参数 / 权限 | 实验初始建议 | 目的 |
+| :--- | :--- | :--- |
+| `virtualserver_codec_encryption_mode` | `0`（PerChannel）与 `1`（ForcedOff）轮测 | 验证是否受外层语音加密状态影响 |
+| `virtualserver_antiflood_points_needed_plugin_block` | 先保持 `0`（默认 `150`）实测，必要时调至 `300` | 验证控制面能否兼容默认防刷屏阈值 |
+| `i_client_whisper_power` / `i_client_needed_whisper_power` | 实验组统一设为相同值（如 `50`） | 保证同频道实验节点可双向 `VoiceWhisper` |
+| `b_client_ignore_antiflood` | **默认不给普通实验账号授予** | 避免掩盖真实防刷屏行为 |
+| 宿主机 `nftables` / `iptables` UDP `9987` 限速 | 先放行观测，再阶梯测试 `100 / 200 / 400 pps` | 观测防火墙限速阈值下何时丢包 |
+
+### 5.3 实验观测指标
+- **服务端**：`ts3server` 进程 CPU/内存、日志告警（重点关注 `packet dropped because max packet cache size reached`）、UDP 收发 pps 与丢包计数、`serverconnectioninfo`。
+- **客户端**：`WVL1` 发/收包数、GCM 解密失败数、防重放丢弃数、分片超时数、限速丢弃数、RTT（P50/P95/P99）、单向吞吐、**同时持续说话时的语音主观听感与丢包/Jitter 变化**。
+
+---
+
+## 6. 分阶段开发与验收计划
+
+| 阶段 | 工期估算 | 交付内容 | 验收 / Go-No-Go 标准 |
+| :--- | :---: | :--- | :--- |
+| **Phase 0：黑盒协议探针** | 0.5–1 天 | `-tags=live` 探针直连自建服，验证 `plugincmd` 与 `VoiceWhisper(NP=0)` | **已通过（`GO_WHISPER`）**：2026-12-25 在自建服完成 4 轮实测（明文/加密频道各 2 轮），详见下文实测摘要 |
+| **Phase 1：核心包 + 离线全测** | 2–3 天 | `internal/vlan`（控制面/密码学/防重放/分片/限速/`WhisperDataPlane`）、`client/` 挂载、`internal/ts3mock` 扩展 | ① `CGO_ENABLED=0 go test -race ./internal/vlan/... ./client/...` 全绿；② 覆盖伪造 `invokeruid`、跨频道消息、重放、密钥轮换、`epoch` 错位、分片乱序/丢失超时、切频道销毁密钥、真语音+VLAN 并发零串音 |
+| **Phase 2：无驱动应用层 POC** | 1–2 天 | 独立 `cmd/ts3vlan`（不改动 `service/` 契约与 `cmd/ts3cli` 门禁），提供 `DataPing` 基准测试与**本地 TCP/UDP 端口转发**（`127.0.0.1:L -> peerVIP:R`） | 在自建服上 **2–4 台节点**实测：① 双向 Ping 与吞吐基准（对比 440B vs 1280B 分片）；② 同时开麦通话 ≥ 5 分钟无明显卡顿/爆音；③ 真实低速应用（如 SSH 或小型 UDP 联机协议）可用；④ 无防刷屏误杀、无服务端告警 |
+| **Phase 3：Windows L3 TUN** | 3–5 天 | 在 `windows && experimental_vlan` 下动态加载 `wintun.dll` 创建 L3 TUN、自动配 IP/MTU、TCP MSS Clamping、受控 UDP 局域网发现广播复制；补充管理员权限检测与退出清理路由 | 仅在 Phase 2 达标后启动；2–4 台 Windows 节点互相 `ping` 通虚拟 IP、跑通典型低速局域网联机发现与连接；断线/退出无残留路由或网卡；默认构建及 Android 编译边界不受影响 |
+| **Phase 4：评估与演进决策** | 0.5 天 | 汇总真实指标报告，执行 Go / No-Go | 达标则保持实验特性继续打磨；不达标则保留 `internal/vlan` 控制面与 `DataPlane` 接口，新增 `relayDataPlane` 切至独立轻量 UDP/QUIC 中继 |
+
+### 6.1 Phase 0 实测摘要（2026-12-25，4 轮：明文与加密各 2 轮）
+
+| 探测项 | 明文频道（`encrypted=false`，2 轮） | 加密频道（`encrypted=true`，2 轮） | 设计印证 |
+| :--- | :--- | :--- | :--- |
+| `plugincmd`（256–1200 B，`Client(2)`/`CurrentChannel(0)`） | 16/16 精确，`13.2–28.3 ms` | 16/16 精确，`13.1–17.1 ms` | `CurrentChannel(0)` **4/4 确认发送端自回显**，Phase 1 必须过滤自回环 |
+| `plugincmd` 突发 `8×1024 B` | 16/16 成功，`flood524=0`（`103–108 ms`） | 16/16 成功，`flood524=0`（`112–113 ms`） | 默认防刷屏可兼容，仍保留控制面令牌桶与 `524` 退避 |
+| `VoiceWhisper(NP=0)` `480 B`（含 `0x00`/`0xFF`/`\n`/`\r`/`\`） | `40/40` 精确，`Corr=0`，`EOS=0` | `40/40` 精确，`Corr=0`，`EOS=0`，`EncRx=40` | 双层加密（AES-128-EAX + `WVL1`）无损透传 |
+| `26 B` 最小帧 | `10/10` 精确，`EOS=0` | `8/10` 精确，`Corr=0`，`EOS=0`（1 轮微抖动丢 2 包） | 不会误触发空帧 EOS；探针判定已将少量 UDP 丢包改为 WARN |
+| `Codec` 矩阵（`4,5` vs `6,254,255`） | `4/5` 100% PASS；`6/254/255` 100% DROPPED | `4/5` 100% PASS；`6/254/255` 100% DROPPED | 禁止使用自定义 `Codec`，固定沿用频道合法 `4/5` + `WVL1` 魔数/GCM 隔离 |
+| `50 / 100 / 250 / 500 pps`（`480 B`） | 丢包 `1.3–2.6% / 0.0–0.3% / 0.0–0.4% / 0.1–0.3%`，最高 `~234 KB/s` | 丢包 `0.7–1.3% / 0.0% / 0.1–0.4% / 0.8–2.0%`，最高 `~230–233 KB/s`，`GapMs` 最大 `90.8 ms` | `60 pps` / `32 KB/s` 默认限速裕量充足；`440 B` 不分片 MTU、`250 ms` 重组超时与 64-bit 防重放滑窗合理 |
+| 控制面健康与保活（每档后） | `PingAft=11.0–13.5 ms`，8/8 `Health=OK` | `PingAft=12.4–13.5 ms`，8/8 `Health=OK` | 500 pps 期间主信道与 Ping 均无明显劣化 |
+
+---
+
+## 7. 安全与风险清单
+
+1. **防误发污染官方客户端**：未完成 `hello`/`hello_ack` 握手且不在当前频道白名单内的 `ClientId`，严禁加入 `VoiceWhisper` 目标列表。
+2. **防反射/放大攻击**：实验期硬限制 `maxNodes = 4`（单包广播 `M <= 3`）；禁止转发非本虚拟子网或非白名单端口的广播包。
+3. **密钥生命周期**：每次启用 VLAN 生成全新临时 X25519 密钥对，绝不落盘；断线、切频道或收到 `leave` 时立即清零内存中的对端密钥与会话状态。
+4. **Windows TUN 权责与清理**：运行 Windows TUN 需管理员权限及可信来源的 `wintun.dll`（校验哈希，不随未签名来源自动下载）；进程异常/正常退出时均需清理会话与路由。
+5. **凭据与测试 hygiene**：自建服务器地址、密码、测试账号仅通过环境变量注入（沿用仓库 `live_test` 约定），不硬编码提交。

@@ -1,0 +1,1431 @@
+//go:build !android && !ios
+
+package vlan
+
+import (
+	"context"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"ts3client/protocol"
+	vproto "ts3client/voice/protocol"
+)
+
+var (
+	// ErrDisabled is returned when attempting VLAN TX while disabled.
+	ErrDisabled = errors.New("vlan: disabled")
+	// ErrPeerNotFound is returned when targeting a client not in the current-channel VLAN whitelist.
+	ErrPeerNotFound = errors.New("vlan: peer not found or not established")
+	// ErrNodeLimitReached is returned when MaxNodes prevents admitting another peer.
+	ErrNodeLimitReached = errors.New("vlan: node limit reached")
+	// ErrRateLimited is returned when global/per-peer token bucket or voice yield drops a packet.
+	ErrRateLimited = errors.New("vlan: dropped by rate limiter")
+	// ErrVoiceYield is returned when outgoing VLAN traffic yields to active local speech.
+	ErrVoiceYield = errors.New("vlan: yielded to local voice")
+	// ErrControlRateLimited is returned when the plugincmd control bucket is exhausted.
+	ErrControlRateLimited = errors.New("vlan: control message rate limited")
+)
+
+// Config configures the experimental VLAN Manager.
+type Config struct {
+	Enabled            bool
+	MaxNodes           int
+	MTU                int
+	AllowFrag          bool
+	GlobalPPS          float64
+	GlobalBytesPerSec  float64
+	PerPeerPPS         float64
+	PerPeerBytesPerSec float64
+	ControlRate        float64
+	ControlBurst       int
+	YieldToVoice       bool
+	EpochGrace         time.Duration
+	ReassemblyTimeout  time.Duration
+	RekeyInterval      time.Duration
+	OnPayload          func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)
+	OnDataPong         func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	OnLog              func(format string, args ...any)
+}
+
+func (c *Config) applyDefaults() {
+	if c.MaxNodes <= 0 {
+		c.MaxNodes = DefaultMaxNodes
+	}
+	if c.MaxNodes > HardMaxNodes {
+		c.MaxNodes = HardMaxNodes
+	}
+	if c.MTU <= 0 {
+		c.MTU = DefaultMTU
+	}
+	if c.GlobalPPS <= 0 {
+		c.GlobalPPS = 60
+	}
+	if c.GlobalBytesPerSec <= 0 {
+		c.GlobalBytesPerSec = 32 * 1024
+	}
+	if c.PerPeerPPS <= 0 {
+		c.PerPeerPPS = c.GlobalPPS
+	}
+	if c.PerPeerBytesPerSec <= 0 {
+		c.PerPeerBytesPerSec = c.GlobalBytesPerSec
+	}
+	if c.ControlRate <= 0 {
+		c.ControlRate = 4
+	}
+	if c.ControlBurst <= 0 {
+		c.ControlBurst = 8
+	}
+	if c.EpochGrace <= 0 {
+		c.EpochGrace = DefaultEpochGrace
+	}
+	if c.ReassemblyTimeout <= 0 {
+		c.ReassemblyTimeout = DefaultReassemblyTimeout
+	}
+	if c.RekeyInterval <= 0 {
+		c.RekeyInterval = DefaultRekeyInterval
+	}
+}
+
+// Host supplies the minimal TS3 session hooks required by Manager (decoupled from ts3client/client).
+type Host interface {
+	OwnClientID() protocol.ClientId
+	OwnUID() protocol.Uid
+	CurrentChannelID() protocol.ChannelId
+	CurrentChannelCodec() protocol.Codec
+	IsCurrentChannelVoiceEncrypted() bool
+	PeerInCurrentChannel(clientID protocol.ClientId) (protocol.Uid, bool)
+	IsLocalSpeaking() bool
+	SendPluginCmd(ctx context.Context, name, data string, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error
+}
+
+// PluginCommandInput carries an incoming notifyplugincmd event into Manager.
+type PluginCommandInput struct {
+	Name        string
+	Data        string
+	InvokerID   *protocol.ClientId
+	InvokerName *string
+	InvokerUID  *protocol.Uid
+	ReceivedAt  time.Time
+}
+
+// PeerSnapshot is an immutable view of a whitelisted peer.
+type PeerSnapshot struct {
+	ClientID    protocol.ClientId `json:"clientId"`
+	UID         protocol.Uid      `json:"uid"`
+	VIP         string            `json:"vip"`
+	Established bool              `json:"established"`
+	Epoch       uint32            `json:"epoch"`
+	HasGroupKey bool              `json:"hasGroupKey"`
+	MTU         int               `json:"mtu"`
+	Frag        bool              `json:"frag"`
+	LastSeen    time.Time         `json:"lastSeen"`
+}
+
+// Stats holds VLAN runtime diagnostics and security counters.
+type Stats struct {
+	Enabled             bool           `json:"enabled"`
+	ChannelID           uint64         `json:"channelId"`
+	OwnVIP              string         `json:"ownVip,omitempty"`
+	OwnEpoch            uint32         `json:"ownEpoch"`
+	MTU                 int            `json:"mtu"`
+	Peers               []PeerSnapshot `json:"peers,omitempty"`
+	TXPackets           uint64         `json:"txPackets"`
+	TXBytes             uint64         `json:"txBytes"`
+	RXPackets           uint64         `json:"rxPackets"`
+	RXBytes             uint64         `json:"rxBytes"`
+	DecryptErrors       uint64         `json:"decryptErrors"`
+	ReplayDrops         uint64         `json:"replayDrops"`
+	MalformedFrames     uint64         `json:"malformedFrames"`
+	FragTimeouts        uint64         `json:"fragTimeouts"`
+	FragErrors          uint64         `json:"fragErrors"`
+	DroppedRateLimit    uint64         `json:"droppedRateLimit"`
+	DroppedVoiceYield   uint64         `json:"droppedVoiceYield"`
+	DroppedInvalidCtrl  uint64         `json:"droppedInvalidCtrl"`
+	DroppedSelfLoop     uint64         `json:"droppedSelfLoop"`
+	DroppedCrossChannel uint64         `json:"droppedCrossChannel"`
+	DroppedNodeLimit    uint64         `json:"droppedNodeLimit"`
+	CtrlFlood524        uint64         `json:"ctrlFlood524"`
+	CtrlRateDrops       uint64         `json:"ctrlRateDrops"`
+	RekeyCount          uint64         `json:"rekeyCount"`
+}
+
+type peerState struct {
+	clientID protocol.ClientId
+	uid      protocol.Uid
+	sid      string
+	pubKey   [PublicKeySize]byte
+	vip      netip.Addr
+	mtu      int
+	frag     bool
+	lastSeen time.Time
+
+	curPair       *PairKeys
+	prevPair      *PairKeys
+	prevPairUntil time.Time
+
+	curGroupRX       *GroupKeyState
+	prevGroupRX      *GroupKeyState
+	prevGroupRXUntil time.Time
+
+	sentGroupEpoch uint32
+	wrapSeq        uint32
+	reassembler    *Reassembler
+}
+
+func (p *peerState) zero() {
+	if p == nil {
+		return
+	}
+	clear(p.pubKey[:])
+	if p.curPair != nil {
+		p.curPair.Zero()
+		p.curPair = nil
+	}
+	if p.prevPair != nil {
+		p.prevPair.Zero()
+		p.prevPair = nil
+	}
+	if p.curGroupRX != nil {
+		p.curGroupRX.Zero()
+		p.curGroupRX = nil
+	}
+	if p.prevGroupRX != nil {
+		p.prevGroupRX.Zero()
+		p.prevGroupRX = nil
+	}
+	if p.reassembler != nil {
+		p.reassembler.Reset()
+	}
+}
+
+// Manager implements the FEAT-029 control plane, E2EE session state, replay protection,
+// fragmentation, rate limiting, and VoiceWhisper(NP=0) pre-dispatch.
+type Manager struct {
+	cfg     Config
+	host    Host
+	dp      DataPlane
+	limiter *TrafficLimiter
+	nowFn   func() time.Time
+
+	enabled atomic.Bool
+
+	mu              sync.Mutex
+	channelID       protocol.ChannelId
+	sid             string
+	ownKP           *EphemeralKeyPair
+	ownVIP          netip.Addr
+	ownEpoch        uint32
+	ownGroupTX      *GroupKeyState
+	epochStartedAt  time.Time
+	msgIDSeq        uint16
+	pingSeq         uint32
+	peers           map[protocol.ClientId]*peerState
+	stats           Stats
+}
+
+// NewManager creates a disabled VLAN Manager ready to be enabled via Enable(ctx).
+func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
+	cfg.applyDefaults()
+	now := time.Now()
+	return &Manager{
+		cfg:     cfg,
+		host:    host,
+		dp:      dp,
+		limiter: NewTrafficLimiter(LimiterConfig{
+			ControlRate:        cfg.ControlRate,
+			ControlBurst:       cfg.ControlBurst,
+			GlobalPPS:          cfg.GlobalPPS,
+			GlobalBytesPerSec:  cfg.GlobalBytesPerSec,
+			PerPeerPPS:         cfg.PerPeerPPS,
+			PerPeerBytesPerSec: cfg.PerPeerBytesPerSec,
+		}, now),
+		nowFn: time.Now,
+		peers: make(map[protocol.ClientId]*peerState),
+	}
+}
+
+func (m *Manager) logf(format string, args ...any) {
+	if m.cfg.OnLog != nil {
+		m.cfg.OnLog(format, args...)
+	}
+}
+
+func randomSID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (m *Manager) resetSessionLocked(cid protocol.ChannelId) error {
+	for id, p := range m.peers {
+		p.zero()
+		delete(m.peers, id)
+	}
+	m.limiter.ResetPeers()
+	if m.ownKP != nil {
+		m.ownKP.Zero()
+		m.ownKP = nil
+	}
+	if m.ownGroupTX != nil {
+		m.ownGroupTX.Zero()
+		m.ownGroupTX = nil
+	}
+
+	kp, err := GenerateKeyPair()
+	if err != nil {
+		return err
+	}
+	gkRaw, err := RandomGroupKey()
+	if err != nil {
+		kp.Zero()
+		return err
+	}
+	gk, err := NewGroupKeyState(1, gkRaw)
+	clear(gkRaw[:])
+	if err != nil {
+		kp.Zero()
+		return err
+	}
+
+	m.channelID = cid
+	m.sid = randomSID()
+	m.ownKP = kp
+	m.ownEpoch = 1
+	m.ownGroupTX = gk
+	m.epochStartedAt = m.nowFn()
+	m.ownVIP = DeriveInitialVIP(cid, m.host.OwnUID())
+	return nil
+}
+
+func (m *Manager) clearAllLocked() {
+	for id, p := range m.peers {
+		p.zero()
+		delete(m.peers, id)
+	}
+	m.limiter.ResetPeers()
+	if m.ownKP != nil {
+		m.ownKP.Zero()
+		m.ownKP = nil
+	}
+	if m.ownGroupTX != nil {
+		m.ownGroupTX.Zero()
+		m.ownGroupTX = nil
+	}
+	m.channelID = 0
+	m.sid = ""
+	m.ownVIP = netip.Addr{}
+	m.ownEpoch = 0
+}
+
+// Enable starts a new ephemeral VLAN session in the current channel and broadcasts hello.
+func (m *Manager) Enable(ctx context.Context) error {
+	if m.host == nil || m.dp == nil {
+		return errors.New("vlan: host and dataplane are required")
+	}
+	cid := m.host.CurrentChannelID()
+	if m.host.OwnClientID() == 0 || m.host.OwnUID() == "" || cid == 0 {
+		return errors.New("vlan: client not connected or missing channel/UID")
+	}
+
+	m.mu.Lock()
+	if err := m.resetSessionLocked(cid); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	hello := m.makeHelloLocked()
+	m.enabled.Store(true)
+	m.mu.Unlock()
+
+	return m.sendControl(ctx, hello, protocol.PluginTargetModeCurrentChannel, nil)
+}
+
+// Disable broadcasts leave (best-effort) and immediately wipes all keys, whitelist, and buffers.
+func (m *Manager) Disable(ctx context.Context) error {
+	m.mu.Lock()
+	wasEnabled := m.enabled.Swap(false)
+	sid := m.sid
+	m.clearAllLocked()
+	m.mu.Unlock()
+
+	if !wasEnabled || m.host == nil || sid == "" {
+		return nil
+	}
+	leaveMsg := ControlMessage{Op: OpLeave, SID: sid, TS: m.nowFn().UnixMilli()}
+	return m.sendControl(ctx, leaveMsg, protocol.PluginTargetModeCurrentChannel, nil)
+}
+
+// Enabled reports whether VLAN is currently active.
+func (m *Manager) Enabled() bool {
+	return m.enabled.Load()
+}
+
+// OnPeerLeft immediately wipes the peer's whitelist entry, keys, replay state, and fragment buffer.
+func (m *Manager) OnPeerLeft(clientID protocol.ClientId) {
+	m.mu.Lock()
+	if p, ok := m.peers[clientID]; ok {
+		p.zero()
+		delete(m.peers, clientID)
+		m.limiter.RemovePeer(clientID)
+	}
+	m.mu.Unlock()
+}
+
+// OnOwnChannelChanged wipes all peer keys and re-initializes ephemeral session state for newCID.
+// When still enabled and newCID != 0, it broadcasts a fresh hello on the new channel.
+func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.ChannelId) error {
+	m.mu.Lock()
+	if !m.enabled.Load() {
+		m.mu.Unlock()
+		return nil
+	}
+	if newCID == 0 {
+		m.clearAllLocked()
+		m.mu.Unlock()
+		return nil
+	}
+	if newCID == m.channelID {
+		m.mu.Unlock()
+		return nil
+	}
+	if err := m.resetSessionLocked(newCID); err != nil {
+		m.enabled.Store(false)
+		m.clearAllLocked()
+		m.mu.Unlock()
+		return err
+	}
+	hello := m.makeHelloLocked()
+	m.mu.Unlock()
+
+	return m.sendControl(ctx, hello, protocol.PluginTargetModeCurrentChannel, nil)
+}
+
+// OnDisconnected wipes all ephemeral state and disables active VLAN relay.
+func (m *Manager) OnDisconnected() {
+	m.mu.Lock()
+	m.enabled.Store(false)
+	m.clearAllLocked()
+	m.mu.Unlock()
+}
+
+func (m *Manager) makeHelloLocked() ControlMessage {
+	pub := m.ownKP.PublicBytes()
+	return ControlMessage{
+		Op:    OpHello,
+		SID:   m.sid,
+		EPK:   EncodeKeyB64(pub[:]),
+		VIP:   m.ownVIP.String(),
+		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+		Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
+		Epoch: m.ownEpoch,
+		TS:    m.nowFn().UnixMilli(),
+	}
+}
+
+func (m *Manager) sendControl(ctx context.Context, msg ControlMessage, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {
+	if m.host == nil {
+		return ErrDisabled
+	}
+	raw, err := EncodeControlMessage(msg)
+	if err != nil {
+		return err
+	}
+	if !m.limiter.AllowControl(m.nowFn()) {
+		m.mu.Lock()
+		m.stats.CtrlRateDrops++
+		m.mu.Unlock()
+		return ErrControlRateLimited
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		err = m.host.SendPluginCmd(ctx, PluginName, raw, target, targetClientID)
+		if err == nil {
+			return nil
+		}
+		var tsErr *protocol.TS3Error
+		if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrClientIsFlooding {
+			m.mu.Lock()
+			m.stats.CtrlFlood524++
+			m.mu.Unlock()
+			retry := 1500 * time.Millisecond
+			if d, ok := tsErr.FloodRetryAfter(); ok && d > 0 {
+				retry = d
+			}
+			if retry > 3*time.Second {
+				retry = 3 * time.Second
+			}
+			if attempt < 2 {
+				t := time.NewTimer(retry)
+				select {
+				case <-t.C:
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				}
+				continue
+			}
+		}
+		return err
+	}
+	return err
+}
+
+// HandlePluginCommand processes an incoming notifyplugincmd with strict identity, self-loop, and channel checks.
+func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput) {
+	if !m.enabled.Load() || in.Name != PluginName {
+		return
+	}
+	if in.InvokerID == nil || in.InvokerUID == nil || *in.InvokerID == 0 || *in.InvokerUID == "" {
+		m.mu.Lock()
+		m.stats.DroppedInvalidCtrl++
+		m.mu.Unlock()
+		return
+	}
+	invID := *in.InvokerID
+	invUID := *in.InvokerUID
+
+	// Mandatory self-loop guard (verified by Phase 0: CurrentChannel(0) always echoes to sender).
+	if invID == m.host.OwnClientID() || invUID == m.host.OwnUID() {
+		m.mu.Lock()
+		m.stats.DroppedSelfLoop++
+		m.mu.Unlock()
+		return
+	}
+
+	// Cross-channel & UID spoofing guard against synchronized Book membership.
+	bookUID, inChan := m.host.PeerInCurrentChannel(invID)
+	if !inChan || bookUID != invUID {
+		m.mu.Lock()
+		m.stats.DroppedCrossChannel++
+		m.mu.Unlock()
+		return
+	}
+
+	msg, err := DecodeControlMessage(in.Data)
+	if err != nil {
+		m.mu.Lock()
+		m.stats.DroppedInvalidCtrl++
+		m.mu.Unlock()
+		return
+	}
+
+	now := in.ReceivedAt
+	if now.IsZero() {
+		now = m.nowFn()
+	}
+
+	var replies []func()
+	m.mu.Lock()
+	if !m.enabled.Load() || m.ownKP == nil || m.ownGroupTX == nil {
+		m.mu.Unlock()
+		return
+	}
+	switch msg.Op {
+	case OpHello:
+		replies = m.handleHelloLocked(ctx, invID, invUID, msg, now)
+	case OpHelloAck:
+		replies = m.handleHelloAckLocked(ctx, invID, invUID, msg, now)
+	case OpIPConflict:
+		m.handleIPConflictLocked(invID, invUID, msg)
+	case OpRekey:
+		replies = m.handleRekeyLocked(ctx, invID, invUID, msg, now)
+	case OpLeave:
+		if p, ok := m.peers[invID]; ok && (msg.SID == "" || msg.SID == p.sid) {
+			p.zero()
+			delete(m.peers, invID)
+			m.limiter.RemovePeer(invID)
+		}
+	case OpPing:
+		// Control-plane keepalive; update lastSeen if already whitelisted.
+		if p, ok := m.peers[invID]; ok {
+			p.lastSeen = now
+		}
+	default:
+		m.stats.DroppedInvalidCtrl++
+	}
+	m.mu.Unlock()
+
+	for _, fn := range replies {
+		fn()
+	}
+}
+
+func (m *Manager) getOrCreatePeerLocked(invID protocol.ClientId, invUID protocol.Uid, now time.Time) (*peerState, bool) {
+	if p, ok := m.peers[invID]; ok {
+		if p.uid != invUID {
+			p.zero()
+			delete(m.peers, invID)
+			m.limiter.RemovePeer(invID)
+		} else {
+			p.lastSeen = now
+			return p, true
+		}
+	}
+	if len(m.peers) >= m.cfg.MaxNodes-1 {
+		m.stats.DroppedNodeLimit++
+		m.logf("[vlan] rejected peer %d: maxNodes=%d reached", invID, m.cfg.MaxNodes)
+		return nil, false
+	}
+	p := &peerState{
+		clientID:    invID,
+		uid:         invUID,
+		lastSeen:    now,
+		reassembler: NewReassembler(m.cfg.ReassemblyTimeout, MaxInFlightPerPeer),
+	}
+	m.peers[invID] = p
+	return p, true
+}
+
+func (m *Manager) installPairEpochLocked(p *peerState, pub []byte, epoch uint32, now time.Time) error {
+	if epoch == 0 {
+		epoch = 1
+	}
+	if p.curPair != nil && p.curPair.Epoch == epoch && pubMatches(p.pubKey, pub) {
+		return nil
+	}
+	pk, err := DerivePairKeys(m.ownKP, pub, m.channelID, epoch, m.host.OwnUID(), p.uid)
+	if err != nil {
+		return err
+	}
+	if p.curPair != nil {
+		if p.prevPair != nil {
+			p.prevPair.Zero()
+		}
+		p.prevPair = p.curPair
+		p.prevPairUntil = now.Add(m.cfg.EpochGrace)
+	}
+	p.curPair = pk
+	copy(p.pubKey[:], pub)
+	return nil
+}
+
+func pubMatches(a [PublicKeySize]byte, b []byte) bool {
+	if len(b) != PublicKeySize {
+		return false
+	}
+	for i := 0; i < PublicKeySize; i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) installGroupRXLocked(p *peerState, envB64 string, epoch uint32, now time.Time) error {
+	if envB64 == "" || p.curPair == nil {
+		return nil
+	}
+	envBytes, err := DecodeKeyB64(envB64)
+	if err != nil {
+		return err
+	}
+	// Try current pair key first, then previous pair within grace window if needed.
+	pairForEnv := p.curPair
+	if pairForEnv.Epoch != epoch {
+		if p.prevPair != nil && !now.After(p.prevPairUntil) && p.prevPair.Epoch == epoch {
+			pairForEnv = p.prevPair
+		} else {
+			return ErrDecryptFailed
+		}
+	}
+	rawGK, err := OpenGroupKey(pairForEnv, envBytes, m.channelID, p.uid, m.host.OwnUID())
+	if err != nil {
+		return err
+	}
+	defer clear(rawGK[:])
+	gs, err := NewGroupKeyState(epoch, rawGK)
+	if err != nil {
+		return err
+	}
+	if p.curGroupRX != nil && p.curGroupRX.Epoch != epoch {
+		if p.prevGroupRX != nil {
+			p.prevGroupRX.Zero()
+		}
+		p.prevGroupRX = p.curGroupRX
+		p.prevGroupRXUntil = now.Add(m.cfg.EpochGrace)
+	} else if p.curGroupRX != nil {
+		p.curGroupRX.Zero()
+	}
+	p.curGroupRX = gs
+	return nil
+}
+
+func (m *Manager) arbitrateVIPLocked(peer *peerState, peerVIP netip.Addr) *ControlMessage {
+	if !peerVIP.IsValid() || !peerVIP.Is4() {
+		return nil
+	}
+	peer.vip = peerVIP
+	if m.ownVIP != peerVIP {
+		return nil
+	}
+	// Lexicographically lower UID keeps the disputed IP; loser picks the next free host.
+	if CompareUIDPriority(m.host.OwnUID(), peer.uid) < 0 {
+		return nil
+	}
+	oldVIP := m.ownVIP
+	m.ownVIP = m.pickFreeVIPLocked(oldVIP)
+	conflict := ControlMessage{
+		Op:     OpIPConflict,
+		SID:    m.sid,
+		VIP:    oldVIP.String(),
+		Prio:   string(peer.uid),
+		NewVIP: m.ownVIP.String(),
+		TS:     m.nowFn().UnixMilli(),
+	}
+	return &conflict
+}
+
+func (m *Manager) pickFreeVIPLocked(start netip.Addr) netip.Addr {
+	used := make(map[netip.Addr]struct{}, len(m.peers))
+	for _, p := range m.peers {
+		if p.vip.IsValid() {
+			used[p.vip] = struct{}{}
+		}
+	}
+	cand := NextVIP(start)
+	for i := 0; i < 253; i++ {
+		if _, taken := used[cand]; !taken {
+			return cand
+		}
+		cand = NextVIP(cand)
+	}
+	return cand
+}
+
+func (m *Manager) buildSealedGroupEnvLocked(p *peerState) (string, error) {
+	if p.curPair == nil || m.ownGroupTX == nil {
+		return "", errors.New("vlan: keys not initialized")
+	}
+	p.wrapSeq++
+	env, err := SealGroupKey(p.curPair, m.ownGroupTX.raw, m.channelID, m.host.OwnUID(), p.uid, p.wrapSeq)
+	if err != nil {
+		return "", err
+	}
+	return EncodeKeyB64(env), nil
+}
+
+func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	pub, err := DecodeKeyB64(msg.EPK)
+	if err != nil || len(pub) != PublicKeySize {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	peerVIP, err := netip.ParseAddr(msg.VIP)
+	if err != nil || !peerVIP.Is4() {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	p, ok := m.getOrCreatePeerLocked(invID, invUID, now)
+	if !ok {
+		return nil
+	}
+	p.sid = msg.SID
+	if msg.Cap != nil {
+		p.mtu = msg.Cap.MTU
+		p.frag = msg.Cap.Frag
+	}
+	epoch := msg.Epoch
+	if epoch == 0 {
+		epoch = 1
+	}
+	if err := m.installPairEpochLocked(p, pub, epoch, now); err != nil {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+
+	var replies []func()
+	if conflict := m.arbitrateVIPLocked(p, peerVIP); conflict != nil {
+		cMsg := *conflict
+		replies = append(replies, func() {
+			_ = m.sendControl(ctx, cMsg, protocol.PluginTargetModeCurrentChannel, nil)
+		})
+	}
+
+	// Seal own group key for peer under the derived pairwise key.
+	// When m.ownEpoch != p.curPair.Epoch, send using p.curPair.Epoch so the envelope epoch matches PairKeys.
+	gkEnv, err := m.buildSealedGroupEnvLocked(p)
+	if err != nil {
+		return replies
+	}
+	p.sentGroupEpoch = p.curPair.Epoch
+	ownPub := m.ownKP.PublicBytes()
+	ack := ControlMessage{
+		Op:    OpHelloAck,
+		SID:   m.sid,
+		EPK:   EncodeKeyB64(ownPub[:]),
+		VIP:   m.ownVIP.String(),
+		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+		Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
+		Epoch: p.curPair.Epoch,
+		GKEnv: gkEnv,
+		TS:    now.UnixMilli(),
+	}
+	targetID := invID
+	replies = append(replies, func() {
+		_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
+	})
+	return replies
+}
+
+func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	pub, err := DecodeKeyB64(msg.EPK)
+	if err != nil || len(pub) != PublicKeySize {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	peerVIP, err := netip.ParseAddr(msg.VIP)
+	if err != nil || !peerVIP.Is4() {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	p, ok := m.getOrCreatePeerLocked(invID, invUID, now)
+	if !ok {
+		return nil
+	}
+	if msg.SID != "" {
+		p.sid = msg.SID
+	}
+	if msg.Cap != nil {
+		p.mtu = msg.Cap.MTU
+		p.frag = msg.Cap.Frag
+	}
+	epoch := msg.Epoch
+	if epoch == 0 {
+		epoch = 1
+	}
+	// Reject stale epochs below current established epoch.
+	if p.curPair != nil && epoch < p.curPair.Epoch {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	if err := m.installPairEpochLocked(p, pub, epoch, now); err != nil {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	if err := m.installGroupRXLocked(p, msg.GKEnv, epoch, now); err != nil {
+		m.stats.DecryptErrors++
+		if p.curGroupRX == nil && p.prevPair == nil {
+			p.zero()
+			delete(m.peers, invID)
+		}
+		return nil
+	}
+
+	var replies []func()
+	if conflict := m.arbitrateVIPLocked(p, peerVIP); conflict != nil {
+		cMsg := *conflict
+		replies = append(replies, func() {
+			_ = m.sendControl(ctx, cMsg, protocol.PluginTargetModeCurrentChannel, nil)
+		})
+	}
+	// Reply with our own sealed group key once if not yet sent for this epoch (no ping-pong loop).
+	if p.sentGroupEpoch < p.curPair.Epoch {
+		if gkEnv, err := m.buildSealedGroupEnvLocked(p); err == nil {
+			p.sentGroupEpoch = p.curPair.Epoch
+			ownPub := m.ownKP.PublicBytes()
+			ack := ControlMessage{
+				Op:    OpHelloAck,
+				SID:   m.sid,
+				EPK:   EncodeKeyB64(ownPub[:]),
+				VIP:   m.ownVIP.String(),
+				Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+				Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
+				Epoch: p.curPair.Epoch,
+				GKEnv: gkEnv,
+				TS:    now.UnixMilli(),
+			}
+			targetID := invID
+			replies = append(replies, func() {
+				_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
+			})
+		}
+	}
+	return replies
+}
+
+func (m *Manager) handleIPConflictLocked(invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage) {
+	p, ok := m.peers[invID]
+	if !ok || p.uid != invUID {
+		return
+	}
+	if newVIP, err := netip.ParseAddr(msg.NewVIP); err == nil && newVIP.Is4() {
+		p.vip = newVIP
+	}
+	if disputed, err := netip.ParseAddr(msg.VIP); err == nil && disputed == m.ownVIP {
+		if CompareUIDPriority(m.host.OwnUID(), invUID) > 0 {
+			m.ownVIP = m.pickFreeVIPLocked(m.ownVIP)
+		}
+	}
+}
+
+func (m *Manager) handleRekeyLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	p, ok := m.peers[invID]
+	if !ok || p.uid != invUID || p.curPair == nil {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	if msg.Epoch == 0 || msg.Epoch < p.curPair.Epoch || (msg.Epoch == p.curPair.Epoch && p.curGroupRX != nil && p.curGroupRX.Epoch == msg.Epoch) {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	pub, err := DecodeKeyB64(msg.EPK)
+	if err != nil || len(pub) != PublicKeySize {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	if err := m.installPairEpochLocked(p, pub, msg.Epoch, now); err != nil {
+		m.stats.DroppedInvalidCtrl++
+		return nil
+	}
+	if err := m.installGroupRXLocked(p, msg.GKEnv, msg.Epoch, now); err != nil {
+		m.stats.DecryptErrors++
+		return nil
+	}
+
+	// Keep our own group key synced to the new epoch once if we haven't sent it yet.
+	if p.sentGroupEpoch >= msg.Epoch {
+		return nil
+	}
+	gkEnv, err := m.buildSealedGroupEnvLocked(p)
+	if err != nil {
+		return nil
+	}
+	p.sentGroupEpoch = msg.Epoch
+	ownPub := m.ownKP.PublicBytes()
+	reply := ControlMessage{
+		Op:    OpRekey,
+		SID:   m.sid,
+		EPK:   EncodeKeyB64(ownPub[:]),
+		Epoch: msg.Epoch,
+		GKEnv: gkEnv,
+		TS:    now.UnixMilli(),
+	}
+	targetID := invID
+	return []func(){
+		func() {
+			_ = m.sendControl(ctx, reply, protocol.PluginTargetModeClient, &targetID)
+		},
+	}
+}
+
+// RekeyAll rotates to the next epoch, preserves previous RX keys for EpochGrace, and notifies all peers.
+func (m *Manager) RekeyAll(ctx context.Context) error {
+	type sendJob struct {
+		target protocol.ClientId
+		msg    ControlMessage
+	}
+
+	m.mu.Lock()
+	if !m.enabled.Load() || m.ownKP == nil {
+		m.mu.Unlock()
+		return ErrDisabled
+	}
+	now := m.nowFn()
+	nextEpoch := m.ownEpoch + 1
+	gkRaw, err := RandomGroupKey()
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	newGK, err := NewGroupKeyState(nextEpoch, gkRaw)
+	clear(gkRaw[:])
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if m.ownGroupTX != nil {
+		m.ownGroupTX.Zero()
+	}
+	m.ownEpoch = nextEpoch
+	m.ownGroupTX = newGK
+	m.epochStartedAt = now
+	m.stats.RekeyCount++
+
+	ownPub := m.ownKP.PublicBytes()
+	ownPubB64 := EncodeKeyB64(ownPub[:])
+
+	var jobs []sendJob
+	for id, p := range m.peers {
+		if p.curPair == nil {
+			continue
+		}
+		if err := m.installPairEpochLocked(p, p.pubKey[:], nextEpoch, now); err != nil {
+			continue
+		}
+		gkEnv, err := m.buildSealedGroupEnvLocked(p)
+		if err != nil {
+			continue
+		}
+		p.sentGroupEpoch = nextEpoch
+		jobs = append(jobs, sendJob{
+			target: id,
+			msg: ControlMessage{
+				Op:    OpRekey,
+				SID:   m.sid,
+				EPK:   ownPubB64,
+				Epoch: nextEpoch,
+				GKEnv: gkEnv,
+				TS:    now.UnixMilli(),
+			},
+		})
+	}
+	m.mu.Unlock()
+
+	var firstErr error
+	for _, j := range jobs {
+		tgt := j.target
+		if err := m.sendControl(ctx, j.msg, protocol.PluginTargetModeClient, &tgt); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// NeedsRekey reports whether time-based or sequence-based rotation threshold has been reached.
+func (m *Manager) NeedsRekey() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled.Load() {
+		return false
+	}
+	if !m.epochStartedAt.IsZero() && m.nowFn().Sub(m.epochStartedAt) >= m.cfg.RekeyInterval {
+		return true
+	}
+	if m.ownGroupTX != nil && m.ownGroupTX.txSeq >= RekeySeqThreshold {
+		return true
+	}
+	for _, p := range m.peers {
+		if p.curPair != nil && p.curPair.txReplay >= RekeySeqThreshold {
+			return true
+		}
+	}
+	return false
+}
+
+// IsWhitelistedWhisper reports whether an S2C VoiceWhisper payload belongs to an active whitelisted VLAN peer.
+// Safe for transport stats classification (zero allocation).
+func (m *Manager) IsWhitelistedWhisper(s2cPayload []byte) bool {
+	if !m.enabled.Load() {
+		return false
+	}
+	if len(s2cPayload) < vproto.S2CVoiceHeaderSize+MinFrameSize {
+		return false
+	}
+	data := s2cPayload[vproto.S2CVoiceHeaderSize:]
+	if !IsWVL1Data(data) {
+		return false
+	}
+	fromID := protocol.ClientId(binary.BigEndian.Uint16(s2cPayload[2:4]))
+	m.mu.Lock()
+	_, ok := m.peers[fromID]
+	m.mu.Unlock()
+	return ok
+}
+
+// TryConsumeWhisper inspects an S2C VoiceWhisper payload before voice.Engine touches it.
+// Returns true when the packet is consumed (valid WVL1 or malformed/spoofed WVL1 from a whitelisted peer).
+// Non-WVL1 or non-whitelisted packets return false untouched.
+func (m *Manager) TryConsumeWhisper(s2cPayload []byte, receivedAt time.Time) bool {
+	if !m.enabled.Load() {
+		return false
+	}
+	if len(s2cPayload) < vproto.S2CVoiceHeaderSize+MinFrameSize {
+		return false
+	}
+	data := s2cPayload[vproto.S2CVoiceHeaderSize:]
+	if !IsWVL1Data(data) {
+		return false
+	}
+	fromID := protocol.ClientId(binary.BigEndian.Uint16(s2cPayload[2:4]))
+	if receivedAt.IsZero() {
+		receivedAt = m.nowFn()
+	}
+
+	var (
+		delivered      bool
+		deliverType    PayloadType
+		deliverPayload []byte
+		deliverVIP     netip.Addr
+		replyPing      bool
+		pingCopy       []byte
+		gotPong        bool
+		pongSeq        uint32
+		pongRTT        time.Duration
+	)
+
+	m.mu.Lock()
+	p, ok := m.peers[fromID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	m.pruneExpiredGraceLocked(p, receivedAt)
+
+	hdr, ok := ParseFrameHeader(data)
+	if !ok {
+		m.stats.MalformedFrames++
+		m.mu.Unlock()
+		return true
+	}
+
+	var (
+		aead    cipher.AEAD
+		purpose byte
+		epoch   uint32
+		replay  *ReplayWindow
+	)
+	if hdr.IsGroup {
+		if p.curGroupRX != nil && uint8(p.curGroupRX.Epoch&0xFF) == hdr.KeyID {
+			aead, purpose, epoch, replay = p.curGroupRX.AEAD, noncePurposeGroup, p.curGroupRX.Epoch, &p.curGroupRX.Replay
+		} else if p.prevGroupRX != nil && !receivedAt.After(p.prevGroupRXUntil) && uint8(p.prevGroupRX.Epoch&0xFF) == hdr.KeyID {
+			aead, purpose, epoch, replay = p.prevGroupRX.AEAD, noncePurposeGroup, p.prevGroupRX.Epoch, &p.prevGroupRX.Replay
+		}
+	} else {
+		if p.curPair != nil && uint8(p.curPair.Epoch&0xFF) == hdr.KeyID {
+			aead, purpose, epoch, replay = p.curPair.RX, p.curPair.RXPurpose, p.curPair.Epoch, &p.curPair.RXReplay
+		} else if p.prevPair != nil && !receivedAt.After(p.prevPairUntil) && uint8(p.prevPair.Epoch&0xFF) == hdr.KeyID {
+			aead, purpose, epoch, replay = p.prevPair.RX, p.prevPair.RXPurpose, p.prevPair.Epoch, &p.prevPair.RXReplay
+		}
+	}
+	if aead == nil {
+		m.stats.DecryptErrors++
+		m.mu.Unlock()
+		return true
+	}
+
+	// Fast replay pre-check before spending AES-GCM cycles.
+	if !replay.Check(hdr.Seq) {
+		m.stats.ReplayDrops++
+		m.mu.Unlock()
+		return true
+	}
+
+	var nonce [GCMNonceSize]byte
+	buildGCMNonce(&nonce, purpose, epoch, hdr.Seq)
+	var ptBuf [MaxDirectWhisperDataM1]byte
+	pt, err := aead.Open(ptBuf[:0], nonce[:], data[FrameHeaderSize:], data[:FrameHeaderSize])
+	if err != nil {
+		m.stats.DecryptErrors++
+		m.mu.Unlock()
+		return true
+	}
+
+	// Commit replay state only AFTER AEAD authentication succeeds.
+	if !replay.Commit(hdr.Seq) {
+		m.stats.ReplayDrops++
+		m.mu.Unlock()
+		return true
+	}
+
+	p.lastSeen = receivedAt
+	m.stats.RXPackets++
+	m.stats.RXBytes += uint64(len(data))
+
+	var finalPayload []byte
+	finalType := hdr.Type
+	if hdr.IsFrag {
+		reasm, rt, done := p.reassembler.Add(hdr.Type, pt, receivedAt)
+		if !done {
+			m.mu.Unlock()
+			return true
+		}
+		finalPayload = reasm
+		finalType = rt
+	} else {
+		finalPayload = append([]byte(nil), pt...)
+	}
+
+	deliverVIP = p.vip
+	switch finalType {
+	case PayloadDataPing:
+		replyPing = true
+		pingCopy = finalPayload
+	case PayloadDataPong:
+		if len(finalPayload) >= 12 {
+			pongSeq = binary.BigEndian.Uint32(finalPayload[0:4])
+			sentNano := int64(binary.BigEndian.Uint64(finalPayload[4:12]))
+			if sentNano > 0 {
+				pongRTT = receivedAt.Sub(time.Unix(0, sentNano))
+				if pongRTT < 0 {
+					pongRTT = 0
+				}
+			}
+			gotPong = true
+		}
+	default:
+		delivered = true
+		deliverType = finalType
+		deliverPayload = finalPayload
+	}
+	onPayload := m.cfg.OnPayload
+	onPong := m.cfg.OnDataPong
+	m.mu.Unlock()
+
+	if replyPing {
+		_ = m.SendUnicast(fromID, PayloadDataPong, pingCopy)
+	}
+	if gotPong && onPong != nil {
+		onPong(fromID, pongSeq, pongRTT)
+	}
+	if delivered && onPayload != nil {
+		onPayload(fromID, deliverVIP, deliverType, deliverPayload)
+	}
+	return true
+}
+
+func (m *Manager) pruneExpiredGraceLocked(p *peerState, now time.Time) {
+	if p.prevPair != nil && now.After(p.prevPairUntil) {
+		p.prevPair.Zero()
+		p.prevPair = nil
+	}
+	if p.prevGroupRX != nil && now.After(p.prevGroupRXUntil) {
+		p.prevGroupRX.Zero()
+		p.prevGroupRX = nil
+	}
+}
+
+// SendUnicast encrypts and sends payload to a single whitelisted peer, fragmenting if needed.
+func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, payload []byte) error {
+	if !m.enabled.Load() {
+		return ErrDisabled
+	}
+	if m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() && pType != PayloadDataPong {
+		m.mu.Lock()
+		m.stats.DroppedVoiceYield++
+		m.mu.Unlock()
+		return ErrVoiceYield
+	}
+
+	targets := []protocol.ClientId{target}
+	maxData := m.dp.MaxPayload(targets)
+	maxUnfrag := maxData - FrameHeaderSize - GCMTagSize
+	if maxUnfrag <= 0 {
+		return ErrPayloadTooLarge
+	}
+
+	var chunks [][]byte
+	isFrag := len(payload) > maxUnfrag
+	if isFrag {
+		if !m.cfg.AllowFrag {
+			return fmt.Errorf("%w: %dB > max unfragmented %dB", ErrPayloadTooLarge, len(payload), maxUnfrag)
+		}
+		m.mu.Lock()
+		m.msgIDSeq++
+		msgID := m.msgIDSeq
+		m.mu.Unlock()
+		var err error
+		chunks, err = FragmentPayload(msgID, payload, maxUnfrag-FragHeaderSize)
+		if err != nil {
+			return err
+		}
+	} else {
+		chunks = [][]byte{payload}
+	}
+
+	now := m.nowFn()
+	var frameBuf [MaxDirectWhisperDataM1]byte
+	for _, chunk := range chunks {
+		if !m.limiter.AllowData(targets, len(chunk)+FrameHeaderSize+GCMTagSize, now) {
+			m.mu.Lock()
+			m.stats.DroppedRateLimit++
+			m.mu.Unlock()
+			return ErrRateLimited
+		}
+
+		m.mu.Lock()
+		p, ok := m.peers[target]
+		if !ok || p.curPair == nil {
+			m.mu.Unlock()
+			return ErrPeerNotFound
+		}
+		seq, err := p.curPair.NextTXSeq()
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		hdr := FrameHeader{
+			Version: FrameVersion,
+			Type:    pType,
+			IsFrag:  isFrag,
+			IsGroup: false,
+			KeyID:   uint8(p.curPair.Epoch & 0xFF),
+			Seq:     seq,
+		}
+		var nonce [GCMNonceSize]byte
+		buildGCMNonce(&nonce, p.curPair.TXPurpose, p.curPair.Epoch, seq)
+		hdrBytes := hdr.MarshalTo(frameBuf[:FrameHeaderSize])
+		sealed := p.curPair.TX.Seal(hdrBytes, nonce[:], chunk, hdrBytes)
+		m.mu.Unlock()
+
+		if err := m.dp.Send(targets, sealed); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.stats.TXPackets++
+		m.stats.TXBytes += uint64(len(sealed))
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// SendBroadcast encrypts payload once using ownGroupTX and transmits to all established peers in one Whisper(NP=0).
+func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
+	if !m.enabled.Load() {
+		return ErrDisabled
+	}
+	if m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() {
+		m.mu.Lock()
+		m.stats.DroppedVoiceYield++
+		m.mu.Unlock()
+		return ErrVoiceYield
+	}
+
+	m.mu.Lock()
+	targets := make([]protocol.ClientId, 0, len(m.peers))
+	for id, p := range m.peers {
+		if p.curPair != nil {
+			targets = append(targets, id)
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return nil
+	}
+
+	maxData := m.dp.MaxPayload(targets)
+	maxUnfrag := maxData - FrameHeaderSize - GCMTagSize
+	if maxUnfrag <= 0 {
+		return ErrPayloadTooLarge
+	}
+
+	var chunks [][]byte
+	isFrag := len(payload) > maxUnfrag
+	if isFrag {
+		if !m.cfg.AllowFrag {
+			return fmt.Errorf("%w: %dB > max unfragmented %dB", ErrPayloadTooLarge, len(payload), maxUnfrag)
+		}
+		m.mu.Lock()
+		m.msgIDSeq++
+		msgID := m.msgIDSeq
+		m.mu.Unlock()
+		var err error
+		chunks, err = FragmentPayload(msgID, payload, maxUnfrag-FragHeaderSize)
+		if err != nil {
+			return err
+		}
+	} else {
+		chunks = [][]byte{payload}
+	}
+
+	now := m.nowFn()
+	var frameBuf [MaxDirectWhisperDataM1]byte
+	for _, chunk := range chunks {
+		if !m.limiter.AllowData(targets, len(chunk)+FrameHeaderSize+GCMTagSize, now) {
+			m.mu.Lock()
+			m.stats.DroppedRateLimit++
+			m.mu.Unlock()
+			return ErrRateLimited
+		}
+
+		m.mu.Lock()
+		if m.ownGroupTX == nil {
+			m.mu.Unlock()
+			return ErrDisabled
+		}
+		seq, err := m.ownGroupTX.NextTXSeq()
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		hdr := FrameHeader{
+			Version: FrameVersion,
+			Type:    pType,
+			IsFrag:  isFrag,
+			IsGroup: true,
+			KeyID:   uint8(m.ownGroupTX.Epoch & 0xFF),
+			Seq:     seq,
+		}
+		var nonce [GCMNonceSize]byte
+		buildGCMNonce(&nonce, noncePurposeGroup, m.ownGroupTX.Epoch, seq)
+		hdrBytes := hdr.MarshalTo(frameBuf[:FrameHeaderSize])
+		sealed := m.ownGroupTX.AEAD.Seal(hdrBytes, nonce[:], chunk, hdrBytes)
+		m.mu.Unlock()
+
+		if err := m.dp.Send(targets, sealed); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.stats.TXPackets++
+		m.stats.TXBytes += uint64(len(sealed))
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// SendDataPing transmits a WVL1 DataPing frame of total plaintext payload size >= 12 B (wire >= 38 B).
+// Padding can be added to benchmark 440B vs 1280B fragmentation paths.
+func (m *Manager) SendDataPing(target protocol.ClientId, payloadSize int) (uint32, error) {
+	if payloadSize < 12 {
+		payloadSize = 12
+	}
+	m.mu.Lock()
+	m.pingSeq++
+	seq := m.pingSeq
+	m.mu.Unlock()
+
+	buf := make([]byte, payloadSize)
+	binary.BigEndian.PutUint32(buf[0:4], seq)
+	binary.BigEndian.PutUint64(buf[4:12], uint64(m.nowFn().UnixNano()))
+	if err := m.SendUnicast(target, PayloadDataPing, buf); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+// Stats returns a thread-safe snapshot of VLAN state, peers, and security/traffic counters.
+func (m *Manager) Stats() Stats {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.nowFn()
+	st := m.stats
+	st.Enabled = m.enabled.Load()
+	st.ChannelID = uint64(m.channelID)
+	st.OwnEpoch = m.ownEpoch
+	st.MTU = m.cfg.MTU
+	if m.ownVIP.IsValid() {
+		st.OwnVIP = m.ownVIP.String()
+	}
+	var fragTO, fragErr uint64
+	st.Peers = make([]PeerSnapshot, 0, len(m.peers))
+	for _, p := range m.peers {
+		p.reassembler.GC(now)
+		_, to, er := p.reassembler.Snapshot()
+		fragTO += to
+		fragErr += er
+		snap := PeerSnapshot{
+			ClientID:    p.clientID,
+			UID:         p.uid,
+			Established: p.curPair != nil,
+			HasGroupKey: p.curGroupRX != nil,
+			MTU:         p.mtu,
+			Frag:        p.frag,
+			LastSeen:    p.lastSeen,
+		}
+		if p.vip.IsValid() {
+			snap.VIP = p.vip.String()
+		}
+		if p.curPair != nil {
+			snap.Epoch = p.curPair.Epoch
+		}
+		st.Peers = append(st.Peers, snap)
+	}
+	st.FragTimeouts = fragTO
+	st.FragErrors = fragErr
+	return st
+}

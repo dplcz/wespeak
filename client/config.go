@@ -119,6 +119,8 @@ type Config struct {
 	Reconnect ReconnectConfig
 	// Voice configures real-time audio capture, playback, Opus codec, and Whisper handling.
 	Voice VoiceConfig
+	// VLAN configures the experimental FEAT-029 channel VLAN overlay (default disabled).
+	VLAN VLANConfig
 }
 
 func (c *Config) applyDefaults() {

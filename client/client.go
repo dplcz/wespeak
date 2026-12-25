@@ -25,6 +25,8 @@ var (
 	ErrClientClosed = errors.New("ts3client: client closed")
 	// ErrChannelNotFound is returned when JoinChannelByName cannot resolve the requested channel name.
 	ErrChannelNotFound = errors.New("ts3client: channel not found")
+	// ErrVLANUnsupported is returned when experimental VLAN APIs are called on mobile platforms (Android/iOS).
+	ErrVLANUnsupported = errors.New("ts3client: VLAN is not supported on mobile platforms")
 )
 
 // HostMessageQuitError is returned when a server enforces virtualserver_hostmessage_mode=modalquit,
@@ -95,8 +97,10 @@ type Client struct {
 	tokenListMu sync.Mutex
 	banListMu   sync.Mutex
 
-	directory      directoryCollector
-	pendingOffline *offlineRead // protected by mu
+	directory         directoryCollector
+	pendingOffline    *offlineRead                                // protected by mu
+	rawWhisperHandler func(pkt transport.IncomingVoicePacket) bool // protected by mu
+	vlan              vlanState                                   // protected by mu; zero-sized stub on mobile
 
 	stopCh         chan struct{}
 	reconnectNowCh chan struct{}
@@ -260,6 +264,9 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 		},
 		OnVoice: func(pkt transport.IncomingVoicePacket) {
 			c.handleVoicePacket(gen, pkt)
+		},
+		IsNonVoiceWhisper: func(s2cPayload []byte) bool {
+			return c.isVLANWhisper(s2cPayload)
 		},
 		OnDisconnect: func(err error) {
 			go c.handleTransportLost(gen, protocol.ReasonLostConnection, "", "", nil, err)
@@ -439,6 +446,12 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 		}
 	}
 
+	if c.cfg.VLAN.Enabled {
+		if err := c.EnableVLAN(ctx); err != nil {
+			c.cfg.Logger.Printf("[vlan] auto-enable non-fatal error: %v", err)
+		}
+	}
+
 	c.bus.publish(ReadyEvent{
 		BaseEvent:   nowBase(),
 		OwnClientID: c.book.OwnClientID(),
@@ -477,6 +490,7 @@ func (c *Client) disconnect(reasonMsg string, fast bool) error {
 	c.mu.Unlock()
 
 	c.failAllNotifyWaiters()
+	c.notifyVLANDisconnected()
 
 	var err error
 	if fast {
@@ -538,6 +552,7 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 
 	c.failAllNotifyWaiters()
+	c.notifyVLANDisconnected()
 
 	if c.voice != nil {
 		c.voice.DetachSession(false)
@@ -828,6 +843,7 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 			if c.voice != nil {
 				c.voice.OnClientLeft(m.ClientId)
 			}
+			c.notifyVLANPeerLeft(m.ClientId)
 			c.bus.publish(ClientLeftEvent{
 				BaseEvent:     nowBase(),
 				ClientID:      m.ClientId,
@@ -858,6 +874,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 					}
 					c.mu.Unlock()
 					c.syncVoiceChannelState(true)
+					c.notifyVLANChannelChanged(cl.Channel)
+				} else if me, okMe := c.book.OwnClient(); okMe && res.OldChannelID == me.Channel && cl.Channel != me.Channel {
+					c.notifyVLANPeerLeft(m.ClientId)
 				}
 				var reasonMsg string
 				if m.ReasonMessage != nil {
@@ -1001,6 +1020,17 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 				BaseEvent: nowBase(),
 				ClientID:  m.ClientId,
 				ClientUID: m.ClientUid,
+			})
+
+		case *protocol.PluginCommand:
+			c.handleVLANPluginCommand(m, time.Now())
+			c.bus.publish(PluginCommandEvent{
+				BaseEvent:   nowBase(),
+				Name:        m.Name,
+				Data:        m.Data,
+				InvokerID:   m.InvokerId,
+				InvokerName: m.InvokerName,
+				InvokerUID:  m.InvokerUid,
 			})
 		}
 	}
