@@ -14,8 +14,9 @@ func TestNotifyNetworkChangedTriggersFastReconnect(t *testing.T) {
 
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: mockAudio,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

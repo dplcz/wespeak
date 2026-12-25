@@ -21,7 +21,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			srv := ts3mock.Start(t)
 			defer srv.Close()
-			app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager(), DisableCapture: true, DisablePlayback: true})
+			app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager(), DisableCapture: true, DisablePlayback: true, AllowCustomLicenseRoot: true})
 			if err != nil {
 				t.Fatal(err)
 			}

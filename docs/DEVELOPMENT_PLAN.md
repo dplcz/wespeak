@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 6 — 已完成并发布 `v0.2.0`）
+## 2. 当前基线（Milestone 0 ~ Milestone 6 — 已发布 `v0.2.1`，`main` 合入至 PR #29）
 
-截至 **`v0.2.0`**（PR #10–#15 均已合入 `main`），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD 与下压式限幅）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的跨端共享界面（`internal/gui/`）、Windows/macOS/Linux 原生桌面端与 Android 客户端（`cmd/ts3android/`，详见 [`ANDROID_INTEGRATION_PLAN.md`](ANDROID_INTEGRATION_PLAN.md)）。Windows、Linux、macOS 与 Android 四端均已实机测试通过；29 个内嵌 `.wav` 提示音及 `.gitignore` 例外规则已完整入库。
+截至 **`v0.2.1`**（PR #10–#23）及后续 **`main` 合入至 PR #29**（`57edd8e`，含 PR #24–#29），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD、下压式限幅及 PR #28 零分配双滤波 PBFDAF + 回声感知 RES/NLP 桌面软件 AEC）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的跨端共享界面（`internal/gui/`）、Windows/macOS/Linux 原生桌面端与 Android 客户端（`cmd/ts3android/`，详见 [`ANDROID_INTEGRATION_PLAN.md`](ANDROID_INTEGRATION_PLAN.md)）。PR #20–#29 的核心特性与修复（`BUG-006`–`008`、`FEAT-015`、`FEAT-017`–`021`）均已通过实机验收（详见 [`ISSUE_TRACKER.md`](ISSUE_TRACKER.md)）；`fix/stage0-transport-security` 分支正在收口 Stage 0 传输安全加固（`BUG-009`、禁用握手后 `FakeKey` 回退、重组/分片/Puzzle 上界及 `Ping`/`Pong` `SharedMac` 校验）。Windows、Linux、macOS 与 Android 四端均已实机测试通过；29 个内嵌 `.wav` 提示音已无损压缩为 `.wav.z` 并完整入库。
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|

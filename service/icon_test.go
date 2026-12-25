@@ -55,8 +55,9 @@ func TestGetIconDownloadResizeAndValidation(t *testing.T) {
 	srv.SetIcon(hugeSizeID, make([]byte, client.MaxIconBytes+1))
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

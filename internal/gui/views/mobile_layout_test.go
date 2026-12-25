@@ -310,9 +310,10 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	defer srv.Close()
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      ts3mock.NewAudioDeviceManager(),
-		AudioLevelInterval: 20 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AudioLevelInterval:     20 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1,
 	})
 	if err != nil {

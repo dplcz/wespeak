@@ -24,7 +24,7 @@ func TestAvatarRoundTrip(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	c, err := Dial(ctx, Config{Address: srv.Addr(), Nickname: "AvatarTest"})
+	c, err := Dial(ctx, Config{Address: srv.Addr(), Nickname: "AvatarTest", AllowCustomLicenseRoot: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestAvatarRejectsOversizedTransferAndStopsOnClose(t *testing.T) {
 	defer srv.close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	c, err := Dial(ctx, Config{Address: srv.addr(), Nickname: "AvatarTest"})
+	c, err := Dial(ctx, Config{Address: srv.addr(), Nickname: "AvatarTest", AllowCustomLicenseRoot: true})
 	if err != nil {
 		t.Fatal(err)
 	}

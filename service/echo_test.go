@@ -18,7 +18,7 @@ func TestEchoCancellationSettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"audio":{"master_volume":0.75}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	app, err := NewApp(AppOptions{ConfigDir: dir, DeviceManager: ts3mock.NewAudioDeviceManager()})
+	app, err := NewApp(AppOptions{ConfigDir: dir, DeviceManager: ts3mock.NewAudioDeviceManager(), AllowCustomLicenseRoot: true})
 	if err != nil {
 		t.Fatal(err)
 	}

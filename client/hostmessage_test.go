@@ -34,9 +34,10 @@ func TestHostMessageModalQuitAndNonQuitModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := client.New(client.Config{
-		Address:   srv.Addr(),
-		Identity:  id,
-		Nickname:  "QuitTester",
+		Address:                srv.Addr(),
+		Identity:               id,
+		Nickname:               "QuitTester",
+		AllowCustomLicenseRoot: true,
 		Reconnect: client.ReconnectConfig{Enabled: protocol.Ptr(true), InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond},
 	})
 	if err != nil {
@@ -64,9 +65,10 @@ func TestHostMessageModalQuitAndNonQuitModes(t *testing.T) {
 		r.HostMsgMode = int(protocol.HostMessageModeModal)
 	})
 	c2, err := client.New(client.Config{
-		Address:  srv.Addr(),
-		Identity: id,
-		Nickname: "ModalTester",
+		Address:                srv.Addr(),
+		Identity:               id,
+		Nickname:               "ModalTester",
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -116,9 +118,10 @@ func TestHostMessageModalQuitOnReconnectStopsLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := client.New(client.Config{
-		Address:  srv.Addr(),
-		Identity: id,
-		Nickname: "ReconnectQuitTester",
+		Address:                srv.Addr(),
+		Identity:               id,
+		Nickname:               "ReconnectQuitTester",
+		AllowCustomLicenseRoot: true,
 		Reconnect: client.ReconnectConfig{
 			Enabled:        protocol.Ptr(true),
 			InitialBackoff: 10 * time.Millisecond,

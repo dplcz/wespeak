@@ -25,9 +25,10 @@ func TestSevenServicesEndToEndAndErrorBranches(t *testing.T) {
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	dir := t.TempDir()
 	app, err := NewApp(AppOptions{
-		ConfigDir:          dir,
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 50 * time.Millisecond,
+		ConfigDir:              dir,
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     50 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     3 * time.Second,
 	})
 	if err != nil {
@@ -406,8 +407,9 @@ func TestBatch2AdminServices(t *testing.T) {
 	defer srv.Close()
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

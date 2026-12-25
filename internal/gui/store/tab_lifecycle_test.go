@@ -39,9 +39,10 @@ func TestCloseConnectedTabRemovesTabWithoutGhostResurrection(t *testing.T) {
 
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 20 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     20 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1,
 	})
 	if err != nil {
@@ -149,9 +150,10 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 20 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     20 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1,
 	})
 	if err != nil {

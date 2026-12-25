@@ -103,7 +103,7 @@ func TestBookmarkServerUIDAcrossRestart(t *testing.T) {
 	openApp := func() *service.App {
 		t.Helper()
 		app, err := service.NewApp(service.AppOptions{
-			ConfigDir: dir, DeviceManager: ts3mock.NewAudioDeviceManager(),
+			ConfigDir: dir, DeviceManager: ts3mock.NewAudioDeviceManager(), AllowCustomLicenseRoot: true,
 		})
 		if err != nil {
 			t.Fatal(err)

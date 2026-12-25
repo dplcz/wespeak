@@ -433,10 +433,11 @@ func TestFullUDPHandshakeAndLogin(t *testing.T) {
 	defer cancel()
 
 	client, err := Dial(ctx, Config{
-		Address:          srvConn.LocalAddr().String(),
-		Nickname:         "GoVerifyBot",
-		MinSecurityLevel: 8,
-		ConnectTimeout:   4 * time.Second,
+		Address:                srvConn.LocalAddr().String(),
+		Nickname:               "GoVerifyBot",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
+		ConnectTimeout:         4 * time.Second,
 		Logger:           log.New(testWriter{t}, "", 0),
 		DebugPackets:     true,
 		OnCommand: func(cmd *command.Command) {
@@ -615,7 +616,7 @@ func TestGenIDWraparoundAndAckTracker(t *testing.T) {
 	for _, tc := range cases {
 		pkt := encryptS2CAck(packet.TypeAckLow, tc.pid, tc.gen, tc.acked)
 		est := c.ackLowIn.estimate(pkt.PId)
-		pt, usedGen, err := c.decryptS2CWithAdjacentGen(pkt, est)
+		pt, usedGen, err := c.decryptS2CSharedWithAdjacentGen(pkt, est)
 		if err != nil {
 			t.Fatalf("decrypt AckLow pid=%d gen=%d (est=%d) failed: %v", tc.pid, tc.gen, est, err)
 		}
@@ -766,5 +767,336 @@ func TestKeepaliveTimeoutTriggersDisconnectOnce(t *testing.T) {
 	c.wg.Wait()
 	if len(discCh) != 0 {
 		t.Fatalf("expected OnDisconnect to be called only once, got extra %d calls", len(discCh))
+	}
+}
+
+func TestCustomLicenseRootRejectedByDefault(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvConn, err := net.ListenUDP("udp", srvAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvConn.Close()
+
+	srvID, err := crypto.GenerateIdentity(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvOmega, err := srvID.Omega()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b [64]byte
+	_, _ = rand.Read(b[:])
+	rootScalar, _ := new(edwards25519.Scalar).SetUniformBytes(b[:])
+	customRootPub := new(edwards25519.Point).ScalarBaseMult(rootScalar)
+	_, _ = rand.Read(b[:])
+	b0Scalar, _ := new(edwards25519.Scalar).SetUniformBytes(b[:])
+	b0Pub := new(edwards25519.Point).ScalarBaseMult(b0Scalar)
+	_, _ = rand.Read(b[:])
+	b1Scalar, _ := new(edwards25519.Scalar).SetUniformBytes(b[:])
+	b1Pub := new(edwards25519.Point).ScalarBaseMult(b1Scalar)
+
+	var licBuf bytes.Buffer
+	licBuf.WriteByte(0x01)
+	licBuf.WriteByte(0x00)
+	licBuf.Write(b0Pub.Bytes())
+	licBuf.WriteByte(byte(crypto.LicenseBlockTS3Server))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(100))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(999999999))
+	licBuf.WriteByte(0x07)
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(32))
+	licBuf.WriteString("Mock TS3\x00")
+	licBuf.WriteByte(0x00)
+	licBuf.Write(b1Pub.Bytes())
+	licBuf.WriteByte(byte(crypto.LicenseBlockEphemeral))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(100))
+	_ = binary.Write(&licBuf, binary.BigEndian, uint32(999999999))
+	licBytes := licBuf.Bytes()
+	licProof, err := srvID.SignProof(licBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		buf := make([]byte, 2048)
+		var random1 [16]byte
+		_, _ = rand.Read(random1[:])
+		var xBuf, nBuf [64]byte
+		big.NewInt(1337).FillBytes(xBuf[:])
+		big.NewInt(9876543211).FillBytes(nBuf[:])
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, addr, err := srvConn.ReadFromUDP(buf)
+			if err != nil || n < 18 {
+				return
+			}
+			pType := packet.PacketType(buf[12] & 0x0F)
+			if pType != packet.TypeInit {
+				return
+			}
+			payload := buf[13:n]
+			switch payload[4] {
+			case 0:
+				r0 := payload[9:13]
+				resp := make([]byte, 11+21)
+				copy(resp[0:8], packet.InitMAC[:])
+				binary.BigEndian.PutUint16(resp[8:10], packet.InitPacketID)
+				resp[10] = packet.FlagUnencrypted | byte(packet.TypeInit)
+				resp[11] = 1
+				copy(resp[12:28], random1[:])
+				resp[28], resp[29], resp[30], resp[31] = r0[3], r0[2], r0[1], r0[0]
+				_, _ = srvConn.WriteToUDP(resp, addr)
+			case 2:
+				resp := make([]byte, 11+233)
+				copy(resp[0:8], packet.InitMAC[:])
+				binary.BigEndian.PutUint16(resp[8:10], packet.InitPacketID)
+				resp[10] = packet.FlagUnencrypted | byte(packet.TypeInit)
+				resp[11] = 3
+				copy(resp[12:76], xBuf[:])
+				copy(resp[76:140], nBuf[:])
+				binary.BigEndian.PutUint32(resp[140:144], 4)
+				_, _ = srvConn.WriteToUDP(resp, addr)
+			case 4:
+				beta := make([]byte, 54)
+				_, _ = rand.Read(beta)
+				expand := command.NewBuilder("initivexpand2").
+					Param("l", base64.StdEncoding.EncodeToString(licBytes)).
+					Param("beta", base64.StdEncoding.EncodeToString(beta)).
+					Param("omega", srvOmega).
+					Param("ot", "1").
+					Param("proof", base64.StdEncoding.EncodeToString(licProof)).
+					Param("root", base64.StdEncoding.EncodeToString(customRootPub.Bytes())).
+					Bytes()
+				meta := [3]byte{0, 0, packet.FlagNewProtocol | byte(packet.TypeCommand)}
+				ct, mac, _ := crypto.EAXEncrypt(crypto.FakeKey[:], crypto.FakeNonce[:], meta[:], expand)
+				wire := make([]byte, 11+len(ct))
+				copy(wire[0:8], mac[:])
+				copy(wire[8:11], meta[:])
+				copy(wire[11:], ct)
+				_, _ = srvConn.WriteToUDP(wire, addr)
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = Dial(ctx, Config{
+		Address:          srvConn.LocalAddr().String(),
+		Nickname:         "StrictRootTest",
+		MinSecurityLevel: 0,
+		ConnectTimeout:   2 * time.Second,
+		Logger:           log.New(testWriter{t}, "", 0),
+	})
+	if !errors.Is(err, ErrCustomLicenseRootRejected) {
+		t.Fatalf("expected ErrCustomLicenseRootRejected, got %v", err)
+	}
+}
+
+func TestPostHandshakeRejectsFakeKey(t *testing.T) {
+	var gotCmd bool
+	c := &Client{
+		cfg: Config{
+			Logger: log.New(testWriter{t}, "", 0),
+			OnCommand: func(cmd *command.Command) {
+				gotCmd = true
+			},
+		},
+		session:  crypto.NewSession(),
+		cmdIn:    newCommandStream(1, true),
+		cmdLowIn: newCommandStream(0, false),
+		pending:  make(map[uint32]*pendingPacket),
+		waiters:  make(map[string]chan *protocol.CommandError),
+		stopCh:   make(chan struct{}),
+	}
+	var sharedIV [64]byte
+	sharedMac := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	if err := c.session.SetSharedSecret(sharedIV[:], sharedMac); err != nil {
+		t.Fatal(err)
+	}
+
+	// Forged Command encrypted with FakeKey must be rejected post-handshake.
+	cmdMeta := [3]byte{0, 1, packet.FlagNewProtocol | byte(packet.TypeCommand)}
+	cmdCT, cmdMAC, err := crypto.EAXEncrypt(crypto.FakeKey[:], crypto.FakeNonce[:], cmdMeta[:], []byte("notifytextmessage msg=spoof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handlePostHandshakePacket(&packet.S2CPacket{
+		MAC:     cmdMAC,
+		PId:     1,
+		Flags:   packet.FlagNewProtocol,
+		Type:    packet.TypeCommand,
+		Meta:    cmdMeta,
+		Payload: cmdCT,
+	})
+	if gotCmd {
+		t.Fatal("post-handshake Command encrypted with FakeKey must be rejected")
+	}
+
+	// Forged Ack encrypted with FakeKey must NOT clear pending packets.
+	c.pending[pendingKey(packet.TypeCommand, 5)] = &pendingPacket{pType: packet.TypeCommand, pID: 5}
+	ackMeta := [3]byte{0, 1, byte(packet.TypeAck)}
+	ackCT, ackMAC, err := crypto.EAXEncrypt(crypto.FakeKey[:], crypto.FakeNonce[:], ackMeta[:], packet.BuildAckPayload(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handlePostHandshakePacket(&packet.S2CPacket{
+		MAC:     ackMAC,
+		PId:     1,
+		Type:    packet.TypeAck,
+		Meta:    ackMeta,
+		Payload: ackCT,
+	})
+	if _, stillPending := c.pending[pendingKey(packet.TypeCommand, 5)]; !stillPending {
+		t.Fatal("post-handshake Ack encrypted with FakeKey must NOT clear pending packet")
+	}
+}
+
+func TestPingPongSharedMacValidation(t *testing.T) {
+	laddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rconn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rconn.Close()
+	udpConn, err := net.DialUDP("udp", nil, rconn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+
+	oldActivity := time.Now().Add(-5 * time.Second)
+	c := &Client{
+		cfg:                Config{Logger: log.New(testWriter{t}, "", 0)},
+		conn:               udpConn,
+		session:            crypto.NewSession(),
+		pending:            make(map[uint32]*pendingPacket),
+		waiters:            make(map[string]chan *protocol.CommandError),
+		pings:              newPingTracker(),
+		stopCh:             make(chan struct{}),
+		lastServerPacketAt: oldActivity,
+	}
+	var sharedIV [64]byte
+	sharedMac := [8]byte{0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80}
+	badMac := [8]byte{0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA, 0x99, 0x88}
+	if err := c.session.SetSharedSecret(sharedIV[:], sharedMac); err != nil {
+		t.Fatal(err)
+	}
+	c.pings.recordSend(7, time.Now().Add(-20*time.Millisecond), time.Second)
+
+	// Spoofed Ping & Pong with wrong SharedMac must be ignored.
+	c.handlePostHandshakePacket(&packet.S2CPacket{MAC: badMac, PId: 1, Flags: packet.FlagUnencrypted, Type: packet.TypePing})
+	c.handlePostHandshakePacket(&packet.S2CPacket{MAC: badMac, PId: 2, Flags: packet.FlagUnencrypted, Type: packet.TypePong, Payload: packet.BuildAckPayload(7)})
+	if !c.lastServerPacketAt.Equal(oldActivity) || c.pingFlags != 0 || !c.lastServerPongAt.IsZero() {
+		t.Fatalf("spoofed Ping/Pong mutated state: lastAct=%v pingFlags=0x%02x lastPong=%v",
+			c.lastServerPacketAt, c.pingFlags, c.lastServerPongAt)
+	}
+
+	// Valid Ping & Pong with matching SharedMac must update state.
+	c.handlePostHandshakePacket(&packet.S2CPacket{MAC: sharedMac, PId: 3, Flags: packet.FlagUnencrypted, Type: packet.TypePing})
+	c.handlePostHandshakePacket(&packet.S2CPacket{MAC: sharedMac, PId: 4, Flags: packet.FlagUnencrypted, Type: packet.TypePong, Payload: packet.BuildAckPayload(7)})
+	if !c.lastServerPacketAt.After(oldActivity) || c.pingFlags != packet.FlagUnencrypted || c.lastServerPongAt.IsZero() {
+		t.Fatalf("valid Ping/Pong did not update state: lastAct=%v pingFlags=0x%02x lastPong=%v",
+			c.lastServerPacketAt, c.pingFlags, c.lastServerPongAt)
+	}
+}
+
+func TestReorderBufferAndFragBufBounds(t *testing.T) {
+	laddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rconn, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rconn.Close()
+	udpConn, err := net.DialUDP("udp", nil, rconn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+
+	var gotCmds []string
+	c := &Client{
+		cfg: Config{
+			Logger: log.New(testWriter{t}, "", 0),
+			OnCommand: func(cmd *command.Command) {
+				gotCmds = append(gotCmds, cmd.Name)
+			},
+		},
+		conn:     udpConn,
+		session:  crypto.NewSession(),
+		cmdIn:    newCommandStream(1, true),
+		cmdLowIn: newCommandStream(0, false),
+		pending:  make(map[uint32]*pendingPacket),
+		waiters:  make(map[string]chan *protocol.CommandError),
+		stopCh:   make(chan struct{}),
+	}
+	var sharedIV [64]byte
+	sharedMac := [8]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	if err := c.session.SetSharedSecret(sharedIV[:], sharedMac); err != nil {
+		t.Fatal(err)
+	}
+
+	makeS2CCmd := func(pID uint16, flags uint8, payload []byte) *packet.S2CPacket {
+		meta := [3]byte{byte(pID >> 8), byte(pID), (flags & 0xF0) | byte(packet.TypeCommand)}
+		tmp := make([]byte, 6+len(sharedIV))
+		tmp[0] = byte(crypto.DirS2C)
+		tmp[1] = byte(packet.TypeCommand) & 0x0F
+		copy(tmp[6:], sharedIV[:])
+		kn := sha256.Sum256(tmp)
+		var key, nonce [16]byte
+		copy(key[:], kn[:16])
+		copy(nonce[:], kn[16:32])
+		key[0] ^= byte(pID >> 8)
+		key[1] ^= byte(pID & 0xFF)
+		ct, mac, err := crypto.EAXEncrypt(key[:], nonce[:], meta[:], payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &packet.S2CPacket{
+			MAC:     mac,
+			PId:     pID,
+			Flags:   flags,
+			Type:    packet.TypeCommand,
+			Meta:    meta,
+			Payload: ct,
+		}
+	}
+
+	// 1. Out-of-window packet must NOT be buffered and must NOT be ACKed.
+	farPkt := makeS2CCmd(1+maxReorderBufferPackets, packet.FlagNewProtocol, []byte("noop"))
+	c.handlePostHandshakePacket(farPkt)
+	if len(c.cmdIn.buffer) != 0 {
+		t.Fatalf("expected out-of-window packet to be dropped, got buffer len=%d", len(c.cmdIn.buffer))
+	}
+	_ = rconn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	var ackBuf [64]byte
+	if n, _, err := rconn.ReadFromUDP(ackBuf[:]); err == nil && n > 0 {
+		t.Fatalf("expected no ACK for dropped out-of-window packet, got %d bytes", n)
+	}
+
+	// 2. Oversized fragmented command must be dropped cleanly, including trailing chunks until closing FlagFragmented,
+	//    without corrupting the next normal command.
+	c.cmdIn.inFrag = true
+	c.cmdIn.fragBuf = make([]byte, maxFragmentedCommandSize-4)
+	c.handlePostHandshakePacket(makeS2CCmd(1, packet.FlagNewProtocol, []byte("12345"))) // overflows -> sets fragOverflow
+	c.handlePostHandshakePacket(makeS2CCmd(2, packet.FlagNewProtocol, []byte("trailing")))
+	c.handlePostHandshakePacket(makeS2CCmd(3, packet.FlagNewProtocol|packet.FlagFragmented, []byte("end")))
+	c.handlePostHandshakePacket(makeS2CCmd(4, packet.FlagNewProtocol, []byte("aftercmd")))
+	if len(gotCmds) != 1 || gotCmds[0] != "aftercmd" {
+		t.Fatalf("expected only [aftercmd] after oversized fragment drop, got %v", gotCmds)
+	}
+	if c.cmdIn.inFrag || c.cmdIn.fragOverflow || len(c.cmdIn.fragBuf) != 0 {
+		t.Fatalf("fragment state not reset cleanly: inFrag=%v overflow=%v len=%d",
+			c.cmdIn.inFrag, c.cmdIn.fragOverflow, len(c.cmdIn.fragBuf))
 	}
 }

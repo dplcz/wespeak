@@ -12,8 +12,9 @@ func TestMoveChannelReordersReparentsAndGuardsCycles(t *testing.T) {
 	defer srv.Close()
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

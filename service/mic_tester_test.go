@@ -85,9 +85,10 @@ func TestOfflineMicTestLifecycleAndAutoStopOnConnect(t *testing.T) {
 	mockAudio.SetAmplitude(0.15)
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 10 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     10 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

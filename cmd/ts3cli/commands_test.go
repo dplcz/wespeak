@@ -241,9 +241,10 @@ func TestREPLAllOnlineCommandsViaService(t *testing.T) {
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	dir := t.TempDir()
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          dir,
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 50 * time.Millisecond,
+		ConfigDir:              dir,
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     50 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1, // disable TTL in unit test
 	})
 	if err != nil {
@@ -615,8 +616,9 @@ func TestCLIBatch2AdminCommands(t *testing.T) {
 	defer srv.Close()
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

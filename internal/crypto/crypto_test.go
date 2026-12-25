@@ -566,6 +566,126 @@ func TestSolveRSAPuzzle(t *testing.T) {
 	}
 }
 
+func TestLicenseChainValidationAndExpiry(t *testing.T) {
+	genPub := func() [32]byte {
+		var b [64]byte
+		_, _ = rand.Read(b[:])
+		s, err := new(edwards25519.Scalar).SetUniformBytes(b[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out [32]byte
+		copy(out[:], new(edwards25519.Point).ScalarBaseMult(s).Bytes())
+		return out
+	}
+	buildBlock := func(keyType byte, bType LicenseBlockType, nb, na uint32) []byte {
+		var buf bytes.Buffer
+		pub := genPub()
+		buf.WriteByte(keyType)
+		buf.Write(pub[:])
+		buf.WriteByte(byte(bType))
+		_ = binary.Write(&buf, binary.BigEndian, nb)
+		_ = binary.Write(&buf, binary.BigEndian, na)
+		switch bType {
+		case LicenseBlockIntermediate:
+			buf.Write([]byte{0, 0, 0, 0})
+			buf.WriteString("Root CA\x00")
+		case LicenseBlockWebsite, LicenseBlockCode:
+			buf.WriteString("Issuer\x00")
+		case LicenseBlockTS3Server:
+			buf.WriteByte(0x07)
+			_ = binary.Write(&buf, binary.BigEndian, uint32(32))
+			buf.WriteString("TS3 Issuer\x00")
+		case LicenseBlockTS5Server:
+			buf.WriteByte(0x01)
+			buf.WriteByte(2) // prop count
+			issuer := []byte("TS5 Issuer\x00")
+			buf.WriteByte(byte(len(issuer) + 2))
+			buf.WriteByte(0x02) // issuer prop
+			buf.WriteByte(0x00) // string
+			buf.Write(issuer)
+			buf.WriteByte(6)    // 2 + 4
+			buf.WriteByte(0x03) // max clients prop
+			buf.WriteByte(0x01) // uint32
+			_ = binary.Write(&buf, binary.BigEndian, uint32(64))
+		case LicenseBlockEphemeral:
+		}
+		return buf.Bytes()
+	}
+	makeChain := func(blocks ...[]byte) []byte {
+		var out bytes.Buffer
+		out.WriteByte(0x01)
+		for _, b := range blocks {
+			out.Write(b)
+		}
+		return out.Bytes()
+	}
+
+	// Valid 3-block Intermediate -> TS5Server -> Ephemeral chain with nested validity.
+	validRaw := makeChain(
+		buildBlock(0x00, LicenseBlockIntermediate, 100, 1000),
+		buildBlock(0x00, LicenseBlockTS5Server, 200, 800),
+		buildBlock(0x00, LicenseBlockEphemeral, 300, 600),
+	)
+	chain, err := ParseLicenseChain(validRaw)
+	if err != nil {
+		t.Fatalf("expected valid TS5 chain, got error: %v", err)
+	}
+	if chain.Blocks[1].Issuer != "TS5 Issuer" || chain.Blocks[1].MaxClients != 64 {
+		t.Fatalf("unexpected TS5 block fields: %+v", chain.Blocks[1])
+	}
+	if err := chain.ValidateValidity(time.Unix(int64(ts3EpochOffset)+450, 0).UTC()); err != nil {
+		t.Fatalf("expected in-window chain to validate: %v", err)
+	}
+	if err := chain.ValidateValidity(time.Unix(int64(ts3EpochOffset)+250, 0).UTC()); err == nil {
+		t.Fatal("expected not-yet-valid error for ephemeral block")
+	}
+	if err := chain.ValidateValidity(time.Unix(int64(ts3EpochOffset)+650, 0).UTC()); err == nil {
+		t.Fatal("expected expired error for ephemeral block")
+	}
+
+	badCases := []struct {
+		name string
+		raw  []byte
+	}{
+		{"bad key type", makeChain(buildBlock(0x01, LicenseBlockTS3Server, 100, 500), buildBlock(0x00, LicenseBlockEphemeral, 100, 500))},
+		{"inverted range", makeChain(buildBlock(0x00, LicenseBlockTS3Server, 500, 100), buildBlock(0x00, LicenseBlockEphemeral, 100, 500))},
+		{"child starts before parent", makeChain(buildBlock(0x00, LicenseBlockTS3Server, 200, 500), buildBlock(0x00, LicenseBlockEphemeral, 100, 400))},
+		{"child ends after parent", makeChain(buildBlock(0x00, LicenseBlockTS3Server, 100, 400), buildBlock(0x00, LicenseBlockEphemeral, 200, 500))},
+		{"penultimate not server", makeChain(buildBlock(0x00, LicenseBlockIntermediate, 100, 500), buildBlock(0x00, LicenseBlockEphemeral, 100, 500))},
+		{"final not ephemeral", makeChain(buildBlock(0x00, LicenseBlockIntermediate, 100, 500), buildBlock(0x00, LicenseBlockTS3Server, 100, 500))},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseLicenseChain(tc.raw); err == nil {
+				t.Fatalf("expected ParseLicenseChain(%s) to fail", tc.name)
+			}
+		})
+	}
+
+	if _, err := DeriveServerEphemeralKey(chain, []byte{1, 2, 3}); err == nil {
+		t.Fatal("expected DeriveServerEphemeralKey to reject malformed root key length")
+	}
+}
+
+func TestSolveRSAPuzzleLimitsAndCancel(t *testing.T) {
+	var xBuf, nBuf [64]byte
+	big.NewInt(7).FillBytes(xBuf[:])
+	big.NewInt(9876543211).FillBytes(nBuf[:])
+
+	if _, err := SolveRSAPuzzleContext(context.Background(), xBuf[:], nBuf[:], MaxRSAPuzzleLevel+1); !errors.Is(err, ErrRSAPuzzleLevelTooHigh) {
+		t.Fatalf("expected ErrRSAPuzzleLevelTooHigh, got %v", err)
+	}
+	if _, err := SolveRSAPuzzleContext(context.Background(), xBuf[:], nil, 10); err == nil {
+		t.Fatal("expected error for zero modulus")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := SolveRSAPuzzleContext(ctx, xBuf[:], nBuf[:], 100); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
 func TestSessionEncryptDecryptRoundTrip(t *testing.T) {
 	sess := NewSession()
 	// Fake key round-trip

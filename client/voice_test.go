@@ -36,9 +36,10 @@ func TestClientVoiceEncryptionSwitchWhisperAndTalkingEvents(t *testing.T) {
 	audioCfg.CaptureMode = storage.CaptureModeContinuous
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "VoiceSDKBot",
-		MinSecurityLevel: 0,
+		Address:                srv.addr(),
+		Nickname:               "VoiceSDKBot",
+		MinSecurityLevel:       0,
+		AllowCustomLicenseRoot: true,
 		Reconnect:        ReconnectConfig{Enabled: Bool(false)},
 		Voice: VoiceConfig{
 			Enabled:         true,

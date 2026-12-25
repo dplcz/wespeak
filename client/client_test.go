@@ -639,9 +639,10 @@ func TestClientEndToEndActionsAndEvents(t *testing.T) {
 	defer srv.close()
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "M2Bot",
-		MinSecurityLevel: 8,
+		Address:                srv.addr(),
+		Nickname:               "M2Bot",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
 		ConnectTimeout:   4 * time.Second,
 		Logger:           log.New(testLogWriter{t}, "", 0),
 		Reconnect:        ReconnectConfig{Enabled: Bool(false)},
@@ -816,9 +817,10 @@ func TestClientKickDoesNotAutoReconnectByDefault(t *testing.T) {
 	srv.mu.Unlock()
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "KickMe",
-		MinSecurityLevel: 8,
+		Address:                srv.addr(),
+		Nickname:               "KickMe",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
 		ConnectTimeout:   4 * time.Second,
 		Logger:           log.New(testLogWriter{t}, "", 0),
 		Reconnect: ReconnectConfig{
@@ -874,9 +876,10 @@ func TestClientAutoReconnectRebuildsBookAndKeepsIdentity(t *testing.T) {
 	defer srv.close()
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "ReconnBot",
-		MinSecurityLevel: 8,
+		Address:                srv.addr(),
+		Nickname:               "ReconnBot",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
 		ConnectTimeout:   4 * time.Second,
 		PingInterval:     50 * time.Millisecond,
 		KeepaliveTimeout: 200 * time.Millisecond,
@@ -955,9 +958,10 @@ func TestClientAutoReconnectRestoresPreviousChannel(t *testing.T) {
 	defer srv.close()
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "RestoreChBot",
-		MinSecurityLevel: 8,
+		Address:                srv.addr(),
+		Nickname:               "RestoreChBot",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
 		ConnectTimeout:   4 * time.Second,
 		PingInterval:     50 * time.Millisecond,
 		KeepaliveTimeout: 200 * time.Millisecond,
@@ -1034,9 +1038,10 @@ func TestClientAutoReconnectFallsBackWhenPreviousChannelDeleted(t *testing.T) {
 	defer srv.close()
 
 	c, err := New(Config{
-		Address:          srv.addr(),
-		Nickname:         "FallbackChBot",
-		MinSecurityLevel: 8,
+		Address:                srv.addr(),
+		Nickname:               "FallbackChBot",
+		MinSecurityLevel:       8,
+		AllowCustomLicenseRoot: true,
 		ConnectTimeout:   4 * time.Second,
 		PingInterval:     50 * time.Millisecond,
 		KeepaliveTimeout: 200 * time.Millisecond,

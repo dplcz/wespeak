@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -60,7 +61,10 @@ func (c *Client) performHandshakeAndLogin(ctx context.Context) error {
 
 		// --- Solve RSA Puzzle ---
 		tPuzzle := time.Now()
-		y := crypto.SolveRSAPuzzle(init3.X[:], init3.N[:], init3.Level)
+		y, err := crypto.SolveRSAPuzzleContext(ctx, init3.X[:], init3.N[:], init3.Level)
+		if err != nil {
+			return fmt.Errorf("handshake Init3 RSA puzzle: %w", err)
+		}
 		c.cfg.Logger.Printf("[handshake] RSA puzzle solved in %s", time.Since(tPuzzle).Round(time.Millisecond))
 
 		// --- Step 4 (Init4 + embedded clientinitiv) -> initivexpand / initivexpand2 ---
@@ -322,9 +326,21 @@ func (c *Client) handleInitIvExpand2(ctx context.Context, alpha []byte, cmd *com
 			i, b.BlockType, b.Issuer, b.MaxClients, b.NotBefore.Format("2006-01-02"), b.NotAfter.Format("2006-01-02"))
 	}
 
+	if err := chain.ValidateValidity(time.Now().UTC()); err != nil {
+		return fmt.Errorf("initivexpand2: %w", err)
+	}
+
 	var customRoot []byte
 	if rootStr := row.GetString("root"); rootStr != "" {
-		if r, rerr := base64.StdEncoding.DecodeString(rootStr); rerr == nil && len(r) == 32 {
+		r, rerr := base64.StdEncoding.DecodeString(rootStr)
+		if rerr != nil || len(r) != 32 {
+			return errors.New("initivexpand2: malformed server license root parameter")
+		}
+		if !bytes.Equal(r, crypto.TS3RootLicenseKey[:]) {
+			if !c.cfg.AllowCustomLicenseRoot {
+				return fmt.Errorf("initivexpand2: %w", ErrCustomLicenseRootRejected)
+			}
+			c.cfg.Logger.Printf("[handshake] WARNING: trusting non-official custom license root (AllowCustomLicenseRoot=true)")
 			customRoot = r
 		}
 	}

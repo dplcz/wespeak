@@ -71,6 +71,11 @@ type pendingPacket struct {
 	resendCount int
 }
 
+const (
+	maxReorderBufferPackets  = 512
+	maxFragmentedCommandSize = 4 * 1024 * 1024 // Matches quicklz.maxDecompSize.
+)
+
 type commandStream struct {
 	initialized bool
 	nextPId     uint16
@@ -79,6 +84,7 @@ type commandStream struct {
 
 	inFrag         bool
 	fragCompressed bool
+	fragOverflow   bool
 	fragBuf        []byte
 }
 
@@ -946,6 +952,12 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 	case packet.TypePing:
+		if !c.session.IsInitialized() || pkt.MAC != c.session.SharedMac() {
+			if c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[rx] %s pid=%d rejected: SharedMac mismatch", pkt.Type, pkt.PId)
+			}
+			return
+		}
 		c.markServerActivity()
 		rxNow := time.Now()
 		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
@@ -965,6 +977,12 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 	case packet.TypePong:
+		if !c.session.IsInitialized() || pkt.MAC != c.session.SharedMac() {
+			if c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[rx] %s pid=%d rejected: SharedMac mismatch", pkt.Type, pkt.PId)
+			}
+			return
+		}
 		c.markServerActivity()
 		rxNow := time.Now()
 		rxBytes := uint64(packet.S2CHeaderSize + len(pkt.Payload))
@@ -1007,7 +1025,7 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			usedGen = genID
 		} else {
 			var err error
-			pt, usedGen, err = c.decryptS2CWithAdjacentGen(pkt, genID)
+			pt, usedGen, err = c.decryptS2CSharedWithAdjacentGen(pkt, genID)
 			if err != nil {
 				c.cfg.Logger.Printf("[rx] decrypt %s pid=%d flags=0x%02x gen=%d failed: %v",
 					pkt.Type, pkt.PId, pkt.Flags, genID, err)
@@ -1051,20 +1069,19 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		}
 
 		genID := c.estimateRecvGenID(stream, pkt.PId)
-		pt, _, err := c.decryptS2CWithAdjacentGen(pkt, genID)
+		pt, _, err := c.decryptS2CSharedWithAdjacentGen(pkt, genID)
 		if err != nil {
 			c.cfg.Logger.Printf("[rx] decrypt %s pid=%d gen=%d failed: %v", pkt.Type, pkt.PId, genID, err)
 			return
 		}
 		c.markServerActivity()
 
-		// Always ACK validly decrypted Command/CommandLow packets immediately.
-		if err := c.sendAck(ackType, pkt.PId, false); err != nil && c.cfg.DebugPackets {
-			c.cfg.Logger.Printf("[tx] sendAck error: %v", err)
-		}
-
-		// Reorder & defragment
+		// Reorder & defragment with bounded reorder window and fragment buffer.
+		// Only ACK packets that were already processed or accepted into the reorder buffer
+		// so dropped out-of-window packets are retransmitted once the window advances.
 		var readyCmds []string
+		var shouldAck bool
+		var fragOverflowed bool
 		c.mu.Lock()
 		if !stream.initialized {
 			stream.initialized = true
@@ -1077,9 +1094,14 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 		} else if diff > 32767 {
 			diff -= 65536
 		}
-		if diff >= 0 {
-			if _, exists := stream.buffer[pkt.PId]; !exists {
+		if diff < 0 {
+			shouldAck = true
+		} else if diff < maxReorderBufferPackets {
+			if _, exists := stream.buffer[pkt.PId]; exists {
+				shouldAck = true
+			} else if len(stream.buffer) < maxReorderBufferPackets {
 				stream.buffer[pkt.PId] = bufferedFragment{flags: pkt.Flags, data: pt}
+				shouldAck = true
 			}
 			for {
 				frag, ok := stream.buffer[stream.nextPId]
@@ -1109,14 +1131,44 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 				} else if !stream.inFrag && isFrag {
 					stream.inFrag = true
 					stream.fragCompressed = isComp
-					stream.fragBuf = append(stream.fragBuf[:0], frag.data...)
+					stream.fragOverflow = false
+					if len(frag.data) > maxFragmentedCommandSize {
+						stream.fragOverflow = true
+						stream.fragCompressed = false
+						stream.fragBuf = stream.fragBuf[:0]
+						fragOverflowed = true
+					} else {
+						stream.fragBuf = append(stream.fragBuf[:0], frag.data...)
+					}
 				} else {
+					if stream.fragOverflow {
+						if isFrag {
+							stream.inFrag = false
+							stream.fragOverflow = false
+							stream.fragCompressed = false
+							stream.fragBuf = stream.fragBuf[:0]
+						}
+						continue
+					}
+					if len(stream.fragBuf)+len(frag.data) > maxFragmentedCommandSize {
+						stream.fragBuf = stream.fragBuf[:0]
+						stream.fragCompressed = false
+						fragOverflowed = true
+						if isFrag {
+							stream.inFrag = false
+							stream.fragOverflow = false
+						} else {
+							stream.fragOverflow = true
+						}
+						continue
+					}
 					stream.fragBuf = append(stream.fragBuf, frag.data...)
 					if isFrag {
 						rawData := append([]byte(nil), stream.fragBuf...)
 						wasComp := stream.fragCompressed
 						stream.inFrag = false
 						stream.fragCompressed = false
+						stream.fragOverflow = false
 						stream.fragBuf = stream.fragBuf[:0]
 						if wasComp {
 							decomp, derr := quicklz.Decompress(rawData)
@@ -1132,6 +1184,17 @@ func (c *Client) handlePostHandshakePacket(pkt *packet.S2CPacket) {
 			}
 		}
 		c.mu.Unlock()
+
+		if fragOverflowed {
+			c.cfg.Logger.Printf("[rx] %s fragmented command exceeded %d bytes; dropped", pkt.Type, maxFragmentedCommandSize)
+		}
+		if shouldAck {
+			if err := c.sendAck(ackType, pkt.PId, false); err != nil && c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[tx] sendAck error: %v", err)
+			}
+		} else if c.cfg.DebugPackets {
+			c.cfg.Logger.Printf("[rx] %s pid=%d dropped: reorder buffer full/out of window (diff=%d)", pkt.Type, pkt.PId, diff)
+		}
 
 		for _, rawCmd := range readyCmds {
 			c.dispatchCommand(rawCmd, isLow)
@@ -1164,21 +1227,6 @@ func (c *Client) decryptS2CSharedWithAdjacentGen(pkt *packet.S2CPacket, genID ui
 		return pt2, genID + 1, nil
 	} else if genID > 0 {
 		if pt3, err3 := c.session.DecryptS2C(byte(pkt.Type), pkt.PId, genID-1, pkt.Meta[:], pkt.Payload, pkt.MAC, false); err3 == nil {
-			return pt3, genID - 1, nil
-		}
-		return nil, genID, err
-	} else {
-		return nil, genID, err
-	}
-}
-
-func (c *Client) decryptS2CWithAdjacentGen(pkt *packet.S2CPacket, genID uint32) ([]byte, uint32, error) {
-	if pt, err := c.decryptS2CAdaptive(pkt, genID); err == nil {
-		return pt, genID, nil
-	} else if pt2, err2 := c.decryptS2CAdaptive(pkt, genID+1); err2 == nil {
-		return pt2, genID + 1, nil
-	} else if genID > 0 {
-		if pt3, err3 := c.decryptS2CAdaptive(pkt, genID-1); err3 == nil {
 			return pt3, genID - 1, nil
 		}
 		return nil, genID, err

@@ -20,8 +20,9 @@ func TestConnectModalQuitReturnsStructuredServiceError(t *testing.T) {
 	})
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)

@@ -16,8 +16,9 @@ func TestAppViewDesktopDragMovesClientAndKeepsInspectorButtons(t *testing.T) {
 	defer srv.Close()
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -57,9 +57,10 @@ func TestEventBusMultiSubscriberThrottleAndVolatileShedding(t *testing.T) {
 	mockAudio.SetFrameInterval(5 * time.Millisecond) // 200Hz raw frames
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 50 * time.Millisecond, // 20Hz cap
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     50 * time.Millisecond,
+		AllowCustomLicenseRoot: true, // 20Hz cap
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +101,9 @@ func TestAutoReconnectRebuildsBookVoiceAndMuteState(t *testing.T) {
 
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := NewApp(AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: mockAudio,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -200,9 +202,10 @@ func TestHighConcurrencyStressAndGoroutineLeakCheck(t *testing.T) {
 	mockAudio.SetFrameInterval(10 * time.Millisecond)
 
 	app, err := NewApp(AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 50 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     50 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     200 * time.Millisecond,
 	})
 	if err != nil {

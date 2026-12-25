@@ -18,7 +18,7 @@ func TestOfflineInboxInteraction(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			srv := ts3mock.Start(t)
 			defer srv.Close()
-			app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager()})
+			app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager(), AllowCustomLicenseRoot: true})
 			if err != nil {
 				t.Fatal(err)
 			}

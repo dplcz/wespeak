@@ -18,9 +18,10 @@ func connectMockClient(t *testing.T, srv *ts3mock.Server) (*client.Client, conte
 		t.Fatal(err)
 	}
 	c, err := client.New(client.Config{
-		Address:  srv.Addr(),
-		Identity: id,
-		Nickname: "AdminBot",
+		Address:                srv.Addr(),
+		Identity:               id,
+		Nickname:               "AdminBot",
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -36,8 +36,9 @@ func TestIconBitmapCachingAndBuiltinSkip(t *testing.T) {
 	srv.SetIcon(customID, makeIconPNG(t, 16, 16))
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +138,9 @@ func TestChannelMoveHelpersAndModalActions(t *testing.T) {
 	defer srv.Close()
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)
