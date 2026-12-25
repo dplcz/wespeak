@@ -721,3 +721,183 @@ func TestSessionEncryptDecryptRoundTrip(t *testing.T) {
 		t.Fatalf("real decrypt mismatch: %q err=%v", pt2, err)
 	}
 }
+
+func TestEAXToReuseAndInPlace(t *testing.T) {
+	key := mustHex(t, "8395fcf1e95bebd697bd010bc766aac3")
+	nonce := mustHex(t, "22e7add93cfc6393c57ec0b3c17d6b44")
+	hdr := mustHex(t, "126735fcc320d25a")
+	msg := mustHex(t, "ca40d7446e545ffaed3bd12a740a659ffbbb3ceab7")
+
+	// Empty message into preallocated buffer.
+	var emptyBuf [16]byte
+	emptyCT, emptyTag, err := EAXEncryptFullTo(emptyBuf[:0], key, nonce, hdr, nil)
+	if err != nil || len(emptyCT) != 0 {
+		t.Fatalf("empty EAXEncryptFullTo: len=%d err=%v", len(emptyCT), err)
+	}
+	emptyPT, err := EAXDecryptFullTo(emptyBuf[:0], key, nonce, hdr, emptyCT, emptyTag)
+	if err != nil || len(emptyPT) != 0 {
+		t.Fatalf("empty EAXDecryptFullTo: len=%d err=%v", len(emptyPT), err)
+	}
+
+	// In-place encrypt & decrypt (dst shares backing array and start offset with src).
+	work := append([]byte(nil), msg...)
+	ct, mac, err := EAXEncryptTo(work[:0], key, nonce, hdr, work)
+	if err != nil || len(ct) != len(msg) {
+		t.Fatalf("in-place EAXEncryptTo: len=%d err=%v", len(ct), err)
+	}
+	if &ct[0] != &work[0] {
+		t.Fatal("expected in-place EAXEncryptTo to reuse dst backing array")
+	}
+
+	// Tampered MAC must return ErrInvalidMAC without mutating dst.
+	savedCT := append([]byte(nil), ct...)
+	badMAC := mac
+	badMAC[0] ^= 0x55
+	if _, err := EAXDecryptTo(ct[:0], key, nonce, hdr, ct, badMAC); err != ErrInvalidMAC {
+		t.Fatalf("expected ErrInvalidMAC, got %v", err)
+	}
+	if !bytes.Equal(ct, savedCT) {
+		t.Fatal("failed EAXDecryptTo mutated ciphertext buffer in-place")
+	}
+
+	// Valid in-place decrypt restores original plaintext.
+	pt, err := EAXDecryptTo(ct[:0], key, nonce, hdr, ct, mac)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("in-place EAXDecryptTo mismatch: err=%v got=%x want=%x", err, pt, msg)
+	}
+}
+
+func TestSessionCachePrunesOldGenerations(t *testing.T) {
+	sess := NewSession()
+	var siv [64]byte
+	var smac [8]byte
+	_, _ = rand.Read(siv[:])
+	_, _ = rand.Read(smac[:])
+	if err := sess.SetSharedSecret(siv[:], smac); err != nil {
+		t.Fatal(err)
+	}
+
+	for gen := uint32(0); gen <= 20; gen++ {
+		if _, _, err := sess.deriveKeyNonce(DirS2C, 0, gen, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sess.deriveKeyNonce(DirC2S, 0, gen, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sess.mu.RLock()
+	cacheLen := len(sess.cache)
+	_, hasOld := sess.cache[cacheKey{dir: DirS2C, pType: 0, genID: 17}]
+	_, has18 := sess.cache[cacheKey{dir: DirS2C, pType: 0, genID: 18}]
+	_, has19 := sess.cache[cacheKey{dir: DirS2C, pType: 0, genID: 19}]
+	_, has20 := sess.cache[cacheKey{dir: DirS2C, pType: 0, genID: 20}]
+	sess.mu.RUnlock()
+
+	if cacheLen != 6 {
+		t.Fatalf("expected 6 retained cache entries (3 per direction), got %d", cacheLen)
+	}
+	if hasOld || !has18 || !has19 || !has20 {
+		t.Fatalf("unexpected retention window: has17=%v has18=%v has19=%v has20=%v", hasOld, has18, has19, has20)
+	}
+
+	// Ancient generation lookups must still derive correctly without re-inserting into cache.
+	if _, _, err := sess.deriveKeyNonce(DirS2C, 0, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	sess.mu.RLock()
+	afterLen := len(sess.cache)
+	sess.mu.RUnlock()
+	if afterLen != 6 {
+		t.Fatalf("ancient genID polluted cache: len=%d want 6", afterLen)
+	}
+
+	// Resetting shared secret clears cache and maxGen tracking.
+	if err := sess.SetSharedSecret(siv[:], smac); err != nil {
+		t.Fatal(err)
+	}
+	sess.mu.RLock()
+	if len(sess.cache) != 0 || sess.hasMaxGen[0][0] || sess.hasMaxGen[1][0] {
+		sess.mu.RUnlock()
+		t.Fatal("SetSharedSecret did not reset cache and maxGen state")
+	}
+	sess.mu.RUnlock()
+}
+
+func BenchmarkEAXEncryptTo(b *testing.B) {
+	var key, nonce [16]byte
+	var hdr [5]byte
+	payload := make([]byte, 160)
+	var dst [160]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := EAXEncryptTo(dst[:0], key[:], nonce[:], hdr[:], payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkEAXDecryptTo(b *testing.B) {
+	var key, nonce [16]byte
+	var hdr [5]byte
+	payload := make([]byte, 160)
+	ct, mac, err := EAXEncrypt(key[:], nonce[:], hdr[:], payload)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var dst [160]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := EAXDecryptTo(dst[:0], key[:], nonce[:], hdr[:], ct, mac); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkSessionEncryptC2STo(b *testing.B) {
+	sess := NewSession()
+	var siv [64]byte
+	var smac [8]byte
+	if err := sess.SetSharedSecret(siv[:], smac); err != nil {
+		b.Fatal(err)
+	}
+	var meta [5]byte
+	payload := make([]byte, 160)
+	var dst [160]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := sess.EncryptC2STo(dst[:0], 0, uint16(i), 0, meta[:], payload, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkSessionDecryptS2CTo(b *testing.B) {
+	sess := NewSession()
+	var siv [64]byte
+	var smac [8]byte
+	if err := sess.SetSharedSecret(siv[:], smac); err != nil {
+		b.Fatal(err)
+	}
+	var meta [3]byte
+	payload := make([]byte, 160)
+	key, nonce, err := sess.deriveKeyNonce(DirS2C, 0, 0, 1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ct, mac, err := EAXEncrypt(key[:], nonce[:], meta[:], payload)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var dst [160]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := sess.DecryptS2CTo(dst[:0], 0, 1, 0, meta[:], ct, mac, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

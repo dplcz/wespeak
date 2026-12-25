@@ -28,6 +28,14 @@ type cacheKey struct {
 	genID uint32
 }
 
+const (
+	// maxCachedGenRetain retains the latest generation plus two preceding generations
+	// per (dir, pType) stream so adjacent out-of-order wraparound packets stay hot
+	// while older genIDs are reclaimed immediately.
+	maxCachedGenRetain uint32 = 2
+	maxTrackedPType           = 9
+)
+
 // Session manages TS3 symmetric packet encryption/decryption keys and cache.
 type Session struct {
 	mu          sync.RWMutex
@@ -35,6 +43,8 @@ type Session struct {
 	sharedMac   [8]byte
 	initialized bool
 	cache       map[cacheKey][32]byte
+	maxGen      [2][maxTrackedPType]uint32
+	hasMaxGen   [2][maxTrackedPType]bool
 }
 
 // NewSession returns an uninitialized crypto session (only FakeKey works until SetSharedSecret is called).
@@ -55,6 +65,8 @@ func (s *Session) SetSharedSecret(sharedIV []byte, sharedMac [8]byte) error {
 	s.sharedMac = sharedMac
 	s.initialized = true
 	clear(s.cache)
+	s.maxGen = [2][maxTrackedPType]uint32{}
+	s.hasMaxGen = [2][maxTrackedPType]bool{}
 	return nil
 }
 
@@ -85,16 +97,36 @@ func (s *Session) deriveKeyNonce(dir Direction, pType byte, genID uint32, pID ui
 	s.mu.RUnlock()
 
 	if !ok {
-		tmp := make([]byte, 6+len(siv))
+		var tmp [70]byte
 		tmp[0] = byte(dir)
 		tmp[1] = pType & 0x0F
 		binary.BigEndian.PutUint32(tmp[2:6], genID)
 		copy(tmp[6:], siv)
-		base = sha256.Sum256(tmp)
+		base = sha256.Sum256(tmp[:6+len(siv)])
 
 		s.mu.Lock()
 		if s.initialized {
-			s.cache[ck] = base
+			di := int(ck.dir & 1)
+			pt := int(ck.pType)
+			if pt < maxTrackedPType {
+				if !s.hasMaxGen[di][pt] || ck.genID > s.maxGen[di][pt] {
+					s.hasMaxGen[di][pt] = true
+					s.maxGen[di][pt] = ck.genID
+					s.cache[ck] = base
+					if ck.genID > maxCachedGenRetain {
+						cutoff := ck.genID - maxCachedGenRetain
+						for k := range s.cache {
+							if k.dir == ck.dir && k.pType == ck.pType && k.genID < cutoff {
+								delete(s.cache, k)
+							}
+						}
+					}
+				} else if s.maxGen[di][pt] <= maxCachedGenRetain || ck.genID >= s.maxGen[di][pt]-maxCachedGenRetain {
+					s.cache[ck] = base
+				}
+			} else {
+				s.cache[ck] = base
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -108,24 +140,36 @@ func (s *Session) deriveKeyNonce(dir Direction, pType byte, genID uint32, pID ui
 
 // EncryptC2S encrypts an outgoing Client->Server packet payload using SharedIV (or FakeKey if useFake is true).
 func (s *Session) EncryptC2S(pType byte, pID uint16, genID uint32, meta, payload []byte, useFake bool) ([]byte, [8]byte, error) {
+	return s.EncryptC2STo(nil, pType, pID, genID, meta, payload, useFake)
+}
+
+// EncryptC2STo encrypts an outgoing Client->Server packet payload into dst using SharedIV
+// (or FakeKey if useFake is true), reusing dst when cap(dst) >= len(payload).
+func (s *Session) EncryptC2STo(dst []byte, pType byte, pID uint16, genID uint32, meta, payload []byte, useFake bool) ([]byte, [8]byte, error) {
 	if useFake {
-		return EAXEncrypt(FakeKey[:], FakeNonce[:], meta, payload)
+		return EAXEncryptTo(dst, FakeKey[:], FakeNonce[:], meta, payload)
 	}
 	key, nonce, err := s.deriveKeyNonce(DirC2S, pType, genID, pID)
 	if err != nil {
 		return nil, [8]byte{}, err
 	}
-	return EAXEncrypt(key[:], nonce[:], meta, payload)
+	return EAXEncryptTo(dst, key[:], nonce[:], meta, payload)
 }
 
 // DecryptS2C decrypts an incoming Server->Client packet payload using SharedIV (or FakeKey if useFake is true).
 func (s *Session) DecryptS2C(pType byte, pID uint16, genID uint32, meta, ciphertext []byte, mac [8]byte, useFake bool) ([]byte, error) {
+	return s.DecryptS2CTo(nil, pType, pID, genID, meta, ciphertext, mac, useFake)
+}
+
+// DecryptS2CTo decrypts an incoming Server->Client packet payload into dst using SharedIV
+// (or FakeKey if useFake is true), reusing dst when cap(dst) >= len(ciphertext).
+func (s *Session) DecryptS2CTo(dst []byte, pType byte, pID uint16, genID uint32, meta, ciphertext []byte, mac [8]byte, useFake bool) ([]byte, error) {
 	if useFake {
-		return EAXDecrypt(FakeKey[:], FakeNonce[:], meta, ciphertext, mac)
+		return EAXDecryptTo(dst, FakeKey[:], FakeNonce[:], meta, ciphertext, mac)
 	}
 	key, nonce, err := s.deriveKeyNonce(DirS2C, pType, genID, pID)
 	if err != nil {
 		return nil, err
 	}
-	return EAXDecrypt(key[:], nonce[:], meta, ciphertext, mac)
+	return EAXDecryptTo(dst, key[:], nonce[:], meta, ciphertext, mac)
 }

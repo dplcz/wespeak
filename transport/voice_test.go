@@ -32,7 +32,7 @@ func deriveTestKeyNonce(dir crypto.Direction, pType packet.PacketType, genID uin
 	return key, nonce
 }
 
-func makeTestTransportWithUDP(t *testing.T, onVoice func(IncomingVoicePacket)) (*Client, *net.UDPConn, []byte, [8]byte) {
+func makeTestTransportWithUDP(t testing.TB, onVoice func(IncomingVoicePacket)) (*Client, *net.UDPConn, []byte, [8]byte) {
 	t.Helper()
 
 	srvConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -202,6 +202,7 @@ func TestVoiceAndWhisperGenIDWraparoundC2SAndS2C(t *testing.T) {
 		received []IncomingVoicePacket
 	)
 	c, srvConn, siv, sharedMac := makeTestTransportWithUDP(t, func(pkt IncomingVoicePacket) {
+		pkt.Payload = append([]byte(nil), pkt.Payload...)
 		mu.Lock()
 		received = append(received, pkt)
 		mu.Unlock()
@@ -344,5 +345,51 @@ func TestVoiceAndWhisperGenIDWraparoundC2SAndS2C(t *testing.T) {
 	}
 	if c.whisperInGen.genID != 3 || c.whisperInGen.lastPId != 0x0002 {
 		t.Fatalf("unexpected whisperInGen state: %+v", c.whisperInGen)
+	}
+}
+
+func BenchmarkSendVoiceEncrypted(b *testing.B) {
+	c, srvConn, _, _ := makeTestTransportWithUDP(b, nil)
+	go func() {
+		var buf [512]byte
+		for {
+			if _, _, err := srvConn.ReadFromUDP(buf[:]); err != nil {
+				return
+			}
+		}
+	}()
+	payload := make([]byte, 160)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.SendVoice(payload, true); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkHandleVoiceEncrypted(b *testing.B) {
+	c, _, siv, _ := makeTestTransportWithUDP(b, func(pkt IncomingVoicePacket) {})
+	payload := make([]byte, 160)
+	var meta [3]byte
+	binary.BigEndian.PutUint16(meta[0:2], 1)
+	meta[2] = byte(packet.TypeVoice)
+	key, nonce := deriveTestKeyNonce(crypto.DirS2C, packet.TypeVoice, 0, 1, siv)
+	ct, mac, err := crypto.EAXEncrypt(key[:], nonce[:], meta[:], payload)
+	if err != nil {
+		b.Fatal(err)
+	}
+	pkt := &packet.S2CPacket{
+		MAC:     mac,
+		PId:     1,
+		Type:    packet.TypeVoice,
+		Meta:    meta,
+		Payload: ct,
+	}
+	var ptBuf [packet.MaxPacketSize]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		c.handlePostHandshakePacketTo(pkt, ptBuf[:0])
 	}
 }

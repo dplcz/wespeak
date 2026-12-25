@@ -43,3 +43,75 @@ func TestInitPacketsAndFragmentation(t *testing.T) {
 		t.Fatalf("frag 2 flags = 0x%02x", frags[2].Flags)
 	}
 }
+
+func TestEncodeToAndParseS2CTo(t *testing.T) {
+	hdr := C2SHeader{
+		MAC:   [8]byte{1, 2, 3, 4, 5, 6, 7, 8},
+		PId:   0x1234,
+		CId:   0x0007,
+		Flags: FlagNewProtocol,
+		Type:  TypeVoiceWhisper,
+	}
+	payload := []byte("hello-voice")
+	var wireBuf [MaxPacketSize]byte
+	copy(wireBuf[C2SHeaderSize:], payload)
+	// Same-offset in-place payload should not corrupt data.
+	wire := hdr.EncodeTo(wireBuf[:0], wireBuf[C2SHeaderSize:C2SHeaderSize+len(payload)])
+	if len(wire) != C2SHeaderSize+len(payload) || &wire[0] != &wireBuf[0] {
+		t.Fatalf("unexpected EncodeTo result: len=%d reused=%v", len(wire), &wire[0] == &wireBuf[0])
+	}
+	if !bytes.Equal(wire[C2SHeaderSize:], payload) {
+		t.Fatalf("in-place EncodeTo payload mismatch: %q", wire[C2SHeaderSize:])
+	}
+
+	raw := make([]byte, S2CHeaderSize+len(payload))
+	copy(raw[0:8], hdr.MAC[:])
+	raw[8], raw[9] = 0x12, 0x34
+	raw[10] = FlagNewProtocol | byte(TypeVoiceWhisper)
+	copy(raw[S2CHeaderSize:], payload)
+
+	var pkt S2CPacket
+	if err := ParseS2CTo(&pkt, raw); err != nil {
+		t.Fatalf("ParseS2CTo: %v", err)
+	}
+	if pkt.PId != 0x1234 || pkt.Flags != FlagNewProtocol || pkt.Type != TypeVoiceWhisper || !bytes.Equal(pkt.Payload, payload) {
+		t.Fatalf("unexpected ParseS2CTo result: %+v", pkt)
+	}
+	if &pkt.Payload[0] != &raw[S2CHeaderSize] {
+		t.Fatal("expected ParseS2CTo payload to alias raw buffer")
+	}
+
+	// ParseS2C must return an independent copy.
+	owned, err := ParseS2C(raw)
+	if err != nil {
+		t.Fatalf("ParseS2C: %v", err)
+	}
+	raw[S2CHeaderSize] ^= 0xFF
+	if !bytes.Equal(owned.Payload, payload) {
+		t.Fatal("ParseS2C payload aliased raw input")
+	}
+}
+
+func BenchmarkEncodeTo(b *testing.B) {
+	hdr := C2SHeader{PId: 42, CId: 7, Type: TypeVoice}
+	payload := make([]byte, 160)
+	var dst [MaxPacketSize]byte
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = hdr.EncodeTo(dst[:0], payload)
+	}
+}
+
+func BenchmarkParseS2CTo(b *testing.B) {
+	raw := make([]byte, S2CHeaderSize+160)
+	raw[10] = byte(TypeVoice)
+	var pkt S2CPacket
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := ParseS2CTo(&pkt, raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

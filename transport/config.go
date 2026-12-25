@@ -115,6 +115,7 @@ type Config struct {
 	// OnCommand is called for every incoming S2C command/notification after login starts.
 	OnCommand func(cmd *command.Command)
 	// OnVoice is called for every valid incoming S2C Voice or VoiceWhisper packet.
+	// pkt.Payload is only valid for the duration of the callback; callers retaining it must copy.
 	OnVoice func(pkt IncomingVoicePacket)
 	// OnDisconnect is called if the connection closes due to timeout or server kick/error.
 	OnDisconnect func(err error)
