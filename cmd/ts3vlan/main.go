@@ -21,13 +21,13 @@ import (
 	"ts3client/internal/vlan"
 )
 
-const usageText = `ts3vlan — experimental FEAT-029 channel VLAN runner (Phase 0–2)
+const usageText = `ts3vlan — experimental FEAT-029 channel VLAN runner (Phase 0–3)
 
 Usage:
   ts3vlan probe  [flags]   Run Phase 0 black-box probe (plugincmd + VoiceWhisper NP=0)
-  ts3vlan on     [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -ctl)
-  ts3vlan off    [flags]   Disable VLAN on a running node (-ctl)
-  ts3vlan status [flags]   Query status, peers, voice, and relay stats (-ctl)
+  ts3vlan on     [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -tun / -ctl)
+  ts3vlan off    [flags]   Disable VLAN (and tear down TUN) on a running node (-ctl)
+  ts3vlan status [flags]   Query status, peers, voice, relay, and TUN stats (-ctl)
   ts3vlan ping   [flags]   Run WVL1 DataPing RTT check (via -ctl or standalone -addr/-env)
   ts3vlan bench  [flags]   Run DataPing 440B vs 1280B benchmark (via -ctl, standalone, or -pair)
   ts3vlan fwd    [flags]   Manage local TCP/UDP port forward (via -ctl or standalone -addr/-env)

@@ -5,9 +5,12 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -453,4 +456,246 @@ func TestClientVLANPhase2BenchAndPortForwardE2E(t *testing.T) {
 	waitCondition(t, 2*time.Second, func() bool {
 		return len(cA.VLANRelayStats().Forwards) == 0 && len(cA.VLANStatus().Peers) == 0
 	}, "peer left cleared VLAN peers and forwards")
+}
+
+type fakeClientTUN struct {
+	name     string
+	mu       sync.Mutex
+	configs  []netip.Prefix
+	inbound  chan []byte
+	outbound chan []byte
+	closed   bool
+	closeCh  chan struct{}
+}
+
+func newFakeClientTUN(name string) *fakeClientTUN {
+	return &fakeClientTUN{
+		name:     name,
+		inbound:  make(chan []byte, 16),
+		outbound: make(chan []byte, 16),
+		closeCh:  make(chan struct{}),
+	}
+}
+
+func (f *fakeClientTUN) Name() string { return f.name }
+
+func (f *fakeClientTUN) ReadPacket(buf []byte) (int, error) {
+	select {
+	case <-f.closeCh:
+		return 0, io.EOF
+	case pkt := <-f.inbound:
+		return copy(buf, pkt), nil
+	}
+}
+
+func (f *fakeClientTUN) WritePacket(pkt []byte) error {
+	f.mu.Lock()
+	closed := f.closed
+	f.mu.Unlock()
+	if closed {
+		return io.EOF
+	}
+	select {
+	case f.outbound <- append([]byte(nil), pkt...):
+		return nil
+	default:
+		return errors.New("fake client TUN full")
+	}
+}
+
+func (f *fakeClientTUN) ConfigureIPv4(prefix netip.Prefix, _ int) error {
+	f.mu.Lock()
+	f.configs = append(f.configs, prefix)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeClientTUN) Close() error {
+	f.mu.Lock()
+	if !f.closed {
+		f.closed = true
+		close(f.closeCh)
+	}
+	f.mu.Unlock()
+	return nil
+}
+
+func makeTestIPv4UDP(src, dst netip.Addr, dstPort uint16, payload []byte) []byte {
+	total := 28 + len(payload)
+	pkt := make([]byte, total)
+	pkt[0] = 0x45
+	binary.BigEndian.PutUint16(pkt[2:4], uint16(total))
+	pkt[8] = 64
+	pkt[9] = 17
+	s4, d4 := src.As4(), dst.As4()
+	copy(pkt[12:16], s4[:])
+	copy(pkt[16:20], d4[:])
+	binary.BigEndian.PutUint16(pkt[20:22], 50000)
+	binary.BigEndian.PutUint16(pkt[22:24], dstPort)
+	binary.BigEndian.PutUint16(pkt[24:26], uint16(8+len(payload)))
+	copy(pkt[28:], payload)
+	return pkt
+}
+
+func TestClientVLANTUNBridgeCoexistenceAndTeardownE2E(t *testing.T) {
+	srvA := ts3mock.Start(t)
+	defer srvA.Close()
+	srvB := ts3mock.Start(t)
+	defer srvB.Close()
+
+	audioCfg := storage.DefaultSettings().Audio
+	makeClient := func(srv *ts3mock.Server, nick string) *Client {
+		t.Helper()
+		c, err := New(Config{
+			Address:                srv.Addr(),
+			Nickname:               nick,
+			MinSecurityLevel:       0,
+			AllowCustomLicenseRoot: true,
+			Reconnect:              ReconnectConfig{Enabled: Bool(false)},
+			Voice: VoiceConfig{
+				Enabled:         true,
+				DisableCapture:  true,
+				DisablePlayback: true,
+				AudioSettings:   &audioCfg,
+			},
+			VLAN: VLANConfig{
+				MTU:               vlan.FragMTU,
+				AllowFrag:         true,
+				GlobalPPS:         200,
+				GlobalBytesPerSec: 256 * 1024,
+			},
+		})
+		if err != nil {
+			t.Fatalf("New %s: %v", nick, err)
+		}
+		return c
+	}
+
+	cA := makeClient(srvA, "TunNodeA")
+	cB := makeClient(srvB, "TunNodeB")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cA.Connect(ctx); err != nil {
+		t.Fatalf("cA Connect: %v", err)
+	}
+	defer cA.Disconnect("tun e2e done")
+	if err := cB.Connect(ctx); err != nil {
+		t.Fatalf("cB Connect: %v", err)
+	}
+	defer cB.Disconnect("tun e2e done")
+
+	const idA, idB = protocol.ClientId(41), protocol.ClientId(42)
+	meA, _ := cA.Book().OwnClient()
+	meB, _ := cB.Book().OwnClient()
+	srvA.PushCommand(fmt.Sprintf("notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=TunNodeB", idB, *meB.Uid), false)
+	srvB.PushCommand(fmt.Sprintf("notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=TunNodeA", idA, *meA.Uid), false)
+	waitCondition(t, 2*time.Second, func() bool {
+		_, okB := cA.Book().Client(idB)
+		_, okA := cB.Book().Client(idA)
+		return okA && okB
+	}, "peers visible")
+
+	uidA, uidB := string(*meA.Uid), string(*meB.Uid)
+	srvA.SetPluginCmdHandler(func(_ uint16, name, data string, targetMode int, _ uint16) {
+		srvB.PushPluginCmd(name, data, uint16(idA), "TunNodeA", uidA)
+		if targetMode == int(protocol.PluginTargetModeCurrentChannel) {
+			srvA.PushPluginCmd(name, data, uint16(cA.OwnClientID()), "TunNodeA", uidA)
+		}
+	})
+	srvB.SetPluginCmdHandler(func(_ uint16, name, data string, targetMode int, _ uint16) {
+		srvA.PushPluginCmd(name, data, uint16(idB), "TunNodeB", uidB)
+		if targetMode == int(protocol.PluginTargetModeCurrentChannel) {
+			srvB.PushPluginCmd(name, data, uint16(cB.OwnClientID()), "TunNodeB", uidB)
+		}
+	})
+	relayWhisper := func(dstSrv *ts3mock.Server, fromID protocol.ClientId, flags uint8, encrypted bool, payload []byte) {
+		c2s, err := vproto.DecodeC2SWhisper(payload, (flags&packet.FlagNewProtocol) != 0)
+		if err != nil {
+			return
+		}
+		s2c, err := vproto.S2CVoicePacket{
+			VoiceID:  c2s.VoiceID,
+			ClientID: fromID,
+			Codec:    c2s.Codec,
+			Data:     c2s.Data,
+			Whisper:  true,
+		}.Encode()
+		if err != nil {
+			return
+		}
+		dstSrv.PushVoice(packet.TypeVoiceWhisper, encrypted, s2c)
+	}
+	srvA.SetVoiceWhisperHandler(func(_ uint16, flags uint8, encrypted bool, payload []byte) {
+		relayWhisper(srvB, idA, flags, encrypted, payload)
+	})
+	srvB.SetVoiceWhisperHandler(func(_ uint16, flags uint8, encrypted bool, payload []byte) {
+		relayWhisper(srvA, idB, flags, encrypted, payload)
+	})
+
+	if err := cA.EnableVLAN(ctx); err != nil {
+		t.Fatalf("cA EnableVLAN: %v", err)
+	}
+	if err := cB.EnableVLAN(ctx); err != nil {
+		t.Fatalf("cB EnableVLAN: %v", err)
+	}
+	waitCondition(t, 3*time.Second, func() bool {
+		stA, stB := cA.VLANStatus(), cB.VLANStatus()
+		return len(stA.Peers) == 1 && stA.Peers[0].Established && stA.Peers[0].HasGroupKey &&
+			len(stB.Peers) == 1 && stB.Peers[0].Established && stB.Peers[0].HasGroupKey
+	}, "mutual handshake")
+
+	devA := newFakeClientTUN("cliTunA")
+	devB := newFakeClientTUN("cliTunB")
+	tcfg := vlan.TUNConfig{MTU: vlan.DefaultMTU, BroadcastPorts: []uint16{4445}}
+	if err := cA.startVLANTUNWithDevice(devA, tcfg); err != nil {
+		t.Fatalf("cA startVLANTUNWithDevice: %v", err)
+	}
+	if err := cB.startVLANTUNWithDevice(devB, tcfg); err != nil {
+		t.Fatalf("cB startVLANTUNWithDevice: %v", err)
+	}
+	// Verify AppRelay mux coexists with TUN without breaking PayloadIPv4 delivery.
+	if err := cB.ExposeVLANPort("udp", 9002, vlan.RelayEchoTarget); err != nil {
+		t.Fatalf("ExposeVLANPort coexist: %v", err)
+	}
+
+	vipA := netip.MustParseAddr(cA.VLANStatus().OwnVIP)
+	vipB := netip.MustParseAddr(cB.VLANStatus().OwnVIP)
+
+	// Unicast IPv4 A -> B
+	uni := makeTestIPv4UDP(vipA, vipB, 7777, []byte("tun-uni-e2e"))
+	devA.inbound <- uni
+	select {
+	case got := <-devB.outbound:
+		if !bytes.Equal(got, uni) {
+			t.Fatalf("unicast IPv4 mismatch: got %x want %x", got, uni)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for unicast IPv4 on cliTunB")
+	}
+
+	// Controlled broadcast A -> B on allowed port 4445
+	bc := makeTestIPv4UDP(vipA, netip.MustParseAddr("255.255.255.255"), 4445, []byte("tun-bc-e2e"))
+	devA.inbound <- bc
+	select {
+	case got := <-devB.outbound:
+		if !bytes.Equal(got, bc) {
+			t.Fatalf("broadcast IPv4 mismatch: got %x want %x", got, bc)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for broadcast IPv4 on cliTunB")
+	}
+
+	// DisableVLAN cleanly tears down TUN adapter.
+	if err := cA.DisableVLAN(ctx); err != nil {
+		t.Fatalf("DisableVLAN: %v", err)
+	}
+	if cA.VLANTUNStatus().Running {
+		t.Fatal("expected TUN Running=false after DisableVLAN")
+	}
+	devA.mu.Lock()
+	closed := devA.closed
+	devA.mu.Unlock()
+	if !closed {
+		t.Fatal("expected fakeClientTUN closed on DisableVLAN")
+	}
 }

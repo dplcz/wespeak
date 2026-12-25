@@ -105,4 +105,18 @@ func TestParseRelaySpecsAndLoopbackValidation(t *testing.T) {
 	if err := validateLoopbackAddr("192.168.1.5:17777"); err == nil {
 		t.Fatal("expected LAN IP rejected")
 	}
+
+	ports, err := parsePortList("4445, 25565, 27015")
+	if err != nil || len(ports) != 3 || ports[0] != 4445 || ports[2] != 27015 {
+		t.Fatalf("unexpected parsePortList: %v err=%v", ports, err)
+	}
+	if empty, err := parsePortList(""); err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty port list valid, got %v err=%v", empty, err)
+	}
+	if _, err := parsePortList("4445,0"); err == nil {
+		t.Fatal("expected port 0 rejected")
+	}
+	if _, err := parsePortList("70000"); err == nil {
+		t.Fatal("expected port >65535 rejected")
+	}
 }

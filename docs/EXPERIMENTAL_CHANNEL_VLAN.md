@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1–2 代码、离线全测与单机 4 节点实服 PoC 完成（待 CI `-race` 与后续多机复核）  
+> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1–3 代码、离线全测与双机实服联调完成（无残留网卡/路由、无服务端异常告警；待进入 Phase 4 决策与提交跑 CI）  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
@@ -191,13 +191,15 @@ type DataPlane interface {
 | 文件/包 | 变更性质 | 具体改动 |
 | :--- | :---: | :--- |
 | `internal/vlan/`（新包） | 新增 | `protocol.go`（控制面 JSON）、`frame.go`（WVL1 编解码/分片重组）、`crypto.go`（X25519/HKDF/AES-GCM/防重放）、`limiter.go`（令牌桶）、`dataplane.go`（`DataPlane` 与 `WhisperDataPlane`）、`manager.go`（状态机、IP 仲裁、统计指标）、`bench.go`（Phase 2 `DataPing` 440 B vs 1280 B 基准）、`relay_app.go`（Phase 2 默认拒绝的 TCP SACK 选择重传与 UDP 端口转发） |
-| `internal/vlan/tun_windows.go`（Phase 3） | 新增 | 带 `//go:build windows && experimental_vlan` 隔离，动态加载 `wintun.dll`（纯 Go `syscall`/Windows API，**零 CGO**）创建 L3 适配器、配置 `10.244.x.y/24` 地址与 MTU（`440` 或 `1280`）、TCP MSS Clamping 与受控 UDP 发现广播白名单 |
-| `internal/vlan/tun_stub.go`（Phase 3） | 新增 | 默认构建/非 Windows 构建的空实现，确保零驱动依赖与 Android 传递依赖门禁不受影响 |
+| `internal/vlan/tun.go`（Phase 3） | 新增 | 跨平台纯 Go L3 桥接：`TUNDevice` 接口、IPv4 校验、RFC 1624 TCP MSS Clamping（预留 60 B IP+TCP 选项余量：`440 B -> 380` / `1280 B -> 1220`）、默认拒绝的受控 UDP 局域网发现广播白名单与限速、双向防伪造源/目的 IP 检查与频道切换 VIP 自动同步 |
+| `internal/vlan/limiter.go` / `manager.go`（Phase 3 调优） | 增强 | 新增 `AllowDataBatch` 原子整包令牌预留（根治分片包半截发完丢尾片造成的重组超时风暴）；支持默认关闭的实验 `AllowJumbo`（仅限自建服对比测试） |
+| `internal/vlan/tun_windows.go` / `wintun_windows.go`（Phase 3） | 新增 | `//go:build windows && experimental_vlan && (amd64 || arm64)` 隔离；纯 Go（`golang.org/x/sys/windows`，**零 CGO**）管理员提权校验、`WinVerifyTrustEx` Authenticode 验签与可选 SHA-256 哈希钉扎、`LoadLibraryEx` 安全加载 `wintun.dll`、经 `iphlpapi.dll` 直接配置 `10.244.x.y/24` + MTU（自动钳制 OS `NlMtu >= 576` 并告警 `<576`）+ 低优先级 Metric (`256`)、`ntdll!RtlMoveMemory` 零 `unsafeptr` 告警复制与 `Close()` 全链路资源清理 |
+| `internal/vlan/tun_stub.go`（Phase 3） | 新增 | 默认构建、32 位、非 Windows 构建的空实现（排除 Android/iOS），返回 `ErrTUNUnsupported`，确保零驱动依赖与手机端隔离门禁不受影响 |
 | [client/client.go](../client/client.go) | 微改 | ① 新增 `SendPluginCommand(...)` 发送 `PluginCommandRequest`；② 捕获 `*protocol.PluginCommand` 分发给 `c.vlan`（校验本频道归属）；③ 在 `ClientLeftEvent` / `ClientMovedEvent` / 重连 / `Close` 通知 `c.vlan` 清理或重播 `hello` |
 | [client/voice.go](../client/voice.go) | 微改 | 在 `handleVoicePacket` 进入 `v.HandleIncomingVoice` 前置 `c.vlan.TryConsumeWhisper(...)` 分流 |
 | `client/vlan.go` | 新增 | 封装启用/停用/状态查询/统计快照 API 与事件 |
 | `internal/ts3mock/` | 扩展 | 支持 `plugincmd -> notifyplugincmd` 路由与 `VoiceWhisper(NP=0)` 按 `ClientIds` 定向转发，支撑离线端到端测试 |
-| `cmd/ts3vlan/`（Phase 0–2 决策已确认） | 新增 | 独立实验入口（避免提前将实验 DTO 固化进 `service/` 契约，并严格遵守 `cmd/ts3cli` `TestCLIConsumesOnlyServicePackage` 门禁）；提供 `on|off|status|ping|bench|fwd ...` 子命令（Phase 3 增加 `tun` 开关） |
+| `cmd/ts3vlan/`（Phase 0–3 决策已确认） | 新增 | 独立实验入口（避免提前将实验 DTO 固化进 `service/` 契约，并严格遵守 `cmd/ts3cli` `TestCLIConsumesOnlyServicePackage` 门禁）；提供 `on|off|status|ping|bench|fwd ...` 子命令及 Phase 3 `-tun` 开关（`-wintun` / `-wintun-sha256` / `-bcast-ports` / `-tun-mtu` / `-tun-mss` / 默认关闭的实验 `-jumbo`） |
 
 > [!TIP]
 > 实验功能默认关闭（`Config.VLAN.Enabled == false`），未开启时 `handleVoicePacket` 仅多一次 `c.vlan != nil` 指针判断，**零热路径开销、零行为回归**。
@@ -233,7 +235,7 @@ type DataPlane interface {
 | **Phase 0：黑盒协议探针** | 0.5–1 天 | `-tags=live` 探针直连自建服，验证 `plugincmd` 与 `VoiceWhisper(NP=0)` | **已通过（`GO_WHISPER`）**：2026-12-25 在自建服完成 4 轮实测（明文/加密频道各 2 轮），详见下文实测摘要 |
 | **Phase 1：核心包 + 离线全测** | 2–3 天 | `internal/vlan`（控制面/密码学/防重放/分片/限速/`WhisperDataPlane`）、`client/` 挂载、`internal/ts3mock` 扩展 | ① `CGO_ENABLED=0 go test -race ./internal/vlan/... ./client/...` 全绿；② 覆盖伪造 `invokeruid`、跨频道消息、重放、密钥轮换、`epoch` 错位、分片乱序/丢失超时、切频道销毁密钥、真语音+VLAN 并发零串音 |
 | **Phase 2：无驱动应用层 POC** | 1–2 天 | 独立 `cmd/ts3vlan`（不改动 `service/` 契约与 `cmd/ts3cli` 门禁），提供 `DataPing` 基准测试与**本地 TCP/UDP 端口转发**（`127.0.0.1:L -> peerVIP:R`） | 在自建服上 **2–4 台节点**实测：① 双向 Ping 与吞吐基准（对比 440B vs 1280B 分片）；② 同时开麦通话 ≥ 5 分钟无明显卡顿/爆音；③ 真实低速应用（如 SSH 或小型 UDP 联机协议）可用；④ 无防刷屏误杀、无服务端告警 |
-| **Phase 3：Windows L3 TUN** | 3–5 天 | 在 `windows && experimental_vlan` 下动态加载 `wintun.dll` 创建 L3 TUN、自动配 IP/MTU、TCP MSS Clamping、受控 UDP 局域网发现广播复制；补充管理员权限检测与退出清理路由 | 仅在 Phase 2 达标后启动；2–4 台 Windows 节点互相 `ping` 通虚拟 IP、跑通典型低速局域网联机发现与连接；断线/退出无残留路由或网卡；默认构建及 Android 编译边界不受影响 |
+| **Phase 3：Windows L3 TUN** | 3–5 天 | 在 `windows && experimental_vlan && (amd64 || arm64)` 下动态加载 `wintun.dll` 创建 L3 TUN、自动配 IP/MTU、TCP MSS Clamping、受控 UDP 局域网发现广播复制；补充管理员权限检测、`WinVerifyTrustEx`/SHA-256 校验、原子整包限速、退出清理与默认关闭的实验 `-jumbo` 对比开关 | **实机联调通过**：双机 Windows Minecraft 联机 + 双向开麦验收达标；确认退出后无残留网卡/路由且 `ts3server` 日志无异常告警；默认构建及 Android 编译边界不受影响 |
 | **Phase 4：评估与演进决策** | 0.5 天 | 汇总真实指标报告，执行 Go / No-Go | 达标则保持实验特性继续打磨；不达标则保留 `internal/vlan` 控制面与 `DataPlane` 接口，新增 `relayDataPlane` 切至独立轻量 UDP/QUIC 中继 |
 
 ### 6.1 Phase 0 实测摘要（2026-12-25，4 轮：明文与加密各 2 轮）
@@ -291,6 +293,51 @@ type DataPlane interface {
 | TCP / UDP 本地端口转发 | `echo`：TCP `6144 B`（含半关闭）+ UDP 往返 | TCP 与 UDP 校验均与期望一致，`relay(rtx=0 drop=0)` | `NodeA` `data=809/815`，`NodeB` `data=824/805` |
 | 安全、防刷屏与语音隔离 | 4 节点（`NodeA` `330s`，4 节点同驻 `240s`，`NodeD -voice` `210s` / `speechTX=3578`） | `dec=0 rp=0 mal=0 rl=0 vy=0 f524=0 invalidCtrl=0 crossChan=0`，各节点 `selfLoop=1`；`NodeC`/`NodeD` `data=0/0` | `NodeB` 退出后 `NodeC` 自动回落至 `peers=2` |
 | 听感与服务端日志 | 人工确认 | 听感无明显卡顿/爆音；服务端日志基本仅见 `ping timeout`，未见 `max packet cache` / 防刷屏 / 崩溃告警 | 单机测试暂无法覆盖异构设备与跨网抖动；Phase 3 建议保留 `440 B` 与 `1280 B` 双档 MTU |
+
+### 6.4 Phase 3 实机验收步骤（Windows L3 TUN）
+
+> **前置**：在 Windows `amd64`/`arm64` 上使用**管理员终端**运行，并自行准备官方签名的 `wintun.dll`（不自动下载、不提交进仓库）。默认构建不带 `experimental_vlan` 标签时 `-tun` 返回 `ErrTUNUnsupported`。
+
+1. **构建实验版 `ts3vlan.exe`**（`CGO_ENABLED=0`）：
+   ```powershell
+   $env:CGO_ENABLED = "0"
+   go build -tags experimental_vlan -o ts3vlan.exe ./cmd/ts3vlan
+   ```
+   （如使用 `wintun.dll` 哈希钉扎，先执行 `Get-FileHash .\wintun.dll -Algorithm SHA256`。）
+
+2. **管理员终端启动节点**（2–4 台 Windows 机器加入同一自建服实验频道）：
+   ```powershell
+   # 推荐：1280 B 合规分片模式（3 片，每片 <= 500 B；按负载调高 -pps/-bps，如 250–400 pps）
+   .\ts3vlan.exe on -env .env.local -nick WinNodeA -voice -tun `
+     -wintun .\wintun.dll -wintun-sha256 <SHA256> `
+     -mtu 1280 -allow-frag=true -pps 250 -bps 204800 -bcast-ports 4445,27015 -report-interval 30s -ctl 127.0.0.1:17771
+
+   # 仅限自建服实验：-jumbo 启用 >500 B 单包巨帧（硬上限 1400 B UDP；常规语音路径不变）
+   .\ts3vlan.exe on -env .env.local -nick WinNodeB -voice -tun `
+     -wintun .\wintun.dll -wintun-sha256 <SHA256> `
+     -mtu 1280 -allow-frag=false -jumbo -pps 250 -bps 327680 -bcast-ports 4445 -report-interval 30s -ctl 127.0.0.1:17772
+   ```
+   > **注**：`440 B` 零分片模式仅适用于用户态自行切片的 Phase 2 `AppRelay` / `DataPing`；Windows `TCPIP.SYS` 强制 IPv4 `NlMtu >= 576` 且可能忽略 `< 536` 的 TCP MSS，导致 `441..576 B` 报文被 `big` 丢弃，故 Windows L3 TUN 须使用 `MTU >= 576`（推荐 `1280 B`）。
+
+3. **验收清单**：
+   - `ipconfig` / `Get-NetIPAddress -InterfaceAlias WeSpeakVLAN` 可见 `10.244.<cid%250>.x/24` 且 `Metric=256`，不劫持默认路由。
+   - 节点间 `ping <peer_VIP>` 与低速局域网 TCP/UDP 应用联通；对比 `1280 B` 分片（`mss=1220`）与实验 `-jumbo` 单包的吞吐、`ft` 与延迟。
+   - `.\ts3vlan.exe status -ctl 127.0.0.1:17771` 确认 `tun.txMssClamped`/`rxMssClamped` 递增且 `droppedSpoofed*`、`big` 正常。
+   - 切换频道后检查虚拟 IP 自动迁移至新子网 `10.244.<newCid%250>.x/24`；执行 `off` 或 `Ctrl+C` 后确认 `WeSpeakVLAN` 网卡与路由无残留（`Get-NetAdapter` / `route print`）。
+
+### 6.5 Phase 3 实测摘要（2026-12-25，双机 Windows L3 TUN + Minecraft 联机）
+
+| 测试项 | 配置 / 规模 | 实测结果 | 关键发现 |
+| :--- | :--- | :--- | :--- |
+| 首轮基线（修复前） | `1280 B` 分片，默认 `60 pps` + 旧逐片限速 + `mss=1240` | Node A 卡死 `60.0 pps`、`rl=7,952`，Node B `ft=1,423`（~310/30 s），明显卡顿瞬移 | 逐片限速会在第 1/2 片丢尾片，烧光 PPS 并触发 250 ms 超时与 TCP 重传风暴 |
+| 修复后复测 | `1280 B` 分片，`-pps 400 -bps 204800` + `AllowDataBatch` + `mss=1220` + 双向开麦 | 进服峰值 `325 pps`、稳态 `158 pps`；`rl=108`（稳态 `+0`）、`err=108/0` 1:1；`ft=31`（`~0.2%`）；双端 `mss=1/0`；A `ping=12.9–14.7 ms` | 体感显著流畅；`dec/rp/mal/vy/f524/big=0` |
+| `440 B` 零分片诊断 | `mtu=440 -allow-frag=false`，`mss=380` | `ping` 可通，Minecraft 无法进服；每次连接 `mss` +1 时房主 `big` 稳定 `+6~7` 次重传（空闲亦 `big=15/11`） | Windows `TCPIP.SYS` 强制 `NlMtu >= 576` 并忽略 `< 536` 的对端 TCP MSS；`440 B` 仅适合 `AppRelay` |
+| `>500 B` `VoiceWhisper` 探测 | `499–1400 B`，明/密各 5 包（间隔 30 ms） | `140/140` 精确无截断透传，`PingAfter=12.9–13.9 ms`（探针已删除） | 当前闭源 `ts3server` 未严格拦截 `>500 B` `VoiceWhisper`，但仍属未承诺实现细节 |
+| `60 pps` 对比（`-jumbo` vs 分片） | 3 段（创造高速跑图 / 跑图+横移 / 不动+横移），默认 `60 pps` | `-jumbo`：`1,800` IP 包/30 s（`1:1`）、`ft=0`、`A→B` 丢包 `0.08%–0.36%`；分片：`1,264` IP 包/30 s（`1.48×`）、`ft=1` | 同等 `60 pps` 下 `-jumbo` 多送 **`+42%`** IP 包；B 退出后 A 正常回落 `peers=0` |
+| **`250 pps` 高速跑图正面对决** | `-jumbo`（`210 s`）vs 合规分片（`120 s`），`-pps 250` + B 全程开麦 | **`-jumbo`**：`tun tx=7,446–7,515`/30 s（`1:1`）、末段 `rl=+291`、`ft=0`、`A→B` 丢包 `~0.27%`；**分片**：`tun tx=3,408–4,095`/30 s（`2.04×`）、末段 `rl=+675`、`ft=0`、`A→B` `<0.1%` | 同等 `250 pps` 下 `-jumbo` 有效吞吐 **`~2.04×`**；两模式均 `dec/rp/mal/vy/f524/big=0`、A `ping=12.0–14.8 ms` |
+| 退出清理与服务端日志 | 人工确认 | `WeSpeakVLAN` 网卡与路由无残留；`ts3server` 日志无异常告警 | 满足 Phase 3 全部验收条件，具备 Phase 4 决策依据 |
+
+> **Phase 4 评估要点**：合规 `≤500 B` + `1280 B` 3 分片在原子整包限速下已稳定可用（`250 pps` 下 `ft=0`、约 `123` IP 包/s）；自建服 `-jumbo`（`≤1400 B`）可将有效吞吐翻倍至 `~250` IP 包/s，但不应作为公网/长期默认协议依赖。若后续需在不依赖 `>500 B` 非官方行为前提下突破 `300–500 KB/s`，应保留 `internal/vlan` 控制面、加密与 Wintun TUN，将 `DataPlane` 切换为独立轻量 UDP/QUIC `relayDataPlane`。
 
 ---
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ts3client/internal/packet"
 	"ts3client/internal/vlan"
 	"ts3client/protocol"
 )
@@ -22,6 +23,9 @@ type VLANConfig struct {
 	MaxNodes           int
 	MTU                int
 	AllowFrag          bool
+	// AllowJumbo opts into experimental >500B single-packet VoiceWhisper(NP=0) frames (<=1400B UDP).
+	// Non-official; keep false outside self-hosted test servers.
+	AllowJumbo         bool
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -166,9 +170,51 @@ type VLANRelayStats struct {
 	DeniedCount  uint64            `json:"deniedCount"`
 }
 
+// VLANTUNConfig configures the optional Phase 3 Windows L3 TUN adapter.
+type VLANTUNConfig struct {
+	AdapterName         string
+	WintunPath          string
+	WintunSHA256        string
+	AllowUnsignedWintun bool
+	MTU                 int
+	TCPMSS              int
+	BroadcastPorts      []uint16
+	BroadcastPPS        float64
+}
+
+// VLANTUNStatus captures Phase 3 L3 TUN runtime state and security/drop counters.
+type VLANTUNStatus struct {
+	Running                bool     `json:"running"`
+	AdapterName            string   `json:"adapterName,omitempty"`
+	VIP                    string   `json:"vip,omitempty"`
+	Subnet                 string   `json:"subnet,omitempty"`
+	MTU                    int      `json:"mtu"`
+	TCPMSS                 int      `json:"tcpMss"`
+	BroadcastPorts         []uint16 `json:"broadcastPorts,omitempty"`
+	TXPackets              uint64   `json:"txPackets"`
+	TXBytes                uint64   `json:"txBytes"`
+	RXPackets              uint64   `json:"rxPackets"`
+	RXBytes                uint64   `json:"rxBytes"`
+	TXBroadcastPackets     uint64   `json:"txBroadcastPackets"`
+	RXBroadcastPackets     uint64   `json:"rxBroadcastPackets"`
+	TXMSSClamped           uint64   `json:"txMssClamped"`
+	RXMSSClamped           uint64   `json:"rxMssClamped"`
+	DroppedNonIPv4         uint64   `json:"droppedNonIpv4"`
+	DroppedMalformed       uint64   `json:"droppedMalformed"`
+	DroppedSpoofedTX       uint64   `json:"droppedSpoofedTx"`
+	DroppedSpoofedRX       uint64   `json:"droppedSpoofedRx"`
+	DroppedNoRoute         uint64   `json:"droppedNoRoute"`
+	DroppedOversized       uint64   `json:"droppedOversized"`
+	DroppedBroadcastDenied uint64   `json:"droppedBroadcastDenied"`
+	DroppedBroadcastRate   uint64   `json:"droppedBroadcastRate"`
+	TXErrors               uint64   `json:"txErrors"`
+	RXErrors               uint64   `json:"rxErrors"`
+}
+
 type vlanState struct {
 	mgr   *vlan.Manager
 	relay *vlan.AppRelay
+	tun   *vlan.TUNBridge
 }
 
 type clientVLANHost struct {
@@ -290,6 +336,13 @@ func (c *Client) notifyVLANChannelChanged(newCID protocol.ChannelId) {
 			if relay := c.getVLANRelay(); relay != nil {
 				relay.ResetActiveSessions()
 			}
+			if newCID == 0 {
+				_ = c.StopVLANTUN()
+			} else if tun := c.getVLANTUN(); tun != nil {
+				if err := tun.SyncInterface(); err != nil {
+					c.cfg.Logger.Printf("[vlan-tun] sync after channel change failed: %v", err)
+				}
+			}
 		}
 	})
 }
@@ -298,8 +351,13 @@ func (c *Client) notifyVLANDisconnected() {
 	c.mu.Lock()
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
+	tun := c.vlan.tun
 	c.vlan.relay = nil
+	c.vlan.tun = nil
 	c.mu.Unlock()
+	if tun != nil {
+		_ = tun.Close()
+	}
 	if relay != nil {
 		_ = relay.Close()
 	}
@@ -315,6 +373,40 @@ func (c *Client) getVLANRelay() *vlan.AppRelay {
 	return relay
 }
 
+func (c *Client) getVLANTUN() *vlan.TUNBridge {
+	c.mu.Lock()
+	tun := c.vlan.tun
+	c.mu.Unlock()
+	return tun
+}
+
+func (c *Client) installVLANPayloadMuxLocked(mgr *vlan.Manager) {
+	userOnPayload := c.cfg.VLAN.OnPayload
+	mgr.SetPayloadHandler(func(from protocol.ClientId, fromVIP netip.Addr, pType vlan.PayloadType, payload []byte) {
+		c.mu.Lock()
+		relay := c.vlan.relay
+		tun := c.vlan.tun
+		c.mu.Unlock()
+		if pType == vlan.PayloadAppRelay && len(payload) >= vlan.RelayBaseHeaderSize && payload[0] == vlan.RelayVersion {
+			if relay != nil {
+				relay.HandlePayload(from, payload)
+			}
+			return
+		}
+		if pType == vlan.PayloadIPv4 && tun != nil {
+			tun.HandleRemoteIPv4(from, fromVIP, payload)
+			return
+		}
+		if userOnPayload != nil {
+			vipStr := ""
+			if fromVIP.IsValid() {
+				vipStr = fromVIP.String()
+			}
+			userOnPayload(from, vipStr, uint8(pType), payload)
+		}
+	})
+}
+
 func (c *Client) ensureVLANRelay() (*vlan.AppRelay, error) {
 	mgr := c.ensureVLANManager()
 	c.mu.Lock()
@@ -323,7 +415,6 @@ func (c *Client) ensureVLANRelay() (*vlan.AppRelay, error) {
 		c.mu.Unlock()
 		return relay, nil
 	}
-	userOnPayload := c.cfg.VLAN.OnPayload
 	rcfg := vlan.RelayConfig{
 		OnLog: func(format string, args ...any) {
 			c.cfg.Logger.Printf(format, args...)
@@ -357,20 +448,8 @@ func (c *Client) ensureVLANRelay() (*vlan.AppRelay, error) {
 			return 0, "", fmt.Errorf("%w: %q", vlan.ErrPeerNotFound, target)
 		},
 	)
-	mgr.SetPayloadHandler(func(from protocol.ClientId, fromVIP netip.Addr, pType vlan.PayloadType, payload []byte) {
-		if pType == vlan.PayloadAppRelay && len(payload) >= vlan.RelayBaseHeaderSize && payload[0] == vlan.RelayVersion {
-			relay.HandlePayload(from, payload)
-			return
-		}
-		if userOnPayload != nil {
-			vipStr := ""
-			if fromVIP.IsValid() {
-				vipStr = fromVIP.String()
-			}
-			userOnPayload(from, vipStr, uint8(pType), payload)
-		}
-	})
 	c.vlan.relay = relay
+	c.installVLANPayloadMuxLocked(mgr)
 	c.mu.Unlock()
 	return relay, nil
 }
@@ -382,24 +461,29 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 		return c.vlan.mgr
 	}
 	host := clientVLANHost{c: c}
+	vcfg := c.cfg.VLAN
 	dp := vlan.NewWhisperDataPlane(
 		func(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
 			tr, err := c.activeTransport()
 			if err != nil {
 				return 0, err
 			}
+			if vcfg.AllowJumbo && len(payload) > packet.MaxC2SPayload {
+				return tr.SendDataWhisperJumbo(payload, newProtocol, encrypted)
+			}
 			return tr.SendDataWhisper(payload, newProtocol, encrypted)
 		},
 		host.CurrentChannelCodec,
 		host.IsCurrentChannelVoiceEncrypted,
 	)
-	vcfg := c.cfg.VLAN
+	dp.SetJumbo(vcfg.AllowJumbo)
 	onPayload := vcfg.OnPayload
 	mgrCfg := vlan.Config{
 		Enabled:            vcfg.Enabled,
 		MaxNodes:           vcfg.MaxNodes,
 		MTU:                vcfg.MTU,
 		AllowFrag:          vcfg.AllowFrag,
+		AllowJumbo:         vcfg.AllowJumbo,
 		GlobalPPS:          vcfg.GlobalPPS,
 		GlobalBytesPerSec:  vcfg.GlobalBytesPerSec,
 		PerPeerPPS:         vcfg.PerPeerPPS,
@@ -463,13 +547,18 @@ func (c *Client) EnableVLAN(ctx context.Context) error {
 	return mgr.Enable(ctx)
 }
 
-// DisableVLAN broadcasts leave (best-effort) and immediately wipes all VLAN keys, whitelist, and relay sessions.
+// DisableVLAN broadcasts leave (best-effort) and immediately wipes all VLAN keys, whitelist, relay sessions, and TUN adapter.
 func (c *Client) DisableVLAN(ctx context.Context) error {
 	c.mu.Lock()
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
+	tun := c.vlan.tun
 	c.vlan.relay = nil
+	c.vlan.tun = nil
 	c.mu.Unlock()
+	if tun != nil {
+		_ = tun.Close()
+	}
 	if relay != nil {
 		_ = relay.Close()
 	}
@@ -477,6 +566,86 @@ func (c *Client) DisableVLAN(ctx context.Context) error {
 		return nil
 	}
 	return mgr.Disable(ctx)
+}
+
+// VLANTUNSupported reports whether this binary was built with Windows Wintun L3 TUN support.
+func VLANTUNSupported() bool { return vlan.TUNSupported() }
+
+// StartVLANTUN opens the platform L3 TUN device (Wintun on Windows with -tags experimental_vlan)
+// and bridges IPv4 traffic into the active VLAN session.
+func (c *Client) StartVLANTUN(cfg VLANTUNConfig) error {
+	mgr := c.getVLANManager()
+	if mgr == nil || !mgr.Enabled() {
+		return vlan.ErrDisabled
+	}
+	tcfg := vlan.TUNConfig{
+		AdapterName:         cfg.AdapterName,
+		WintunPath:          cfg.WintunPath,
+		WintunSHA256:        cfg.WintunSHA256,
+		AllowUnsignedWintun: cfg.AllowUnsignedWintun,
+		MTU:                 cfg.MTU,
+		TCPMSS:              cfg.TCPMSS,
+		BroadcastPorts:      append([]uint16(nil), cfg.BroadcastPorts...),
+		BroadcastPPS:        cfg.BroadcastPPS,
+		OnLog: func(format string, args ...any) {
+			c.cfg.Logger.Printf(format, args...)
+		},
+	}
+	dev, err := vlan.OpenTUN(tcfg)
+	if err != nil {
+		return err
+	}
+	if err := c.startVLANTUNWithDevice(dev, tcfg); err != nil {
+		_ = dev.Close()
+		return err
+	}
+	return nil
+}
+
+func (c *Client) startVLANTUNWithDevice(dev vlan.TUNDevice, tcfg vlan.TUNConfig) error {
+	mgr := c.getVLANManager()
+	if mgr == nil || !mgr.Enabled() {
+		return vlan.ErrDisabled
+	}
+	c.mu.Lock()
+	if c.vlan.tun != nil {
+		c.mu.Unlock()
+		return fmt.Errorf("vlan: TUN adapter already running")
+	}
+	bridge, err := vlan.NewTUNBridge(dev, mgr, tcfg)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if err := bridge.Start(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.vlan.tun = bridge
+	c.installVLANPayloadMuxLocked(mgr)
+	c.mu.Unlock()
+	return nil
+}
+
+// StopVLANTUN stops and tears down any active L3 TUN adapter and its configured IP/routes.
+func (c *Client) StopVLANTUN() error {
+	c.mu.Lock()
+	tun := c.vlan.tun
+	c.vlan.tun = nil
+	c.mu.Unlock()
+	if tun == nil {
+		return nil
+	}
+	return tun.Close()
+}
+
+// VLANTUNStatus returns a snapshot of Phase 3 L3 TUN state and drop/clamp counters.
+func (c *Client) VLANTUNStatus() VLANTUNStatus {
+	tun := c.getVLANTUN()
+	if tun == nil {
+		return VLANTUNStatus{}
+	}
+	return VLANTUNStatus(tun.Stats())
 }
 
 // RekeyVLAN rotates the active VLAN session epoch while keeping previous RX keys valid during EpochGrace.

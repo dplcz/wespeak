@@ -15,6 +15,7 @@ type VLANConfig struct {
 	MaxNodes           int
 	MTU                int
 	AllowFrag          bool
+	AllowJumbo         bool
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -157,6 +158,47 @@ type VLANRelayStats struct {
 	DeniedCount  uint64            `json:"deniedCount"`
 }
 
+// VLANTUNConfig is retained as a stub type on mobile platforms.
+type VLANTUNConfig struct {
+	AdapterName         string
+	WintunPath          string
+	WintunSHA256        string
+	AllowUnsignedWintun bool
+	MTU                 int
+	TCPMSS              int
+	BroadcastPorts      []uint16
+	BroadcastPPS        float64
+}
+
+// VLANTUNStatus is retained as a stub status snapshot on mobile platforms.
+type VLANTUNStatus struct {
+	Running                bool     `json:"running"`
+	AdapterName            string   `json:"adapterName,omitempty"`
+	VIP                    string   `json:"vip,omitempty"`
+	Subnet                 string   `json:"subnet,omitempty"`
+	MTU                    int      `json:"mtu"`
+	TCPMSS                 int      `json:"tcpMss"`
+	BroadcastPorts         []uint16 `json:"broadcastPorts,omitempty"`
+	TXPackets              uint64   `json:"txPackets"`
+	TXBytes                uint64   `json:"txBytes"`
+	RXPackets              uint64   `json:"rxPackets"`
+	RXBytes                uint64   `json:"rxBytes"`
+	TXBroadcastPackets     uint64   `json:"txBroadcastPackets"`
+	RXBroadcastPackets     uint64   `json:"rxBroadcastPackets"`
+	TXMSSClamped           uint64   `json:"txMssClamped"`
+	RXMSSClamped           uint64   `json:"rxMssClamped"`
+	DroppedNonIPv4         uint64   `json:"droppedNonIpv4"`
+	DroppedMalformed       uint64   `json:"droppedMalformed"`
+	DroppedSpoofedTX       uint64   `json:"droppedSpoofedTx"`
+	DroppedSpoofedRX       uint64   `json:"droppedSpoofedRx"`
+	DroppedNoRoute         uint64   `json:"droppedNoRoute"`
+	DroppedOversized       uint64   `json:"droppedOversized"`
+	DroppedBroadcastDenied uint64   `json:"droppedBroadcastDenied"`
+	DroppedBroadcastRate   uint64   `json:"droppedBroadcastRate"`
+	TXErrors               uint64   `json:"txErrors"`
+	RXErrors               uint64   `json:"rxErrors"`
+}
+
 type vlanState struct{}
 
 func (*Client) isVLANWhisper([]byte) bool                                  { return false }
@@ -207,6 +249,18 @@ func (*Client) RemoveVLANForward(string) error { return ErrVLANUnsupported }
 
 // VLANRelayStats returns an empty snapshot on mobile platforms (Android/iOS).
 func (*Client) VLANRelayStats() VLANRelayStats { return VLANRelayStats{} }
+
+// VLANTUNSupported returns false on mobile platforms (Android/iOS).
+func VLANTUNSupported() bool { return false }
+
+// StartVLANTUN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) StartVLANTUN(VLANTUNConfig) error { return ErrVLANUnsupported }
+
+// StopVLANTUN is a no-op on mobile platforms (Android/iOS).
+func (*Client) StopVLANTUN() error { return nil }
+
+// VLANTUNStatus returns an empty snapshot on mobile platforms (Android/iOS).
+func (*Client) VLANTUNStatus() VLANTUNStatus { return VLANTUNStatus{} }
 
 // VLANStatus returns an empty disabled snapshot on mobile platforms (Android/iOS).
 func (*Client) VLANStatus() VLANStatus { return VLANStatus{} }

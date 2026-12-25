@@ -286,9 +286,23 @@ func runBenchTier(ctx context.Context, r BenchRunner, target protocol.ClientId, 
 	dupCopy := dups
 	mu.Unlock()
 
+	fragsForSize := FragsForUnicastSize
+	if mgr, ok := r.(*Manager); ok && mgr.Config().AllowJumbo {
+		jumboUnfrag := (JumboWhisperMaxPayload - 7) - FrameHeaderSize - GCMTagSize
+		fragsForSize = func(size int) int {
+			if size <= jumboUnfrag {
+				return 1
+			}
+			chunk := jumboUnfrag - FragHeaderSize
+			if chunk <= 0 {
+				return 0
+			}
+			return (size + chunk - 1) / chunk
+		}
+	}
 	res := BenchTierResult{
 		Size:              size,
-		FragsPerPing:      FragsForUnicastSize(size),
+		FragsPerPing:      fragsForSize(size),
 		Sent:              sent,
 		SendErrors:        sendErrs,
 		Received:          got,

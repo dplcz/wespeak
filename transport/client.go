@@ -577,6 +577,14 @@ func (c *Client) SendVoiceWhisper(payload []byte, newProtocol bool, encrypted bo
 	return c.sendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted, false)
 }
 
+// MaxJumboWhisperWireSize caps opt-in experimental single-packet VoiceWhisper(NP=0) datagrams
+// below typical Ethernet IPv4 UDP MTU (1500 - 20 - 8 = 1472) to avoid IP fragmentation.
+// Regular voice/whisper sends remain strictly capped at packet.MaxPacketSize (500 B).
+const (
+	MaxJumboWhisperWireSize = 1400
+	MaxJumboWhisperPayload  = MaxJumboWhisperWireSize - packet.C2SHeaderSize
+)
+
 // SendDataWhisper sends a non-voice C2S VoiceWhisper payload (e.g. experimental VLAN WVL1)
 // using separate PacketsSentData/BytesSentData counters so speech stats reported via
 // setconnectioninfo are not polluted.
@@ -588,6 +596,17 @@ func (c *Client) SendDataWhisper(payload []byte, newProtocol bool, encrypted boo
 	return c.sendVoicePayload(packet.TypeVoiceWhisper, flags, payload, encrypted, true)
 }
 
+// SendDataWhisperJumbo sends an opt-in experimental non-voice C2S VoiceWhisper payload up to
+// MaxJumboWhisperPayload (1387 B; total UDP <= 1400 B). Callers must only enable this on
+// self-hosted test servers; official TS3 protocol specifies 500 B max UDP packet size.
+func (c *Client) SendDataWhisperJumbo(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
+	var flags uint8
+	if newProtocol {
+		flags |= packet.FlagNewProtocol
+	}
+	return c.sendVoicePayloadWithLimit(packet.TypeVoiceWhisper, flags, payload, encrypted, true, MaxJumboWhisperPayload)
+}
+
 // SendVoicePayload sends a C2S Voice or VoiceWhisper UDP datagram using the packet type's
 // independent PId/GenId counter without ARQ retransmission (ts3protocol.md §1.11).
 func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload []byte, encrypted bool) (uint16, error) {
@@ -595,11 +614,15 @@ func (c *Client) SendVoicePayload(pType packet.PacketType, flags uint8, payload 
 }
 
 func (c *Client) sendVoicePayload(pType packet.PacketType, flags uint8, payload []byte, encrypted bool, countAsData bool) (uint16, error) {
+	return c.sendVoicePayloadWithLimit(pType, flags, payload, encrypted, countAsData, packet.MaxC2SPayload)
+}
+
+func (c *Client) sendVoicePayloadWithLimit(pType packet.PacketType, flags uint8, payload []byte, encrypted bool, countAsData bool, maxPayload int) (uint16, error) {
 	if pType != packet.TypeVoice && pType != packet.TypeVoiceWhisper {
 		return 0, fmt.Errorf("ts3: SendVoicePayload requires Voice or VoiceWhisper type, got %s", pType)
 	}
-	if len(payload) > packet.MaxC2SPayload {
-		return 0, fmt.Errorf("ts3: voice payload %dB exceeds max %dB", len(payload), packet.MaxC2SPayload)
+	if len(payload) > maxPayload {
+		return 0, fmt.Errorf("ts3: voice payload %dB exceeds max %dB", len(payload), maxPayload)
 	}
 
 	// Preserve only valid voice flags (NewProtocol for NP=1 Whisper); encryption bit is controlled by encrypted.
@@ -626,18 +649,22 @@ func (c *Client) sendVoicePayload(pType packet.PacketType, flags uint8, payload 
 
 	var wireBuf [packet.MaxPacketSize]byte
 	var wire []byte
+	buf := wireBuf[:]
+	if len(payload) > packet.MaxC2SPayload {
+		buf = make([]byte, packet.C2SHeaderSize+len(payload))
+	}
 	if !encrypted {
 		hdr.MAC = c.session.SharedMac()
-		wire = hdr.EncodeTo(wireBuf[:0], payload)
+		wire = hdr.EncodeTo(buf[:0], payload)
 	} else {
 		meta := hdr.Meta()
-		ct, mac, err := c.session.EncryptC2STo(wireBuf[packet.C2SHeaderSize:packet.C2SHeaderSize], byte(pType), pID, genID, meta[:], payload, false)
+		ct, mac, err := c.session.EncryptC2STo(buf[packet.C2SHeaderSize:packet.C2SHeaderSize], byte(pType), pID, genID, meta[:], payload, false)
 		if err != nil {
 			return 0, fmt.Errorf("ts3: encrypt %s pid=%d gen=%d: %w", pType, pID, genID, err)
 		}
 		hdr.MAC = mac
-		hdr.WriteTo(wireBuf[:packet.C2SHeaderSize])
-		wire = wireBuf[:packet.C2SHeaderSize+len(ct)]
+		hdr.WriteTo(buf[:packet.C2SHeaderSize])
+		wire = buf[:packet.C2SHeaderSize+len(ct)]
 	}
 
 	if c.cfg.DebugPackets {

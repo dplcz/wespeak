@@ -36,6 +36,7 @@ type nodeStatusSnapshot struct {
 	PacketsRecvData   uint64                `json:"packetsRecvData"`
 	VLAN              client.VLANStatus     `json:"vlan"`
 	Relay             client.VLANRelayStats `json:"relay"`
+	TUN               client.VLANTUNStatus  `json:"tun"`
 }
 
 type ctlBenchReq struct {

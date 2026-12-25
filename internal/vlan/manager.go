@@ -40,6 +40,7 @@ type Config struct {
 	MaxNodes           int
 	MTU                int
 	AllowFrag          bool
+	AllowJumbo         bool
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -1153,7 +1154,11 @@ func (m *Manager) TryConsumeWhisper(s2cPayload []byte, receivedAt time.Time) boo
 	var nonce [GCMNonceSize]byte
 	buildGCMNonce(&nonce, purpose, epoch, hdr.Seq)
 	var ptBuf [MaxDirectWhisperDataM1]byte
-	pt, err := aead.Open(ptBuf[:0], nonce[:], data[FrameHeaderSize:], data[:FrameHeaderSize])
+	ptDst := ptBuf[:0]
+	if len(data)-FrameHeaderSize > len(ptBuf) {
+		ptDst = nil
+	}
+	pt, err := aead.Open(ptDst, nonce[:], data[FrameHeaderSize:], data[:FrameHeaderSize])
 	if err != nil {
 		m.stats.DecryptErrors++
 		m.mu.Unlock()
@@ -1285,15 +1290,19 @@ func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, paylo
 	}
 
 	now := m.nowFn()
+	totalWireBytes := 0
+	for _, chunk := range chunks {
+		totalWireBytes += len(chunk) + FrameHeaderSize + GCMTagSize
+	}
+	if !m.limiter.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
+		m.mu.Lock()
+		m.stats.DroppedRateLimit++
+		m.mu.Unlock()
+		return ErrRateLimited
+	}
+
 	var frameBuf [MaxDirectWhisperDataM1]byte
 	for _, chunk := range chunks {
-		if !m.limiter.AllowData(targets, len(chunk)+FrameHeaderSize+GCMTagSize, now) {
-			m.mu.Lock()
-			m.stats.DroppedRateLimit++
-			m.mu.Unlock()
-			return ErrRateLimited
-		}
-
 		m.mu.Lock()
 		p, ok := m.peers[target]
 		if !ok || p.curPair == nil {
@@ -1316,7 +1325,12 @@ func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, paylo
 		var nonce [GCMNonceSize]byte
 		buildGCMNonce(&nonce, p.curPair.TXPurpose, p.curPair.Epoch, seq)
 		hdrBytes := hdr.MarshalTo(frameBuf[:FrameHeaderSize])
-		sealed := p.curPair.TX.Seal(hdrBytes, nonce[:], chunk, hdrBytes)
+		dst := hdrBytes
+		if FrameHeaderSize+len(chunk)+GCMTagSize > cap(frameBuf) {
+			dst = make([]byte, FrameHeaderSize, FrameHeaderSize+len(chunk)+GCMTagSize)
+			copy(dst, hdrBytes)
+		}
+		sealed := p.curPair.TX.Seal(dst, nonce[:], chunk, hdrBytes)
 		m.mu.Unlock()
 
 		if err := m.dp.Send(targets, sealed); err != nil {
@@ -1380,15 +1394,19 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 	}
 
 	now := m.nowFn()
+	totalWireBytes := 0
+	for _, chunk := range chunks {
+		totalWireBytes += len(chunk) + FrameHeaderSize + GCMTagSize
+	}
+	if !m.limiter.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
+		m.mu.Lock()
+		m.stats.DroppedRateLimit++
+		m.mu.Unlock()
+		return ErrRateLimited
+	}
+
 	var frameBuf [MaxDirectWhisperDataM1]byte
 	for _, chunk := range chunks {
-		if !m.limiter.AllowData(targets, len(chunk)+FrameHeaderSize+GCMTagSize, now) {
-			m.mu.Lock()
-			m.stats.DroppedRateLimit++
-			m.mu.Unlock()
-			return ErrRateLimited
-		}
-
 		m.mu.Lock()
 		if m.ownGroupTX == nil {
 			m.mu.Unlock()
@@ -1410,7 +1428,12 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 		var nonce [GCMNonceSize]byte
 		buildGCMNonce(&nonce, noncePurposeGroup, m.ownGroupTX.Epoch, seq)
 		hdrBytes := hdr.MarshalTo(frameBuf[:FrameHeaderSize])
-		sealed := m.ownGroupTX.AEAD.Seal(hdrBytes, nonce[:], chunk, hdrBytes)
+		dst := hdrBytes
+		if FrameHeaderSize+len(chunk)+GCMTagSize > cap(frameBuf) {
+			dst = make([]byte, FrameHeaderSize, FrameHeaderSize+len(chunk)+GCMTagSize)
+			copy(dst, hdrBytes)
+		}
+		sealed := m.ownGroupTX.AEAD.Seal(dst, nonce[:], chunk, hdrBytes)
 		m.mu.Unlock()
 
 		if err := m.dp.Send(targets, sealed); err != nil {
@@ -1442,6 +1465,52 @@ func (m *Manager) SendDataPing(target protocol.ClientId, payloadSize int) (uint3
 		return 0, err
 	}
 	return seq, nil
+}
+
+// OwnVIP returns the node's currently assigned virtual IPv4 address, or invalid if disabled.
+func (m *Manager) OwnVIP() netip.Addr {
+	m.mu.Lock()
+	vip := m.ownVIP
+	m.mu.Unlock()
+	return vip
+}
+
+// Subnet returns the active channel's virtual /24 subnet prefix, or zero if disabled.
+func (m *Manager) Subnet() netip.Prefix {
+	m.mu.Lock()
+	cid := m.channelID
+	m.mu.Unlock()
+	if cid == 0 {
+		return netip.Prefix{}
+	}
+	return SubnetForChannel(cid)
+}
+
+// LookupPeerByVIP resolves an established whitelisted peer's ClientId from its virtual IPv4 address.
+func (m *Manager) LookupPeerByVIP(vip netip.Addr) (protocol.ClientId, bool) {
+	if !vip.IsValid() || !vip.Is4() {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.peers {
+		if p.curPair != nil && p.vip == vip {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+// HasEstablishedPeers reports whether at least one peer has completed the X25519 handshake.
+func (m *Manager) HasEstablishedPeers() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.peers {
+		if p.curPair != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Stats returns a thread-safe snapshot of VLAN state, peers, and security/traffic counters.

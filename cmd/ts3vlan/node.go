@@ -39,6 +39,7 @@ type commonNodeFlags struct {
 	voice                  bool
 	mtu                    int
 	allowFrag              bool
+	jumbo                  bool
 	globalPPS              float64
 	globalBPS              float64
 	yieldVoice             bool
@@ -59,6 +60,7 @@ func bindCommonNodeFlags(fs *flag.FlagSet, f *commonNodeFlags, defaultNick strin
 	fs.BoolVar(&f.voice, "voice", false, "Enable real microphone/speaker audio for concurrent voice call testing")
 	fs.IntVar(&f.mtu, "mtu", vlan.FragMTU, "VLAN advertised MTU (440 unfragmented or 1280 fragmented)")
 	fs.BoolVar(&f.allowFrag, "allow-frag", true, "Allow WVL1 outer fragmentation (required for 1280B DataPing)")
+	fs.BoolVar(&f.jumbo, "jumbo", false, "EXPERIMENTAL: allow single-packet VoiceWhisper(NP=0) up to 1400B UDP (non-official; self-hosted servers only)")
 	fs.Float64Var(&f.globalPPS, "pps", 60, "Global VLAN TX packet rate limit (packets/sec)")
 	fs.Float64Var(&f.globalBPS, "bps", 32*1024, "Global VLAN TX byte rate limit (bytes/sec)")
 	fs.BoolVar(&f.yieldVoice, "yield-voice", false, "Drop/defer VLAN TX while local microphone is transmitting")
@@ -205,6 +207,7 @@ func connectVLANNode(ctx context.Context, f commonNodeFlags, stderr io.Writer) (
 		VLAN: client.VLANConfig{
 			MTU:               f.mtu,
 			AllowFrag:         f.allowFrag,
+			AllowJumbo:        f.jumbo,
 			GlobalPPS:         f.globalPPS,
 			GlobalBytesPerSec: f.globalBPS,
 			YieldToVoice:      f.yieldVoice,
@@ -271,6 +274,7 @@ func (n *vlanNode) status() nodeStatusSnapshot {
 		PacketsRecvData:   tst.PacketsRecvData,
 		VLAN:              n.c.VLANStatus(),
 		Relay:             n.c.VLANRelayStats(),
+		TUN:               n.c.VLANTUNStatus(),
 	}
 }
 
@@ -358,11 +362,20 @@ func formatStatusSummary(st nodeStatusSnapshot) string {
 			fmt.Fprintf(&b, "  fwd %s (active=%d tx=%dB rx=%dB)\n", fw.ID, fw.Active, fw.TXBytes, fw.RXBytes)
 		}
 	}
+	if st.TUN.Running || st.TUN.TXPackets > 0 || st.TUN.RXPackets > 0 {
+		fmt.Fprintf(&b, "TUN: running=%v adapter=%s vip=%s subnet=%s mtu=%d mss=%d bcastPorts=%v\n",
+			st.TUN.Running, st.TUN.AdapterName, st.TUN.VIP, st.TUN.Subnet, st.TUN.MTU, st.TUN.TCPMSS, st.TUN.BroadcastPorts)
+		fmt.Fprintf(&b, "  tx=%d(%dB bcast=%d mss=%d err=%d) rx=%d(%dB bcast=%d mss=%d err=%d) drops(non4=%d mal=%d spTX=%d spRX=%d noRt=%d big=%d bcDeny=%d bcRate=%d)\n",
+			st.TUN.TXPackets, st.TUN.TXBytes, st.TUN.TXBroadcastPackets, st.TUN.TXMSSClamped, st.TUN.TXErrors,
+			st.TUN.RXPackets, st.TUN.RXBytes, st.TUN.RXBroadcastPackets, st.TUN.RXMSSClamped, st.TUN.RXErrors,
+			st.TUN.DroppedNonIPv4, st.TUN.DroppedMalformed, st.TUN.DroppedSpoofedTX, st.TUN.DroppedSpoofedRX,
+			st.TUN.DroppedNoRoute, st.TUN.DroppedOversized, st.TUN.DroppedBroadcastDenied, st.TUN.DroppedBroadcastRate)
+	}
 	return b.String()
 }
 
 func formatCompactHealthLine(st nodeStatusSnapshot) string {
-	return fmt.Sprintf("[%s] up=%.0fs peers=%d ping=%.1fms voice(on=%v talk=%v tx=%d rx=%d) data(tx=%d rx=%d) err(dec=%d rp=%d ft=%d rl=%d vy=%d f524=%d) relay(s=%d rtx=%d drop=%d)",
+	base := fmt.Sprintf("[%s] up=%.0fs peers=%d ping=%.1fms voice(on=%v talk=%v tx=%d rx=%d) data(tx=%d rx=%d) err(dec=%d rp=%d ft=%d rl=%d vy=%d f524=%d) relay(s=%d rtx=%d drop=%d)",
 		st.Timestamp.Format("15:04:05"),
 		st.UptimeSec,
 		len(st.VLAN.Peers),
@@ -383,6 +396,14 @@ func formatCompactHealthLine(st nodeStatusSnapshot) string {
 		st.Relay.TCPRetrans,
 		st.Relay.UDPDrops,
 	)
+	if st.TUN.Running {
+		base += fmt.Sprintf(" tun(vip=%s tx=%d rx=%d mss=%d/%d bc=%d/%d big=%d err=%d/%d)",
+			st.TUN.VIP, st.TUN.TXPackets, st.TUN.RXPackets,
+			st.TUN.TXMSSClamped, st.TUN.RXMSSClamped,
+			st.TUN.TXBroadcastPackets, st.TUN.RXBroadcastPackets,
+			st.TUN.DroppedOversized, st.TUN.TXErrors, st.TUN.RXErrors)
+	}
+	return base
 }
 
 func formatClientBenchReport(rep *client.VLANBenchReport) string {
@@ -409,6 +430,15 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	var fwds multiFlag
 	fs.Var(&exposes, "expose", "Repeatable expose rule proto:port:target (e.g. tcp:9000:echo or tcp:22:127.0.0.1:22)")
 	fs.Var(&fwds, "fwd", "Repeatable forward rule proto:listenAddr:peer:remotePort")
+	tunOn := fs.Bool("tun", false, "Enable Phase 3 Windows L3 TUN (requires Administrator + -tags experimental_vlan)")
+	tunName := fs.String("tun-name", vlan.DefaultTUNAdapterName, "Ephemeral Wintun adapter name")
+	wintunPath := fs.String("wintun", "", "Explicit path to trusted wintun.dll (no auto-download)")
+	wintunSHA := fs.String("wintun-sha256", "", "Optional SHA-256 hex digest pin for wintun.dll")
+	allowUnsignedWintun := fs.Bool("allow-unsigned-wintun", false, "Skip Authenticode check on wintun.dll (not recommended)")
+	tunMTU := fs.Int("tun-mtu", 0, "TUN IPv4 MTU (0 follows -mtu; 440 zero-frag or 1280 fragmented)")
+	tunMSS := fs.Int("tun-mss", 0, "TCP MSS clamp override (0 = auto MTU - 40)")
+	bcastPortsStr := fs.String("bcast-ports", "", "Comma-separated UDP ports allowed for controlled LAN broadcast replication (default deny)")
+	bcastPPS := fs.Float64("bcast-pps", vlan.DefaultTUNBroadcastPPS, "Max replicated UDP broadcast packets/sec per node")
 	reportInterval := fs.Duration("report-interval", 0, "Optional periodic health summary interval (e.g. 30s for 5-min voice test)")
 	noREPL := fs.Bool("no-repl", false, "Disable interactive stdin REPL")
 	if err := fs.Parse(args); err != nil {
@@ -417,6 +447,14 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	visited := visitedFlags(fs)
 	if err := resolveNodeEnv(&f, visited); err != nil {
 		return err
+	}
+
+	bcastPorts, err := parsePortList(*bcastPortsStr)
+	if err != nil {
+		return fmt.Errorf("-bcast-ports: %w", err)
+	}
+	if *tunOn && !client.VLANTUNSupported() {
+		return vlan.ErrTUNUnsupported
 	}
 
 	parsedExposes := make([]exposeSpec, 0, len(exposes))
@@ -436,11 +474,29 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		parsedFwds = append(parsedFwds, fw)
 	}
 
+	if f.jumbo {
+		fmt.Fprintf(stderr, "ts3vlan: WARNING: -jumbo enabled (experimental >500B VoiceWhisper up to %dB UDP; both peers must run self-hosted ts3server)\n", vlan.JumboWhisperWireSize)
+	}
 	node, err := connectVLANNode(ctx, f, stderr)
 	if err != nil {
 		return err
 	}
 	defer node.close(ctx)
+
+	if *tunOn {
+		if err := node.c.StartVLANTUN(client.VLANTUNConfig{
+			AdapterName:         *tunName,
+			WintunPath:          *wintunPath,
+			WintunSHA256:        *wintunSHA,
+			AllowUnsignedWintun: *allowUnsignedWintun,
+			MTU:                 *tunMTU,
+			TCPMSS:              *tunMSS,
+			BroadcastPorts:      bcastPorts,
+			BroadcastPPS:        *bcastPPS,
+		}); err != nil {
+			return fmt.Errorf("StartVLANTUN: %w", err)
+		}
+	}
 
 	for _, e := range parsedExposes {
 		if err := node.c.ExposeVLANPort(e.proto, e.port, e.target); err != nil {
@@ -753,6 +809,9 @@ func runPingCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if err := resolveNodeEnv(&f, visitedFlags(fs)); err != nil {
 		return err
 	}
+	if f.jumbo {
+		fmt.Fprintf(stderr, "ts3vlan: WARNING: -jumbo enabled (experimental >500B VoiceWhisper up to %dB UDP; both peers must run self-hosted ts3server)\n", vlan.JumboWhisperWireSize)
+	}
 	node, err := connectVLANNode(ctx, f, stderr)
 	if err != nil {
 		return err
@@ -916,6 +975,9 @@ func runFwdCmd(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err := resolveNodeEnv(&f, visitedFlags(fs)); err != nil {
 		return err
 	}
+	if f.jumbo {
+		fmt.Fprintf(stderr, "ts3vlan: WARNING: -jumbo enabled (experimental >500B VoiceWhisper up to %dB UDP; both peers must run self-hosted ts3server)\n", vlan.JumboWhisperWireSize)
+	}
 	node, err := connectVLANNode(ctx, f, stderr)
 	if err != nil {
 		return err
@@ -937,4 +999,25 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 	m := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { m[f.Name] = true })
 	return m
+}
+
+func parsePortList(s string) ([]uint16, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]uint16, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		port, err := parsePort(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, port)
+	}
+	return out, nil
 }

@@ -3,12 +3,21 @@
 package vlan
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"ts3client/internal/packet"
 	"ts3client/protocol"
 	vproto "ts3client/voice/protocol"
+)
+
+const (
+	// JumboWhisperWireSize is the opt-in experimental UDP datagram ceiling (below 1472 B Ethernet UDP limit).
+	JumboWhisperWireSize = 1400
+	// JumboWhisperMaxPayload is JumboWhisperWireSize minus the 13-byte TS3 C2S header (1387 B).
+	JumboWhisperMaxPayload = JumboWhisperWireSize - packet.C2SHeaderSize
 )
 
 // DataPlane abstracts the underlying packet relay so VoiceWhisper(NP=0) can later
@@ -31,6 +40,14 @@ type WhisperDataPlane struct {
 	codecFn     func() protocol.Codec
 	encryptedFn func() bool
 	seq         *vproto.VoiceSequence
+	jumbo       atomic.Bool
+}
+
+// SetJumbo enables or disables opt-in experimental >500B VoiceWhisper(NP=0) frames (capped at 1400 B UDP).
+func (w *WhisperDataPlane) SetJumbo(enabled bool) {
+	if w != nil {
+		w.jumbo.Store(enabled)
+	}
 }
 
 // NewWhisperDataPlane constructs a DataPlane backed by a TS3 raw whisper sender.
@@ -54,19 +71,26 @@ func legalWhisperCodec(c protocol.Codec) protocol.Codec {
 	return protocol.CodecOpusVoice
 }
 
-// MaxPayload returns 487 - (5 + 2*len(targets)), or 0 when targets is empty or oversized.
+// MaxPayload returns the max WVL1 wire bytes for targets:
+// standard 487 - (5 + 2*len(targets)), or 1387 - (5 + 2*len(targets)) when experimental jumbo is enabled.
 func (w *WhisperDataPlane) MaxPayload(targets []protocol.ClientId) int {
 	if len(targets) == 0 || len(targets) > HardMaxNodes-1 {
 		return 0
 	}
-	rem := packet.MaxC2SPayload - (vproto.C2SWhisperDirectBaseHeaderSize + 2*len(targets))
+	base := packet.MaxC2SPayload
+	if w != nil && w.jumbo.Load() {
+		base = JumboWhisperMaxPayload
+	}
+	rem := base - (vproto.C2SWhisperDirectBaseHeaderSize + 2*len(targets))
 	if rem < 0 {
 		return 0
 	}
 	return rem
 }
 
-// Send encodes a C2S VoiceWhisper(NP=0) datagram into a stack buffer and transmits it.
+// Send encodes a C2S VoiceWhisper(NP=0) datagram and transmits it.
+// Packets within the official 500 B TS3 limit use the stack buffer and vproto.C2SWhisperPacket;
+// opt-in jumbo frames (<= 1400 B UDP) bypass vproto's 487 B guard without altering voice paths.
 func (w *WhisperDataPlane) Send(targets []protocol.ClientId, frame []byte) error {
 	if w == nil || w.sendFn == nil {
 		return errors.New("vlan: whisper dataplane unavailable")
@@ -91,20 +115,39 @@ func (w *WhisperDataPlane) Send(targets []protocol.ClientId, frame []byte) error
 		encrypted = w.encryptedFn()
 	}
 
-	var buf [packet.MaxC2SPayload]byte
-	n, np, err := (vproto.C2SWhisperPacket{
-		VoiceID: w.seq.Next(),
-		Codec:   codec,
-		Target: vproto.WhisperTarget{
-			GroupMode: false,
-			ClientIDs: targets,
-		},
-		Data: frame,
-	}).EncodeInto(buf[:])
-	if err != nil {
+	stdMax := packet.MaxC2SPayload - (vproto.C2SWhisperDirectBaseHeaderSize + 2*len(targets))
+	if len(frame) <= stdMax {
+		var buf [packet.MaxC2SPayload]byte
+		n, np, err := (vproto.C2SWhisperPacket{
+			VoiceID: w.seq.Next(),
+			Codec:   codec,
+			Target: vproto.WhisperTarget{
+				GroupMode: false,
+				ClientIDs: targets,
+			},
+			Data: frame,
+		}).EncodeInto(buf[:])
+		if err != nil {
+			return err
+		}
+		_, err = w.sendFn(buf[:n], np, encrypted)
 		return err
 	}
-	_, err = w.sendFn(buf[:n], np, encrypted)
+
+	// Experimental jumbo NP=0 encoding: VId(2) + Codec(1) + N(1=0) + M(1) + ClientId[M] + frame.
+	hdrLen := vproto.C2SWhisperDirectBaseHeaderSize + 2*len(targets)
+	buf := make([]byte, hdrLen+len(frame))
+	binary.BigEndian.PutUint16(buf[0:2], w.seq.Next())
+	buf[2] = byte(codec)
+	buf[3] = 0
+	buf[4] = byte(len(targets))
+	off := 5
+	for _, clid := range targets {
+		binary.BigEndian.PutUint16(buf[off:off+2], uint16(clid))
+		off += 2
+	}
+	copy(buf[off:], frame)
+	_, err := w.sendFn(buf, false, encrypted)
 	return err
 }
 

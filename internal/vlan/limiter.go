@@ -32,13 +32,8 @@ func NewTokenBucket(rate, burst float64, now time.Time) *TokenBucket {
 	}
 }
 
-// Allow attempts to consume cost tokens at now.
-func (b *TokenBucket) Allow(cost float64, now time.Time) bool {
-	if b == nil || b.rate <= 0 {
-		return true
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// refillLocked refills tokens up to burst at now; caller must hold b.mu.
+func (b *TokenBucket) refillLocked(now time.Time) {
 	if b.last.IsZero() {
 		b.last = now
 	}
@@ -49,11 +44,45 @@ func (b *TokenBucket) Allow(cost float64, now time.Time) bool {
 		}
 		b.last = now
 	}
+}
+
+// Allow attempts to consume cost tokens at now.
+func (b *TokenBucket) Allow(cost float64, now time.Time) bool {
+	if b == nil || b.rate <= 0 {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refillLocked(now)
 	if b.tokens < cost {
 		return false
 	}
 	b.tokens -= cost
 	return true
+}
+
+// canAllow checks whether cost tokens are available at now without consuming them.
+func (b *TokenBucket) canAllow(cost float64, now time.Time) bool {
+	if b == nil || b.rate <= 0 {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refillLocked(now)
+	return b.tokens >= cost
+}
+
+// consume deducts cost tokens (caller should check canAllow under TrafficLimiter.mu first).
+func (b *TokenBucket) consume(cost float64) {
+	if b == nil || b.rate <= 0 {
+		return
+	}
+	b.mu.Lock()
+	b.tokens -= cost
+	if b.tokens < 0 {
+		b.tokens = 0
+	}
+	b.mu.Unlock()
 }
 
 // TrafficLimiter enforces global and per-peer packet/byte rate limits plus control-plane pacing.
@@ -113,43 +142,69 @@ func (l *TrafficLimiter) AllowControl(now time.Time) bool {
 	return l.ctrlBucket.Allow(1, now)
 }
 
-// AllowData checks global and per-peer packet + byte buckets for sending payloadBytes to targets.
+// AllowData checks and atomically consumes global and per-peer packet + byte buckets for one frame.
 func (l *TrafficLimiter) AllowData(targets []protocol.ClientId, payloadBytes int, now time.Time) bool {
-	if !l.globalPkt.Allow(1, now) || !l.globalByte.Allow(float64(payloadBytes), now) {
-		return false
-	}
-	if l.peerPPS <= 0 && l.peerBPS <= 0 {
+	return l.AllowDataBatch(targets, 1, payloadBytes, now)
+}
+
+// AllowDataBatch atomically checks and consumes tokens for packetCount frames totaling totalBytes.
+// This prevents fragmented messages from transmitting partial leading fragments and then dropping
+// trailing fragments (which wastes PPS budget and triggers receiver reassembly timeouts).
+func (l *TrafficLimiter) AllowDataBatch(targets []protocol.ClientId, packetCount, totalBytes int, now time.Time) bool {
+	if packetCount <= 0 {
 		return true
 	}
+	pktCost := float64(packetCount)
+	byteCost := float64(totalBytes)
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, id := range targets {
-		if l.peerPPS > 0 {
-			pb := l.peerPkts[id]
-			if pb == nil {
-				burst := l.peerPPS
-				if burst < 4 {
-					burst = 4
+
+	if !l.globalPkt.canAllow(pktCost, now) || !l.globalByte.canAllow(byteCost, now) {
+		return false
+	}
+	if l.peerPPS > 0 || l.peerBPS > 0 {
+		for _, id := range targets {
+			if l.peerPPS > 0 {
+				pb := l.peerPkts[id]
+				if pb == nil {
+					burst := l.peerPPS
+					if burst < 4 {
+						burst = 4
+					}
+					pb = NewTokenBucket(l.peerPPS, burst, now)
+					l.peerPkts[id] = pb
 				}
-				pb = NewTokenBucket(l.peerPPS, burst, now)
-				l.peerPkts[id] = pb
+				if !pb.canAllow(pktCost, now) {
+					return false
+				}
 			}
-			if !pb.Allow(1, now) {
-				return false
+			if l.peerBPS > 0 {
+				bb := l.peerBytes[id]
+				if bb == nil {
+					burst := l.peerBPS
+					if burst < 1500 {
+						burst = 1500
+					}
+					bb = NewTokenBucket(l.peerBPS, burst, now)
+					l.peerBytes[id] = bb
+				}
+				if !bb.canAllow(byteCost, now) {
+					return false
+				}
 			}
 		}
-		if l.peerBPS > 0 {
-			bb := l.peerBytes[id]
-			if bb == nil {
-				burst := l.peerBPS
-				if burst < 1500 {
-					burst = 1500
-				}
-				bb = NewTokenBucket(l.peerBPS, burst, now)
-				l.peerBytes[id] = bb
+	}
+
+	l.globalPkt.consume(pktCost)
+	l.globalByte.consume(byteCost)
+	if l.peerPPS > 0 || l.peerBPS > 0 {
+		for _, id := range targets {
+			if l.peerPPS > 0 {
+				l.peerPkts[id].consume(pktCost)
 			}
-			if !bb.Allow(float64(payloadBytes), now) {
-				return false
+			if l.peerBPS > 0 {
+				l.peerBytes[id].consume(byteCost)
 			}
 		}
 	}
