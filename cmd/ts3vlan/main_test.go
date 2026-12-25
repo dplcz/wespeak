@@ -58,7 +58,51 @@ func TestParseProbeArgsValidationErrors(t *testing.T) {
 	if err := run(t.Context(), []string{"help"}, &stdout, &stderr); err != nil {
 		t.Fatalf("help failed: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "ts3vlan probe") {
+	if !strings.Contains(stdout.String(), "ts3vlan probe") ||
+		!strings.Contains(stdout.String(), "ts3vlan bench") ||
+		!strings.Contains(stdout.String(), "ts3vlan fwd") {
 		t.Fatalf("unexpected help output: %s", stdout.String())
+	}
+}
+
+func TestParseRelaySpecsAndLoopbackValidation(t *testing.T) {
+	e, err := parseExposeSpec("tcp:22:127.0.0.1:22")
+	if err != nil || e.proto != "tcp" || e.port != 22 || e.target != "127.0.0.1:22" {
+		t.Fatalf("unexpected expose spec: %+v err=%v", e, err)
+	}
+	e2, err := parseExposeSpec("udp:9001:echo")
+	if err != nil || e2.proto != "udp" || e2.port != 9001 || e2.target != "echo" {
+		t.Fatalf("unexpected udp echo spec: %+v err=%v", e2, err)
+	}
+	if _, err := parseExposeSpec("sctp:9001:echo"); err == nil {
+		t.Fatal("expected unsupported proto error")
+	}
+
+	fw, err := parseForwardSpec("tcp:127.0.0.1:19000:10.244.1.42:9000")
+	if err != nil || fw.proto != "tcp" || fw.listenAddr != "127.0.0.1:19000" || fw.peer != "10.244.1.42" || fw.remotePort != 9000 {
+		t.Fatalf("unexpected forward spec: %+v err=%v", fw, err)
+	}
+	fw6, err := parseForwardSpec("udp:[::1]:19001:12:9001")
+	if err != nil || fw6.proto != "udp" || fw6.listenAddr != "[::1]:19001" || fw6.peer != "12" || fw6.remotePort != 9001 {
+		t.Fatalf("unexpected IPv6 forward spec: %+v err=%v", fw6, err)
+	}
+	if _, err := parseForwardSpec("tcp:127.0.0.1:19000:10.244.1.42:0"); err == nil {
+		t.Fatal("expected port 0 error")
+	}
+
+	if err := validateLoopbackAddr("127.0.0.1:17777"); err != nil {
+		t.Fatalf("expected loopback valid: %v", err)
+	}
+	if err := validateLoopbackAddr("[::1]:17777"); err != nil {
+		t.Fatalf("expected IPv6 loopback valid: %v", err)
+	}
+	if err := validateLoopbackAddr("localhost:17777"); err != nil {
+		t.Fatalf("expected localhost valid: %v", err)
+	}
+	if err := validateLoopbackAddr("0.0.0.0:17777"); err == nil {
+		t.Fatal("expected non-loopback 0.0.0.0 rejected")
+	}
+	if err := validateLoopbackAddr("192.168.1.5:17777"); err == nil {
+		t.Fatal("expected LAN IP rejected")
 	}
 }

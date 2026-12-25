@@ -4,7 +4,10 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"ts3client/internal/vlan"
@@ -76,8 +79,96 @@ type VLANStatus struct {
 	RekeyCount          uint64         `json:"rekeyCount"`
 }
 
+// VLANBenchConfig configures a WVL1 DataPing benchmark comparing payload sizes (default 440B vs 1280B).
+type VLANBenchConfig struct {
+	Sizes      []int
+	Count      int
+	Interval   time.Duration
+	SettleWait time.Duration
+}
+
+// VLANBenchTierResult captures RTT percentiles, loss, throughput, and counter deltas for one payload size.
+type VLANBenchTierResult struct {
+	Size              int           `json:"size"`
+	FragsPerPing      int           `json:"fragsPerPing"`
+	Sent              int           `json:"sent"`
+	SendErrors        int           `json:"sendErrors"`
+	Received          int           `json:"received"`
+	Lost              int           `json:"lost"`
+	LossPct           float64       `json:"lossPct"`
+	OutOfOrder        int           `json:"outOfOrder"`
+	Duplicates        int           `json:"duplicates"`
+	MinRTT            time.Duration `json:"minRtt"`
+	AvgRTT            time.Duration `json:"avgRtt"`
+	P50RTT            time.Duration `json:"p50Rtt"`
+	P95RTT            time.Duration `json:"p95Rtt"`
+	P99RTT            time.Duration `json:"p99Rtt"`
+	MaxRTT            time.Duration `json:"maxRtt"`
+	Duration          time.Duration `json:"duration"`
+	GoodputKBps       float64       `json:"goodputKBps"`
+	TXWireKBps        float64       `json:"txWireKBps"`
+	CtrlPingBefore    time.Duration `json:"ctrlPingBefore"`
+	CtrlPingAfter     time.Duration `json:"ctrlPingAfter"`
+	TXPacketsDelta    uint64        `json:"txPacketsDelta"`
+	RXPacketsDelta    uint64        `json:"rxPacketsDelta"`
+	TXBytesDelta      uint64        `json:"txBytesDelta"`
+	RXBytesDelta      uint64        `json:"rxBytesDelta"`
+	FragTimeoutsDelta uint64        `json:"fragTimeoutsDelta"`
+	FragErrorsDelta   uint64        `json:"fragErrorsDelta"`
+	DecryptErrDelta   uint64        `json:"decryptErrorsDelta"`
+	ReplayDropDelta   uint64        `json:"replayDropsDelta"`
+	RateDropDelta     uint64        `json:"droppedRateLimitDelta"`
+	VoiceYieldDelta   uint64        `json:"droppedVoiceYieldDelta"`
+	Flood524Delta     uint64        `json:"ctrlFlood524Delta"`
+}
+
+// VLANBenchReport summarizes a full DataPing benchmark across all requested sizes.
+type VLANBenchReport struct {
+	StartedAt time.Time             `json:"startedAt"`
+	TargetID  protocol.ClientId     `json:"targetId"`
+	TargetVIP string                `json:"targetVip,omitempty"`
+	MTU       int                   `json:"mtu"`
+	AllowFrag bool                  `json:"allowFrag"`
+	Tiers     []VLANBenchTierResult `json:"tiers"`
+}
+
+// VLANForwardInfo describes an active local TCP/UDP port forward rule.
+type VLANForwardInfo struct {
+	ID         string            `json:"id"`
+	Proto      string            `json:"proto"`
+	ListenAddr string            `json:"listenAddr"`
+	PeerID     protocol.ClientId `json:"peerId"`
+	PeerVIP    string            `json:"peerVip,omitempty"`
+	RemotePort uint16            `json:"remotePort"`
+	Active     int               `json:"active"`
+	TXBytes    uint64            `json:"txBytes"`
+	RXBytes    uint64            `json:"rxBytes"`
+}
+
+// VLANExposeInfo describes a port exposed to authenticated same-channel VLAN peers.
+type VLANExposeInfo struct {
+	Proto  string `json:"proto"`
+	Port   uint16 `json:"port"`
+	Target string `json:"target"`
+}
+
+// VLANRelayStats summarizes Phase 2 application-layer port forwarding state.
+type VLANRelayStats struct {
+	Forwards     []VLANForwardInfo `json:"forwards,omitempty"`
+	Exposes      []VLANExposeInfo  `json:"exposes,omitempty"`
+	StreamsOpen  int               `json:"streamsOpen"`
+	TCPTXBytes   uint64            `json:"tcpTxBytes"`
+	TCPRXBytes   uint64            `json:"tcpRxBytes"`
+	TCPRetrans   uint64            `json:"tcpRetransmits"`
+	UDPTXPackets uint64            `json:"udpTxPackets"`
+	UDPRXPackets uint64            `json:"udpRxPackets"`
+	UDPDrops     uint64            `json:"udpDrops"`
+	DeniedCount  uint64            `json:"deniedCount"`
+}
+
 type vlanState struct {
-	mgr *vlan.Manager
+	mgr   *vlan.Manager
+	relay *vlan.AppRelay
 }
 
 type clientVLANHost struct {
@@ -179,21 +270,109 @@ func (c *Client) handleVLANPluginCommand(m *protocol.PluginCommand, at time.Time
 }
 
 func (c *Client) notifyVLANPeerLeft(clientID protocol.ClientId) {
-	if mgr := c.getVLANManager(); mgr != nil {
+	c.mu.Lock()
+	mgr := c.vlan.mgr
+	relay := c.vlan.relay
+	c.mu.Unlock()
+	if relay != nil {
+		relay.ClosePeer(clientID)
+	}
+	if mgr != nil {
 		mgr.OnPeerLeft(clientID)
 	}
 }
 
 func (c *Client) notifyVLANChannelChanged(newCID protocol.ChannelId) {
 	c.dispatchVLANAsync(func(ctx context.Context, mgr *vlan.Manager) {
+		prevCID := mgr.Stats().ChannelID
 		_ = mgr.OnOwnChannelChanged(ctx, newCID)
+		if prevCID != uint64(newCID) {
+			if relay := c.getVLANRelay(); relay != nil {
+				relay.ResetActiveSessions()
+			}
+		}
 	})
 }
 
 func (c *Client) notifyVLANDisconnected() {
-	if mgr := c.getVLANManager(); mgr != nil {
+	c.mu.Lock()
+	mgr := c.vlan.mgr
+	relay := c.vlan.relay
+	c.vlan.relay = nil
+	c.mu.Unlock()
+	if relay != nil {
+		_ = relay.Close()
+	}
+	if mgr != nil {
 		mgr.OnDisconnected()
 	}
+}
+
+func (c *Client) getVLANRelay() *vlan.AppRelay {
+	c.mu.Lock()
+	relay := c.vlan.relay
+	c.mu.Unlock()
+	return relay
+}
+
+func (c *Client) ensureVLANRelay() (*vlan.AppRelay, error) {
+	mgr := c.ensureVLANManager()
+	c.mu.Lock()
+	if c.vlan.relay != nil {
+		relay := c.vlan.relay
+		c.mu.Unlock()
+		return relay, nil
+	}
+	userOnPayload := c.cfg.VLAN.OnPayload
+	rcfg := vlan.RelayConfig{
+		OnLog: func(format string, args ...any) {
+			c.cfg.Logger.Printf(format, args...)
+		},
+	}
+	if mcfg := mgr.Config(); mcfg.AllowFrag && mcfg.MTU > vlan.DefaultMTU {
+		rcfg.MaxTCPChunk = mcfg.MTU - vlan.RelayTCPHeaderSize
+		rcfg.MaxUDPSize = mcfg.MTU - vlan.RelayBaseHeaderSize
+	}
+	relay := vlan.NewAppRelay(
+		rcfg,
+		func(target protocol.ClientId, pType vlan.PayloadType, payload []byte) error {
+			return mgr.SendUnicast(target, pType, payload)
+		},
+		func(target string) (protocol.ClientId, string, error) {
+			target = strings.TrimSpace(target)
+			st := mgr.Stats()
+			for _, p := range st.Peers {
+				if p.Established && p.VIP != "" && p.VIP == target {
+					return p.ClientID, p.VIP, nil
+				}
+			}
+			if id, err := strconv.ParseUint(target, 10, 16); err == nil && id > 0 {
+				want := protocol.ClientId(id)
+				for _, p := range st.Peers {
+					if p.Established && p.ClientID == want {
+						return p.ClientID, p.VIP, nil
+					}
+				}
+			}
+			return 0, "", fmt.Errorf("%w: %q", vlan.ErrPeerNotFound, target)
+		},
+	)
+	mgr.SetPayloadHandler(func(from protocol.ClientId, fromVIP netip.Addr, pType vlan.PayloadType, payload []byte) {
+		if pType == vlan.PayloadAppRelay && len(payload) >= vlan.RelayBaseHeaderSize && payload[0] == vlan.RelayVersion {
+			relay.HandlePayload(from, payload)
+			return
+		}
+		if userOnPayload != nil {
+			vipStr := ""
+			if fromVIP.IsValid() {
+				vipStr = fromVIP.String()
+			}
+			userOnPayload(from, vipStr, uint8(pType), payload)
+		}
+	})
+	c.vlan.relay = relay
+	c.mu.Unlock()
+	return relay, nil
 }
 
 func (c *Client) ensureVLANManager() *vlan.Manager {
@@ -284,9 +463,16 @@ func (c *Client) EnableVLAN(ctx context.Context) error {
 	return mgr.Enable(ctx)
 }
 
-// DisableVLAN broadcasts leave (best-effort) and immediately wipes all VLAN keys and whitelist state.
+// DisableVLAN broadcasts leave (best-effort) and immediately wipes all VLAN keys, whitelist, and relay sessions.
 func (c *Client) DisableVLAN(ctx context.Context) error {
-	mgr := c.getVLANManager()
+	c.mu.Lock()
+	mgr := c.vlan.mgr
+	relay := c.vlan.relay
+	c.vlan.relay = nil
+	c.mu.Unlock()
+	if relay != nil {
+		_ = relay.Close()
+	}
 	if mgr == nil {
 		return nil
 	}
@@ -327,6 +513,110 @@ func (c *Client) SendVLANDataPing(target protocol.ClientId, payloadSize int) (ui
 		return 0, vlan.ErrDisabled
 	}
 	return mgr.SendDataPing(target, payloadSize)
+}
+
+// RunVLANBench runs a sequential DataPing benchmark (default 440B vs 1280B) against target.
+func (c *Client) RunVLANBench(ctx context.Context, target protocol.ClientId, cfg VLANBenchConfig) (*VLANBenchReport, error) {
+	mgr := c.getVLANManager()
+	if mgr == nil {
+		return nil, vlan.ErrDisabled
+	}
+	bcfg := vlan.DefaultBenchConfig()
+	if len(cfg.Sizes) > 0 {
+		bcfg.Sizes = cfg.Sizes
+	}
+	if cfg.Count > 0 {
+		bcfg.Count = cfg.Count
+	}
+	if cfg.Interval > 0 {
+		bcfg.Interval = cfg.Interval
+	}
+	if cfg.SettleWait > 0 {
+		bcfg.SettleWait = cfg.SettleWait
+	}
+	rep, err := vlan.RunDataPingBench(ctx, mgr, target, bcfg, c.PingRTT)
+	if rep == nil {
+		return nil, err
+	}
+	out := &VLANBenchReport{
+		StartedAt: rep.StartedAt,
+		TargetID:  rep.TargetID,
+		TargetVIP: rep.TargetVIP,
+		MTU:       rep.MTU,
+		AllowFrag: rep.AllowFrag,
+		Tiers:     make([]VLANBenchTierResult, len(rep.Tiers)),
+	}
+	for i, t := range rep.Tiers {
+		out.Tiers[i] = VLANBenchTierResult(t)
+	}
+	return out, err
+}
+
+// ExposeVLANPort allows authenticated same-channel VLAN peers to reach target via proto/port ("echo" or host:port).
+func (c *Client) ExposeVLANPort(proto string, port uint16, target string) error {
+	relay, err := c.ensureVLANRelay()
+	if err != nil {
+		return err
+	}
+	return relay.Expose(proto, port, target)
+}
+
+// UnexposeVLANPort revokes an exposed proto/port rule.
+func (c *Client) UnexposeVLANPort(proto string, port uint16) {
+	if relay := c.getVLANRelay(); relay != nil {
+		relay.Unexpose(proto, port)
+	}
+}
+
+// AddVLANForward listens on listenAddr and forwards tcp/udp traffic to peerTarget (VIP or ClientId) remotePort.
+func (c *Client) AddVLANForward(proto, listenAddr, peerTarget string, remotePort uint16) (VLANForwardInfo, error) {
+	relay, err := c.ensureVLANRelay()
+	if err != nil {
+		return VLANForwardInfo{}, err
+	}
+	fw, err := relay.AddForward(proto, listenAddr, peerTarget, remotePort)
+	if err != nil {
+		return VLANForwardInfo{}, err
+	}
+	return VLANForwardInfo(fw), nil
+}
+
+// RemoveVLANForward stops and removes an active forward rule by ID.
+func (c *Client) RemoveVLANForward(id string) error {
+	relay := c.getVLANRelay()
+	if relay == nil {
+		return vlan.ErrRelayClosed
+	}
+	return relay.RemoveForward(id)
+}
+
+// VLANRelayStats returns a snapshot of Phase 2 port forwarding state and counters.
+func (c *Client) VLANRelayStats() VLANRelayStats {
+	relay := c.getVLANRelay()
+	if relay == nil {
+		return VLANRelayStats{}
+	}
+	st := relay.Stats()
+	fws := make([]VLANForwardInfo, len(st.Forwards))
+	for i, f := range st.Forwards {
+		fws[i] = VLANForwardInfo(f)
+	}
+	exps := make([]VLANExposeInfo, len(st.Exposes))
+	for i, e := range st.Exposes {
+		exps[i] = VLANExposeInfo(e)
+	}
+	return VLANRelayStats{
+		Forwards:     fws,
+		Exposes:      exps,
+		StreamsOpen:  st.StreamsOpen,
+		TCPTXBytes:   st.TCPTXBytes,
+		TCPRXBytes:   st.TCPRXBytes,
+		TCPRetrans:   st.TCPRetrans,
+		UDPTXPackets: st.UDPTXPackets,
+		UDPRXPackets: st.UDPRXPackets,
+		UDPDrops:     st.UDPDrops,
+		DeniedCount:  st.DeniedCount,
+	}
 }
 
 // VLANStatus returns a snapshot of experimental VLAN state, peer list, and security counters.

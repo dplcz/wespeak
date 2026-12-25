@@ -217,18 +217,22 @@ type Manager struct {
 
 	enabled atomic.Bool
 
-	mu              sync.Mutex
-	channelID       protocol.ChannelId
-	sid             string
-	ownKP           *EphemeralKeyPair
-	ownVIP          netip.Addr
-	ownEpoch        uint32
-	ownGroupTX      *GroupKeyState
-	epochStartedAt  time.Time
-	msgIDSeq        uint16
-	pingSeq         uint32
-	peers           map[protocol.ClientId]*peerState
-	stats           Stats
+	mu             sync.Mutex
+	channelID      protocol.ChannelId
+	sid            string
+	ownKP          *EphemeralKeyPair
+	ownVIP         netip.Addr
+	ownEpoch       uint32
+	ownGroupTX     *GroupKeyState
+	epochStartedAt time.Time
+	msgIDSeq       uint16
+	pingSeq        uint32
+	onPayload      func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)
+	onDataPong     func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	pongHooks      map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	nextHookID     uint64
+	peers          map[protocol.ClientId]*peerState
+	stats          Stats
 }
 
 // NewManager creates a disabled VLAN Manager ready to be enabled via Enable(ctx).
@@ -236,9 +240,9 @@ func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
 	cfg.applyDefaults()
 	now := time.Now()
 	return &Manager{
-		cfg:     cfg,
-		host:    host,
-		dp:      dp,
+		cfg:  cfg,
+		host: host,
+		dp:   dp,
 		limiter: NewTrafficLimiter(LimiterConfig{
 			ControlRate:        cfg.ControlRate,
 			ControlBurst:       cfg.ControlBurst,
@@ -247,9 +251,49 @@ func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
 			PerPeerPPS:         cfg.PerPeerPPS,
 			PerPeerBytesPerSec: cfg.PerPeerBytesPerSec,
 		}, now),
-		nowFn: time.Now,
-		peers: make(map[protocol.ClientId]*peerState),
+		nowFn:      time.Now,
+		onPayload:  cfg.OnPayload,
+		onDataPong: cfg.OnDataPong,
+		pongHooks:  make(map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)),
+		peers:      make(map[protocol.ClientId]*peerState),
 	}
+}
+
+// SetPayloadHandler replaces the callback invoked for decrypted non-ping WVL1 payloads.
+func (m *Manager) SetPayloadHandler(fn func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)) {
+	m.mu.Lock()
+	m.onPayload = fn
+	m.mu.Unlock()
+}
+
+// SetDataPongHandler replaces the primary callback invoked for WVL1 DataPong RTT results.
+func (m *Manager) SetDataPongHandler(fn func(from protocol.ClientId, seq uint32, rtt time.Duration)) {
+	m.mu.Lock()
+	m.onDataPong = fn
+	m.mu.Unlock()
+}
+
+// AddDataPongListener registers an additional DataPong observer (used by benchmarks)
+// without replacing OnDataPong. Call the returned function to unregister.
+func (m *Manager) AddDataPongListener(fn func(from protocol.ClientId, seq uint32, rtt time.Duration)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	m.nextHookID++
+	id := m.nextHookID
+	m.pongHooks[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.pongHooks, id)
+		m.mu.Unlock()
+	}
+}
+
+// Config returns a copy of the manager's effective configuration.
+func (m *Manager) Config() Config {
+	return m.cfg
 }
 
 func (m *Manager) logf(format string, args ...any) {
@@ -1163,15 +1207,27 @@ func (m *Manager) TryConsumeWhisper(s2cPayload []byte, receivedAt time.Time) boo
 		deliverType = finalType
 		deliverPayload = finalPayload
 	}
-	onPayload := m.cfg.OnPayload
-	onPong := m.cfg.OnDataPong
+	onPayload := m.onPayload
+	onPong := m.onDataPong
+	var extraPongs []func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	if gotPong && len(m.pongHooks) > 0 {
+		extraPongs = make([]func(from protocol.ClientId, seq uint32, rtt time.Duration), 0, len(m.pongHooks))
+		for _, fn := range m.pongHooks {
+			extraPongs = append(extraPongs, fn)
+		}
+	}
 	m.mu.Unlock()
 
 	if replyPing {
 		_ = m.SendUnicast(fromID, PayloadDataPong, pingCopy)
 	}
-	if gotPong && onPong != nil {
-		onPong(fromID, pongSeq, pongRTT)
+	if gotPong {
+		if onPong != nil {
+			onPong(fromID, pongSeq, pongRTT)
+		}
+		for _, fn := range extraPongs {
+			fn(fromID, pongSeq, pongRTT)
+		}
 	}
 	if delivered && onPayload != nil {
 		onPayload(fromID, deliverVIP, deliverType, deliverPayload)

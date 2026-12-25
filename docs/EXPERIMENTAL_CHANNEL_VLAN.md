@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1 离线实现与全测已完成（待 CI `-race` 与 Phase 2）  
+> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1–2 代码、离线全测与单机 4 节点实服 PoC 完成（待 CI `-race` 与后续多机复核）  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
@@ -190,7 +190,7 @@ type DataPlane interface {
 
 | 文件/包 | 变更性质 | 具体改动 |
 | :--- | :---: | :--- |
-| `internal/vlan/`（新包） | 新增 | `protocol.go`（控制面 JSON）、`frame.go`（WVL1 编解码/分片重组）、`crypto.go`（X25519/HKDF/AES-GCM/防重放）、`limiter.go`（令牌桶）、`dataplane.go`（`DataPlane` 与 `WhisperDataPlane`）、`manager.go`（状态机、IP 仲裁、统计指标）、`relay_app.go`（Phase 2 应用层 Ping/Echo/端口转发） |
+| `internal/vlan/`（新包） | 新增 | `protocol.go`（控制面 JSON）、`frame.go`（WVL1 编解码/分片重组）、`crypto.go`（X25519/HKDF/AES-GCM/防重放）、`limiter.go`（令牌桶）、`dataplane.go`（`DataPlane` 与 `WhisperDataPlane`）、`manager.go`（状态机、IP 仲裁、统计指标）、`bench.go`（Phase 2 `DataPing` 440 B vs 1280 B 基准）、`relay_app.go`（Phase 2 默认拒绝的 TCP SACK 选择重传与 UDP 端口转发） |
 | `internal/vlan/tun_windows.go`（Phase 3） | 新增 | 带 `//go:build windows && experimental_vlan` 隔离，动态加载 `wintun.dll`（纯 Go `syscall`/Windows API，**零 CGO**）创建 L3 适配器、配置 `10.244.x.y/24` 地址与 MTU（`440` 或 `1280`）、TCP MSS Clamping 与受控 UDP 发现广播白名单 |
 | `internal/vlan/tun_stub.go`（Phase 3） | 新增 | 默认构建/非 Windows 构建的空实现，确保零驱动依赖与 Android 传递依赖门禁不受影响 |
 | [client/client.go](../client/client.go) | 微改 | ① 新增 `SendPluginCommand(...)` 发送 `PluginCommandRequest`；② 捕获 `*protocol.PluginCommand` 分发给 `c.vlan`（校验本频道归属）；③ 在 `ClientLeftEvent` / `ClientMovedEvent` / 重连 / `Close` 通知 `c.vlan` 清理或重播 `hello` |
@@ -247,6 +247,50 @@ type DataPlane interface {
 | `Codec` 矩阵（`4,5` vs `6,254,255`） | `4/5` 100% PASS；`6/254/255` 100% DROPPED | `4/5` 100% PASS；`6/254/255` 100% DROPPED | 禁止使用自定义 `Codec`，固定沿用频道合法 `4/5` + `WVL1` 魔数/GCM 隔离 |
 | `50 / 100 / 250 / 500 pps`（`480 B`） | 丢包 `1.3–2.6% / 0.0–0.3% / 0.0–0.4% / 0.1–0.3%`，最高 `~234 KB/s` | 丢包 `0.7–1.3% / 0.0% / 0.1–0.4% / 0.8–2.0%`，最高 `~230–233 KB/s`，`GapMs` 最大 `90.8 ms` | `60 pps` / `32 KB/s` 默认限速裕量充足；`440 B` 不分片 MTU、`250 ms` 重组超时与 64-bit 防重放滑窗合理 |
 | 控制面健康与保活（每档后） | `PingAft=11.0–13.5 ms`，8/8 `Health=OK` | `PingAft=12.4–13.5 ms`，8/8 `Health=OK` | 500 pps 期间主信道与 Ping 均无明显劣化 |
+
+### 6.2 Phase 2 实服验收步骤（2–4 节点开麦 ≥ 5 分钟）
+
+> **前置**：使用自建可控 TS3 服务器与本地 `.env.local`（切勿提交服务器地址或密码）。`cmd/ts3vlan` 默认关闭真实音频设备，须显式传 `-voice` 进行开麦共存测试；默认拒绝一切入站端口转发，仅放行 `-expose` 白名单端口（支持 `echo` 内建回环或真实 `host:port`）。
+
+1. **单命令 `440 B vs 1280 B` `DataPing` 基准（双 Bot 同机速测）**：
+   ```powershell
+   go run ./cmd/ts3vlan bench -env .env.local -pair -sizes 440,1280 -count 50 -interval 100ms
+   ```
+   关注指标：`440 B`（`Frags=1`）与 `1280 B`（`Frags=3`）的丢包率、P50/P95/P99/Max RTT、吞吐、`PingAft` 及 `rl/vy/ft/de/rp/f524` 计数增量。
+
+2. **2–4 节点常驻开麦 + 端口转发（每台节点各开一终端）**：
+   - 节点 A（服务端角色，暴露内建 echo 或本地 SSH）：
+     ```powershell
+     go run ./cmd/ts3vlan on -env .env.local -nick NodeA -voice -report-interval 30s `
+       -expose tcp:9000:echo -expose udp:9001:echo -ctl 127.0.0.1:17771
+     ```
+     （若测 SSH，可追加 `-expose tcp:22:127.0.0.1:22`。）
+   - 节点 B（客户端角色，转发到节点 A 的虚拟 IP 或 ClientID）：
+     ```powershell
+     go run ./cmd/ts3vlan on -env .env.local -nick NodeB -voice -report-interval 30s `
+       -fwd tcp:127.0.0.1:19000:<NodeA_VIP>:9000 -fwd udp:127.0.0.1:19001:<NodeA_VIP>:9001 `
+       -ctl 127.0.0.1:17772
+     ```
+   - 节点 C / D（可选，加入同一频道 `-voice -report-interval 30s` 共同开麦形成 3–4 节点网状）。
+
+3. **通话期间并发验证（保持 ≥ 5 分钟）**：
+   - 节点 B 对节点 A 跑多轮 `DataPing` 基准：
+     ```powershell
+     go run ./cmd/ts3vlan bench -ctl 127.0.0.1:17772 -peer <NodeA_VIP> -sizes 440,1280 -count 100 -interval 100ms
+     ```
+   - 经 `127.0.0.1:19000`（TCP）与 `127.0.0.1:19001`（UDP）跑应用流量（如 `echo` 校验、SSH 会话或小型 UDP 协议）。
+   - 检查各终端每 30 秒输出的 `err(dec=0 rp=0 ft=... rl=... vy=... f524=0)` 与 `ts3server` 日志：确认**无明显卡顿/爆音、无防刷屏误杀（`f524=0`）、无服务端异常告警**。
+   - 退出/停用：`go run ./cmd/ts3vlan off -ctl 127.0.0.1:17772` 或 `quit`。
+
+### 6.3 Phase 2 实测摘要（2026-12-25，单机 4 节点直连自建服）
+
+| 测试项 | 规模 / 参数 | 实测结果 | 备注 |
+| :--- | :--- | :--- | :--- |
+| `DataPing` 空闲（`-pair` × 2） | `440 B`（1 帧）vs `1280 B`（3 片），`c=50`，`100 ms` | `440 B`：丢包 `2.0%`，`P50=25.2–25.9 ms`，`7.12 KB/s`；`1280 B`：丢包 `0.0–2.0%`，`P50=25.6–26.0 ms`，`20.7–25.3 KB/s` | `OOO=0`、`Dup=0`、`PingAft=12.3–13.3 ms`，全部 Drops=`0` |
+| `DataPing` 4 节点 + 开麦（× 2） | `440 B` vs `1280 B`，`c=100`，`100 ms` | `440 B`：丢包 `3.0–4.0%`，`P50=27.0–27.1 ms`，`7.55–7.63 KB/s`；`1280 B`：丢包 `2.0–3.0%`，`P50=27.2 ms`，`22.2–22.4 KB/s` | 单向 UDP 基线丢包约 `0.8%`（`13/1633`）；`ft=3/2` 回收正常 |
+| TCP / UDP 本地端口转发 | `echo`：TCP `6144 B`（含半关闭）+ UDP 往返 | TCP 与 UDP 校验均与期望一致，`relay(rtx=0 drop=0)` | `NodeA` `data=809/815`，`NodeB` `data=824/805` |
+| 安全、防刷屏与语音隔离 | 4 节点（`NodeA` `330s`，4 节点同驻 `240s`，`NodeD -voice` `210s` / `speechTX=3578`） | `dec=0 rp=0 mal=0 rl=0 vy=0 f524=0 invalidCtrl=0 crossChan=0`，各节点 `selfLoop=1`；`NodeC`/`NodeD` `data=0/0` | `NodeB` 退出后 `NodeC` 自动回落至 `peers=2` |
+| 听感与服务端日志 | 人工确认 | 听感无明显卡顿/爆音；服务端日志基本仅见 `ping timeout`，未见 `max packet cache` / 防刷屏 / 崩溃告警 | 单机测试暂无法覆盖异构设备与跨网抖动；Phase 3 建议保留 `440 B` 与 `1280 B` 双档 MTU |
 
 ---
 

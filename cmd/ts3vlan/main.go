@@ -24,7 +24,13 @@ import (
 const usageText = `ts3vlan — experimental FEAT-029 channel VLAN runner (Phase 0–2)
 
 Usage:
-  ts3vlan probe [flags]   Run Phase 0 black-box probe (plugincmd + VoiceWhisper NP=0)
+  ts3vlan probe  [flags]   Run Phase 0 black-box probe (plugincmd + VoiceWhisper NP=0)
+  ts3vlan on     [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -ctl)
+  ts3vlan off    [flags]   Disable VLAN on a running node (-ctl)
+  ts3vlan status [flags]   Query status, peers, voice, and relay stats (-ctl)
+  ts3vlan ping   [flags]   Run WVL1 DataPing RTT check (via -ctl or standalone -addr/-env)
+  ts3vlan bench  [flags]   Run DataPing 440B vs 1280B benchmark (via -ctl, standalone, or -pair)
+  ts3vlan fwd    [flags]   Manage local TCP/UDP port forward (via -ctl or standalone -addr/-env)
 `
 
 func main() {
@@ -63,6 +69,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return nil
 		case "probe":
 			args = args[1:]
+		case "on":
+			return runNodeCmd(ctx, args[1:], stdout, stderr)
+		case "off":
+			return runOffCmd(ctx, args[1:], stdout, stderr)
+		case "status":
+			return runStatusCmd(ctx, args[1:], stdout, stderr)
+		case "ping":
+			return runPingCmd(ctx, args[1:], stdout, stderr)
+		case "bench":
+			return runBenchCmd(ctx, args[1:], stdout, stderr)
+		case "fwd":
+			return runFwdCmd(ctx, args[1:], stdout, stderr)
 		default:
 			if !strings.HasPrefix(args[0], "-") {
 				return fmt.Errorf("unknown subcommand %q\n\n%s", args[0], usageText)
