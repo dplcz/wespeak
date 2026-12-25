@@ -220,6 +220,20 @@ type ChatClosedEvent struct {
 
 func (ChatClosedEvent) EventType() string { return "chat_closed" }
 
+// PluginCommandEvent is emitted on notifyplugincmd.
+// Callers using this for control-plane protocols must validate InvokerID/InvokerUID
+// against current channel membership and guard against nil pointer fields.
+type PluginCommandEvent struct {
+	BaseEvent
+	Name        string             `json:"name"`
+	Data        string             `json:"data"`
+	InvokerID   *protocol.ClientId `json:"invokerId,omitempty"`
+	InvokerName *string            `json:"invokerName,omitempty"`
+	InvokerUID  *protocol.Uid      `json:"invokerUid,omitempty"`
+}
+
+func (PluginCommandEvent) EventType() string { return "plugin_command" }
+
 // DisconnectedEvent is emitted when the connection ends (voluntary, kicked/banned, or network error).
 type DisconnectedEvent struct {
 	BaseEvent

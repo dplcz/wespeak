@@ -1,0 +1,273 @@
+//go:build android || ios
+
+package client
+
+import (
+	"context"
+	"time"
+
+	"ts3client/protocol"
+)
+
+// VLANConfig is retained as a stub type on mobile platforms where experimental VLAN is excluded.
+type VLANConfig struct {
+	Enabled            bool
+	MaxNodes           int
+	MTU                int
+	AllowFrag          bool
+	AllowJumbo         bool
+	GlobalPPS          float64
+	GlobalBytesPerSec  float64
+	PerPeerPPS         float64
+	PerPeerBytesPerSec float64
+	ControlRate        float64
+	ControlBurst       int
+	YieldToVoice       bool
+	RequireIdentitySig *bool
+	EpochGrace         time.Duration
+	ReassemblyTimeout  time.Duration
+	RekeyInterval      time.Duration
+	KeepaliveInterval  time.Duration
+	PeerTimeout        time.Duration
+	OnPayload          func(from protocol.ClientId, fromVIP string, pType uint8, payload []byte)
+	OnDataPong         func(from protocol.ClientId, seq uint32, rtt time.Duration)
+}
+
+// VLANPeerInfo is retained as a stub snapshot type on mobile platforms.
+type VLANPeerInfo struct {
+	ClientID    protocol.ClientId `json:"clientId"`
+	UID         protocol.Uid      `json:"uid"`
+	VIP         string            `json:"vip"`
+	Established bool              `json:"established"`
+	Epoch       uint32            `json:"epoch"`
+	HasGroupKey bool              `json:"hasGroupKey"`
+	MTU         int               `json:"mtu"`
+	Frag        bool              `json:"frag"`
+	Jumbo       bool              `json:"jumbo,omitempty"`
+	LastSeen    time.Time         `json:"lastSeen"`
+}
+
+// VLANStatus is retained as a stub status snapshot on mobile platforms.
+type VLANStatus struct {
+	Enabled             bool           `json:"enabled"`
+	ChannelID           uint64         `json:"channelId"`
+	OwnVIP              string         `json:"ownVip,omitempty"`
+	OwnEpoch            uint32         `json:"ownEpoch"`
+	MTU                 int            `json:"mtu"`
+	Peers               []VLANPeerInfo `json:"peers,omitempty"`
+	TXPackets           uint64         `json:"txPackets"`
+	TXBytes             uint64         `json:"txBytes"`
+	RXPackets           uint64         `json:"rxPackets"`
+	RXBytes             uint64         `json:"rxBytes"`
+	DecryptErrors       uint64         `json:"decryptErrors"`
+	ReplayDrops         uint64         `json:"replayDrops"`
+	MalformedFrames     uint64         `json:"malformedFrames"`
+	FragTimeouts        uint64         `json:"fragTimeouts"`
+	FragErrors          uint64         `json:"fragErrors"`
+	DroppedRateLimit    uint64         `json:"droppedRateLimit"`
+	DroppedVoiceYield   uint64         `json:"droppedVoiceYield"`
+	DroppedInvalidCtrl  uint64         `json:"droppedInvalidCtrl"`
+	DroppedSelfLoop     uint64         `json:"droppedSelfLoop"`
+	DroppedCrossChannel uint64         `json:"droppedCrossChannel"`
+	DroppedNodeLimit    uint64         `json:"droppedNodeLimit"`
+	SigErrors           uint64         `json:"sigErrors"`
+	CtrlFlood524        uint64         `json:"ctrlFlood524"`
+	CtrlRateDrops       uint64         `json:"ctrlRateDrops"`
+	KeepalivesSent      uint64         `json:"keepalivesSent"`
+	ExpiredPeers        uint64         `json:"expiredPeers"`
+	RekeyCount          uint64         `json:"rekeyCount"`
+}
+
+// VLANBenchConfig is retained as a stub type on mobile platforms.
+type VLANBenchConfig struct {
+	Sizes      []int
+	Count      int
+	Interval   time.Duration
+	SettleWait time.Duration
+}
+
+// VLANBenchTierResult is retained as a stub benchmark tier type on mobile platforms.
+type VLANBenchTierResult struct {
+	Size              int           `json:"size"`
+	FragsPerPing      int           `json:"fragsPerPing"`
+	Sent              int           `json:"sent"`
+	SendErrors        int           `json:"sendErrors"`
+	Received          int           `json:"received"`
+	Lost              int           `json:"lost"`
+	LossPct           float64       `json:"lossPct"`
+	OutOfOrder        int           `json:"outOfOrder"`
+	Duplicates        int           `json:"duplicates"`
+	MinRTT            time.Duration `json:"minRtt"`
+	AvgRTT            time.Duration `json:"avgRtt"`
+	P50RTT            time.Duration `json:"p50Rtt"`
+	P95RTT            time.Duration `json:"p95Rtt"`
+	P99RTT            time.Duration `json:"p99Rtt"`
+	MaxRTT            time.Duration `json:"maxRtt"`
+	Duration          time.Duration `json:"duration"`
+	GoodputKBps       float64       `json:"goodputKBps"`
+	TXWireKBps        float64       `json:"txWireKBps"`
+	CtrlPingBefore    time.Duration `json:"ctrlPingBefore"`
+	CtrlPingAfter     time.Duration `json:"ctrlPingAfter"`
+	TXPacketsDelta    uint64        `json:"txPacketsDelta"`
+	RXPacketsDelta    uint64        `json:"rxPacketsDelta"`
+	TXBytesDelta      uint64        `json:"txBytesDelta"`
+	RXBytesDelta      uint64        `json:"rxBytesDelta"`
+	FragTimeoutsDelta uint64        `json:"fragTimeoutsDelta"`
+	FragErrorsDelta   uint64        `json:"fragErrorsDelta"`
+	DecryptErrDelta   uint64        `json:"decryptErrorsDelta"`
+	ReplayDropDelta   uint64        `json:"replayDropsDelta"`
+	RateDropDelta     uint64        `json:"droppedRateLimitDelta"`
+	VoiceYieldDelta   uint64        `json:"droppedVoiceYieldDelta"`
+	Flood524Delta     uint64        `json:"ctrlFlood524Delta"`
+}
+
+// VLANBenchReport is retained as a stub benchmark report type on mobile platforms.
+type VLANBenchReport struct {
+	StartedAt time.Time             `json:"startedAt"`
+	TargetID  protocol.ClientId     `json:"targetId"`
+	TargetVIP string                `json:"targetVip,omitempty"`
+	MTU       int                   `json:"mtu"`
+	AllowFrag bool                  `json:"allowFrag"`
+	Tiers     []VLANBenchTierResult `json:"tiers"`
+}
+
+// VLANForwardInfo is retained as a stub forward rule descriptor on mobile platforms.
+type VLANForwardInfo struct {
+	ID         string            `json:"id"`
+	Proto      string            `json:"proto"`
+	ListenAddr string            `json:"listenAddr"`
+	PeerID     protocol.ClientId `json:"peerId"`
+	PeerVIP    string            `json:"peerVip,omitempty"`
+	RemotePort uint16            `json:"remotePort"`
+	Active     int               `json:"active"`
+	TXBytes    uint64            `json:"txBytes"`
+	RXBytes    uint64            `json:"rxBytes"`
+}
+
+// VLANExposeInfo is retained as a stub expose rule descriptor on mobile platforms.
+type VLANExposeInfo struct {
+	Proto  string `json:"proto"`
+	Port   uint16 `json:"port"`
+	Target string `json:"target"`
+}
+
+// VLANRelayStats is retained as a stub relay stats snapshot on mobile platforms.
+type VLANRelayStats struct {
+	Forwards     []VLANForwardInfo `json:"forwards,omitempty"`
+	Exposes      []VLANExposeInfo  `json:"exposes,omitempty"`
+	StreamsOpen  int               `json:"streamsOpen"`
+	TCPTXBytes   uint64            `json:"tcpTxBytes"`
+	TCPRXBytes   uint64            `json:"tcpRxBytes"`
+	TCPRetrans   uint64            `json:"tcpRetransmits"`
+	UDPTXPackets uint64            `json:"udpTxPackets"`
+	UDPRXPackets uint64            `json:"udpRxPackets"`
+	UDPDrops     uint64            `json:"udpDrops"`
+	DeniedCount  uint64            `json:"deniedCount"`
+}
+
+// VLANTUNConfig is retained as a stub type on mobile platforms.
+type VLANTUNConfig struct {
+	AdapterName         string
+	WintunPath          string
+	WintunSHA256        string
+	AllowUnsignedWintun bool
+	MTU                 int
+	TCPMSS              int
+	BroadcastPorts      []uint16
+	BroadcastPPS        float64
+}
+
+// VLANTUNStatus is retained as a stub status snapshot on mobile platforms.
+type VLANTUNStatus struct {
+	Running                bool     `json:"running"`
+	AdapterName            string   `json:"adapterName,omitempty"`
+	VIP                    string   `json:"vip,omitempty"`
+	Subnet                 string   `json:"subnet,omitempty"`
+	MTU                    int      `json:"mtu"`
+	TCPMSS                 int      `json:"tcpMss"`
+	BroadcastPorts         []uint16 `json:"broadcastPorts,omitempty"`
+	TXPackets              uint64   `json:"txPackets"`
+	TXBytes                uint64   `json:"txBytes"`
+	RXPackets              uint64   `json:"rxPackets"`
+	RXBytes                uint64   `json:"rxBytes"`
+	TXBroadcastPackets     uint64   `json:"txBroadcastPackets"`
+	RXBroadcastPackets     uint64   `json:"rxBroadcastPackets"`
+	TXMSSClamped           uint64   `json:"txMssClamped"`
+	RXMSSClamped           uint64   `json:"rxMssClamped"`
+	DroppedNonIPv4         uint64   `json:"droppedNonIpv4"`
+	DroppedMalformed       uint64   `json:"droppedMalformed"`
+	DroppedSpoofedTX       uint64   `json:"droppedSpoofedTx"`
+	DroppedSpoofedRX       uint64   `json:"droppedSpoofedRx"`
+	DroppedNoRoute         uint64   `json:"droppedNoRoute"`
+	DroppedOversized       uint64   `json:"droppedOversized"`
+	DroppedBroadcastDenied uint64   `json:"droppedBroadcastDenied"`
+	DroppedBroadcastRate   uint64   `json:"droppedBroadcastRate"`
+	TXErrors               uint64   `json:"txErrors"`
+	RXErrors               uint64   `json:"rxErrors"`
+}
+
+type vlanState struct{}
+
+func (*Client) isVLANWhisper([]byte) bool                                  { return false }
+func (*Client) tryConsumeVLANWhisper([]byte, time.Time) bool               { return false }
+func (*Client) handleVLANPluginCommand(*protocol.PluginCommand, time.Time) {}
+func (*Client) notifyVLANPeerLeft(protocol.ClientId)                       {}
+func (*Client) notifyVLANChannelChanged(protocol.ChannelId)                {}
+func (*Client) notifyVLANDisconnected()                                    {}
+
+// EnableVLAN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) EnableVLAN(context.Context) error { return ErrVLANUnsupported }
+
+// DisableVLAN is a no-op on mobile platforms (Android/iOS).
+func (*Client) DisableVLAN(context.Context) error { return nil }
+
+// RekeyVLAN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) RekeyVLAN(context.Context) error { return ErrVLANUnsupported }
+
+// SendVLANUnicast returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) SendVLANUnicast(protocol.ClientId, uint8, []byte) error { return ErrVLANUnsupported }
+
+// SendVLANBroadcast returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) SendVLANBroadcast(uint8, []byte) error { return ErrVLANUnsupported }
+
+// SendVLANDataPing returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) SendVLANDataPing(protocol.ClientId, int) (uint32, error) {
+	return 0, ErrVLANUnsupported
+}
+
+// RunVLANBench returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) RunVLANBench(context.Context, protocol.ClientId, VLANBenchConfig) (*VLANBenchReport, error) {
+	return nil, ErrVLANUnsupported
+}
+
+// ExposeVLANPort returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) ExposeVLANPort(string, uint16, string) error { return ErrVLANUnsupported }
+
+// UnexposeVLANPort is a no-op on mobile platforms (Android/iOS).
+func (*Client) UnexposeVLANPort(string, uint16) {}
+
+// AddVLANForward returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) AddVLANForward(string, string, string, uint16) (VLANForwardInfo, error) {
+	return VLANForwardInfo{}, ErrVLANUnsupported
+}
+
+// RemoveVLANForward returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) RemoveVLANForward(string) error { return ErrVLANUnsupported }
+
+// VLANRelayStats returns an empty snapshot on mobile platforms (Android/iOS).
+func (*Client) VLANRelayStats() VLANRelayStats { return VLANRelayStats{} }
+
+// VLANTUNSupported returns false on mobile platforms (Android/iOS).
+func VLANTUNSupported() bool { return false }
+
+// StartVLANTUN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) StartVLANTUN(VLANTUNConfig) error { return ErrVLANUnsupported }
+
+// StopVLANTUN is a no-op on mobile platforms (Android/iOS).
+func (*Client) StopVLANTUN() error { return nil }
+
+// VLANTUNStatus returns an empty snapshot on mobile platforms (Android/iOS).
+func (*Client) VLANTUNStatus() VLANTUNStatus { return VLANTUNStatus{} }
+
+// VLANStatus returns an empty disabled snapshot on mobile platforms (Android/iOS).
+func (*Client) VLANStatus() VLANStatus { return VLANStatus{} }
