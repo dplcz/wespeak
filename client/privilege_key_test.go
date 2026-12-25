@@ -22,9 +22,10 @@ func TestUsePrivilegeKeyAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := client.New(client.Config{
-		Address:  srv.Addr(),
-		Identity: id,
-		Nickname: "TokenTester",
+		Address:                srv.Addr(),
+		Identity:               id,
+		Nickname:               "TokenTester",
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

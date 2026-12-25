@@ -15,7 +15,7 @@ func directoryTestApp(t *testing.T) (*App, *ts3mock.Server, ConnectResp) {
 	t.Helper()
 	srv := ts3mock.Start(t)
 	t.Cleanup(srv.Close)
-	app, err := NewApp(AppOptions{ConfigDir: t.TempDir(), DisableCapture: true, DisablePlayback: true, DeviceManager: ts3mock.NewAudioDeviceManager()})
+	app, err := NewApp(AppOptions{ConfigDir: t.TempDir(), DisableCapture: true, DisablePlayback: true, DeviceManager: ts3mock.NewAudioDeviceManager(), AllowCustomLicenseRoot: true})
 	if err != nil {
 		t.Fatal(err)
 	}

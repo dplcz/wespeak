@@ -101,9 +101,10 @@ type Config struct {
 	MinSecurityLevel int // Used when Identity is nil (default 8)
 	Version          transport.ClientVersion
 
-	SharedSecretMode   crypto.SharedSecretMode
-	DisableOutCompress bool
-	ConnectTimeout     time.Duration
+	SharedSecretMode       crypto.SharedSecretMode
+	DisableOutCompress     bool
+	AllowCustomLicenseRoot bool // Default false trusts only crypto.TS3RootLicenseKey; true permits test/unofficial roots.
+	ConnectTimeout         time.Duration
 	PingInterval       time.Duration
 	KeepaliveTimeout   time.Duration
 	Logger             *log.Logger

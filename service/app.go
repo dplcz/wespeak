@@ -51,6 +51,9 @@ type AppOptions struct {
 	DisablePlayback         bool
 	DisableNoiseSuppression bool
 	DisableSpeechDSP        bool
+	// AllowCustomLicenseRoot permits non-official initivexpand2 root keys (for local ts3mock tests only).
+	// Intentionally kept out of ConnectReq so UI/JSON callers cannot bypass official root pinning.
+	AllowCustomLicenseRoot bool
 }
 
 // App is the top-level UI-agnostic coordinator owning local storage, the active TS3 session,

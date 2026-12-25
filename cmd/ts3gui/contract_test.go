@@ -177,8 +177,9 @@ func TestNoTechnicalJargonInUserFacingUI(t *testing.T) {
 func TestHeadlessRenderAllPages(t *testing.T) {
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: mockAudio,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)

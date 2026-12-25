@@ -11,7 +11,7 @@ import (
 func TestOfflineInbox(t *testing.T) {
 	srv := ts3mock.Start(t)
 	defer srv.Close()
-	app, err := NewApp(AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager()})
+	app, err := NewApp(AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager(), AllowCustomLicenseRoot: true})
 	if err != nil {
 		t.Fatal(err)
 	}

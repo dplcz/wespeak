@@ -65,9 +65,10 @@ func TestAppStoreAndEventBridgeEndToEndWithMockServer(t *testing.T) {
 	mockAudio.SetAmplitude(0.2)
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 10 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     10 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1,
 	})
 	if err != nil {
@@ -273,9 +274,10 @@ func TestSwitchServerBookmarkFromConnectedSession(t *testing.T) {
 
 	mockAudio := ts3mock.NewAudioDeviceManager()
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:          t.TempDir(),
-		DeviceManager:      mockAudio,
-		AudioLevelInterval: 20 * time.Millisecond,
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          mockAudio,
+		AudioLevelInterval:     20 * time.Millisecond,
+		AllowCustomLicenseRoot: true,
 		ServerStatsTTL:     -1,
 	})
 	if err != nil {
@@ -408,8 +410,9 @@ func TestPrivilegeKeyAutoPromptAndRedeem(t *testing.T) {
 	srv.SetAskForPrivilegeKey(true, "GUI-TOKEN-123")
 
 	app, err := service.NewApp(service.AppOptions{
-		ConfigDir:     t.TempDir(),
-		DeviceManager: ts3mock.NewAudioDeviceManager(),
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -510,8 +513,9 @@ func TestBookmarkStarPersistsAcrossRestartAndNoNameConflict(t *testing.T) {
 	runSession := func(fn func(st *AppStore, waitUntil func(string, func() bool), uiMu *sync.Mutex)) {
 		t.Helper()
 		app, err := service.NewApp(service.AppOptions{
-			ConfigDir:     cfgDir,
-			DeviceManager: ts3mock.NewAudioDeviceManager(),
+			ConfigDir:              cfgDir,
+			DeviceManager:          ts3mock.NewAudioDeviceManager(),
+			AllowCustomLicenseRoot: true,
 		})
 		if err != nil {
 			t.Fatal(err)

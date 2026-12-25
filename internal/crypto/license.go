@@ -191,7 +191,52 @@ func ParseLicenseChain(raw []byte) (*LicenseChain, error) {
 	if len(chain.Blocks) < 2 || len(chain.Blocks) > 8 {
 		return nil, fmt.Errorf("license: invalid block count %d (want 2..8)", len(chain.Blocks))
 	}
+	for i, b := range chain.Blocks {
+		if b.KeyType != 0x00 {
+			return nil, fmt.Errorf("license: block %d unsupported key type 0x%02x (want 0x00)", i, b.KeyType)
+		}
+		if b.NotAfter.Before(b.NotBefore) {
+			return nil, fmt.Errorf("license: block %d invalid validity range %s..%s",
+				i, b.NotBefore.Format(time.RFC3339), b.NotAfter.Format(time.RFC3339))
+		}
+		if i > 0 {
+			parent := chain.Blocks[i-1]
+			if b.NotBefore.Before(parent.NotBefore) || b.NotAfter.After(parent.NotAfter) {
+				return nil, fmt.Errorf("license: block %d validity %s..%s exceeds parent range %s..%s",
+					i,
+					b.NotBefore.Format(time.RFC3339), b.NotAfter.Format(time.RFC3339),
+					parent.NotBefore.Format(time.RFC3339), parent.NotAfter.Format(time.RFC3339))
+			}
+		}
+	}
+	serverBlock := chain.Blocks[len(chain.Blocks)-2]
+	if serverBlock.BlockType != LicenseBlockTS3Server && serverBlock.BlockType != LicenseBlockTS5Server {
+		return nil, fmt.Errorf("license: penultimate block must be server (0x02/0x08), got 0x%02x", serverBlock.BlockType)
+	}
+	lastBlock := chain.Blocks[len(chain.Blocks)-1]
+	if lastBlock.BlockType != LicenseBlockEphemeral {
+		return nil, fmt.Errorf("license: final block must be ephemeral (0x20), got 0x%02x", lastBlock.BlockType)
+	}
 	return chain, nil
+}
+
+// ValidateValidity checks that every block in the license chain is valid at now.
+func (c *LicenseChain) ValidateValidity(now time.Time) error {
+	if c == nil || len(c.Blocks) == 0 {
+		return errors.New("license: empty chain")
+	}
+	now = now.UTC()
+	for i, b := range c.Blocks {
+		if now.Before(b.NotBefore) {
+			return fmt.Errorf("license: block %d not yet valid (now=%s, validFrom=%s)",
+				i, now.Format(time.RFC3339), b.NotBefore.Format(time.RFC3339))
+		}
+		if now.After(b.NotAfter) {
+			return fmt.Errorf("license: block %d expired (now=%s, validUntil=%s)",
+				i, now.Format(time.RFC3339), b.NotAfter.Format(time.RFC3339))
+		}
+	}
+	return nil
 }
 
 func readNullString(data []byte, off int) (string, int, error) {
@@ -236,11 +281,13 @@ func scalarMultClamped(raw32 []byte, p *edwards25519.Point) (*edwards25519.Point
 	return new(edwards25519.Point).ScalarMult(s, p8), nil
 }
 
-// DeriveServerEphemeralKey walks the license chain from TS3RootLicenseKey (or custom rootKey if len==32)
+// DeriveServerEphemeralKey walks the license chain from TS3RootLicenseKey (or rootKey if len==32)
 // computing: next_key = public_key * clamp(sha512(block[1..])[0..32]) + parent.
 func DeriveServerEphemeralKey(chain *LicenseChain, rootKey []byte) (*edwards25519.Point, error) {
-	if len(rootKey) != 32 {
+	if len(rootKey) == 0 {
 		rootKey = TS3RootLicenseKey[:]
+	} else if len(rootKey) != 32 {
+		return nil, fmt.Errorf("license: invalid root key length %d (want 32)", len(rootKey))
 	}
 	parent, err := new(edwards25519.Point).SetBytes(rootKey)
 	if err != nil {

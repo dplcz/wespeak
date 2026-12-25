@@ -285,8 +285,9 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 		MinSecurityLevel: minSecLevel,
 		ConnectTimeout:   timeout,
 		Logger:           logger,
-		DebugPackets:     debugPackets,
-		AutoSubscribeAll: client.Bool(autoSubscribeAll),
+		DebugPackets:           debugPackets,
+		AllowCustomLicenseRoot: s.app.opts.AllowCustomLicenseRoot,
+		AutoSubscribeAll:       client.Bool(autoSubscribeAll),
 		Reconnect: client.ReconnectConfig{
 			Enabled: client.Bool(autoReconnect),
 		},

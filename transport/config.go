@@ -2,6 +2,7 @@ package transport
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"log"
 	"time"
 
@@ -9,6 +10,10 @@ import (
 	"ts3client/internal/crypto"
 	"ts3client/internal/packet"
 )
+
+// ErrCustomLicenseRootRejected is returned when an initivexpand2 message specifies a
+// non-official license root key and Config.AllowCustomLicenseRoot is false.
+var ErrCustomLicenseRootRejected = errors.New("ts3: server requested untrusted custom license root")
 
 // IncomingVoicePacket holds a decrypted (or SharedMac-verified unencrypted) S2C Voice or VoiceWhisper payload.
 type IncomingVoicePacket struct {
@@ -93,9 +98,10 @@ type Config struct {
 	MinSecurityLevel int // Used when Identity is nil (default 8)
 	Version          ClientVersion
 
-	SharedSecretMode   crypto.SharedSecretMode
-	DisableOutCompress bool
-	ConnectTimeout     time.Duration
+	SharedSecretMode       crypto.SharedSecretMode
+	DisableOutCompress     bool
+	AllowCustomLicenseRoot bool // Default false trusts only crypto.TS3RootLicenseKey; true permits test/unofficial roots with a warning.
+	ConnectTimeout         time.Duration
 	PingInterval       time.Duration // Keepalive Ping interval after login (default 1s)
 	KeepaliveTimeout   time.Duration // Idle timeout with no valid S2C packet before disconnect (default 15s; <0 disables)
 	Logger             *log.Logger
