@@ -407,6 +407,17 @@ func TestTUNBridgeRoutingSpoofBroadcastAndChannelSwitch(t *testing.T) {
 		t.Fatalf("expected subnet 10.244.2.0/24 after channel switch, got %s", recA2.prefix)
 	}
 
+	// 5b. Simulated VIP conflict update followed by RX auto-syncs adapter IP without waiting for TX.
+	mgrA.mu.Lock()
+	mgrA.ownVIP = NextVIP(mgrA.ownVIP)
+	reassigned := mgrA.ownVIP
+	mgrA.mu.Unlock()
+	bridgeA.HandleRemoteIPv4(2, vipB, buildTestIPv4UDP(vipB, reassigned, 1234, 5678, []byte("after-conflict"), 0))
+	recA3, _ := devA.lastConfig()
+	if recA3.prefix.Addr() != reassigned {
+		t.Fatalf("expected RX auto-sync to %s after VIP reassignment, got %s", reassigned, recA3.prefix.Addr())
+	}
+
 	// 6. Close unblocks ReadPacket promptly.
 	if err := bridgeA.Close(); err != nil {
 		t.Fatalf("bridgeA Close: %v", err)

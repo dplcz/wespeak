@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ts3client/internal/crypto"
 	"ts3client/internal/packet"
 	"ts3client/internal/vlan"
 	"ts3client/protocol"
@@ -19,10 +20,10 @@ import (
 type VLANConfig struct {
 	// Enabled activates the experimental VLAN manager when Connect succeeds (or via EnableVLAN).
 	// Default false preserves zero hot-path overhead and zero behavior change.
-	Enabled            bool
-	MaxNodes           int
-	MTU                int
-	AllowFrag          bool
+	Enabled   bool
+	MaxNodes  int
+	MTU       int
+	AllowFrag bool
 	// AllowJumbo opts into experimental >500B single-packet VoiceWhisper(NP=0) frames (<=1400B UDP).
 	// Non-official; keep false outside self-hosted test servers.
 	AllowJumbo         bool
@@ -33,9 +34,13 @@ type VLANConfig struct {
 	ControlRate        float64
 	ControlBurst       int
 	YieldToVoice       bool
+	// RequireIdentitySig enforces TS3 prime256v1 signatures on hello/hello_ack/rekey (defaults to true when an identity is present).
+	RequireIdentitySig *bool
 	EpochGrace         time.Duration
 	ReassemblyTimeout  time.Duration
 	RekeyInterval      time.Duration
+	KeepaliveInterval  time.Duration
+	PeerTimeout        time.Duration
 	// OnPayload receives decrypted application-layer payloads (IPv4 or AppRelay) from verified peers.
 	OnPayload func(from protocol.ClientId, fromVIP string, pType uint8, payload []byte)
 	// OnDataPong receives RTT measurements for SendVLANDataPing probes.
@@ -52,6 +57,7 @@ type VLANPeerInfo struct {
 	HasGroupKey bool              `json:"hasGroupKey"`
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
+	Jumbo       bool              `json:"jumbo,omitempty"`
 	LastSeen    time.Time         `json:"lastSeen"`
 }
 
@@ -78,8 +84,11 @@ type VLANStatus struct {
 	DroppedSelfLoop     uint64         `json:"droppedSelfLoop"`
 	DroppedCrossChannel uint64         `json:"droppedCrossChannel"`
 	DroppedNodeLimit    uint64         `json:"droppedNodeLimit"`
+	SigErrors           uint64         `json:"sigErrors"`
 	CtrlFlood524        uint64         `json:"ctrlFlood524"`
 	CtrlRateDrops       uint64         `json:"ctrlRateDrops"`
+	KeepalivesSent      uint64         `json:"keepalivesSent"`
+	ExpiredPeers        uint64         `json:"expiredPeers"`
 	RekeyCount          uint64         `json:"rekeyCount"`
 }
 
@@ -212,13 +221,19 @@ type VLANTUNStatus struct {
 }
 
 type vlanState struct {
-	mgr   *vlan.Manager
-	relay *vlan.AppRelay
-	tun   *vlan.TUNBridge
+	mgr       *vlan.Manager
+	relay     *vlan.AppRelay
+	tun       *vlan.TUNBridge
+	maintStop chan struct{}
+	maintDone chan struct{}
 }
 
 type clientVLANHost struct {
 	c *Client
+}
+
+func (h clientVLANHost) Identity() *crypto.Identity {
+	return h.c.Identity()
 }
 
 func (h clientVLANHost) OwnClientID() protocol.ClientId {
@@ -348,6 +363,7 @@ func (c *Client) notifyVLANChannelChanged(newCID protocol.ChannelId) {
 }
 
 func (c *Client) notifyVLANDisconnected() {
+	c.stopVLANMaintenance()
 	c.mu.Lock()
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
@@ -364,6 +380,70 @@ func (c *Client) notifyVLANDisconnected() {
 	if mgr != nil {
 		mgr.OnDisconnected()
 	}
+}
+
+func (c *Client) startVLANMaintenance(mgr *vlan.Manager) {
+	c.mu.Lock()
+	if c.vlan.maintStop != nil || c.closed {
+		c.mu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	c.vlan.maintStop = stopCh
+	c.vlan.maintDone = doneCh
+	c.mu.Unlock()
+
+	mcfg := mgr.Config()
+	tick := 10 * time.Second
+	if mcfg.KeepaliveInterval > 0 && mcfg.KeepaliveInterval/2 < tick {
+		tick = mcfg.KeepaliveInterval / 2
+	}
+	if mcfg.RekeyInterval > 0 && mcfg.RekeyInterval/2 < tick {
+		tick = mcfg.RekeyInterval / 2
+	}
+	if tick < 50*time.Millisecond {
+		tick = 50 * time.Millisecond
+	}
+
+	go func() {
+		defer close(doneCh)
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-t.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				stopWatch := make(chan struct{})
+				go func() {
+					select {
+					case <-stopCh:
+						cancel()
+					case <-stopWatch:
+					}
+				}()
+				_ = mgr.Maintain(ctx)
+				close(stopWatch)
+				cancel()
+			}
+		}
+	}()
+}
+
+func (c *Client) stopVLANMaintenance() {
+	c.mu.Lock()
+	stopCh := c.vlan.maintStop
+	doneCh := c.vlan.maintDone
+	c.vlan.maintStop = nil
+	c.vlan.maintDone = nil
+	c.mu.Unlock()
+	if stopCh == nil {
+		return
+	}
+	close(stopCh)
+	<-doneCh
 }
 
 func (c *Client) getVLANRelay() *vlan.AppRelay {
@@ -478,6 +558,10 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 	)
 	dp.SetJumbo(vcfg.AllowJumbo)
 	onPayload := vcfg.OnPayload
+	requireSig := c.identity != nil
+	if vcfg.RequireIdentitySig != nil {
+		requireSig = *vcfg.RequireIdentitySig
+	}
 	mgrCfg := vlan.Config{
 		Enabled:            vcfg.Enabled,
 		MaxNodes:           vcfg.MaxNodes,
@@ -491,10 +575,25 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 		ControlRate:        vcfg.ControlRate,
 		ControlBurst:       vcfg.ControlBurst,
 		YieldToVoice:       vcfg.YieldToVoice,
+		RequireIdentitySig: requireSig,
 		EpochGrace:         vcfg.EpochGrace,
 		ReassemblyTimeout:  vcfg.ReassemblyTimeout,
 		RekeyInterval:      vcfg.RekeyInterval,
+		KeepaliveInterval:  vcfg.KeepaliveInterval,
+		PeerTimeout:        vcfg.PeerTimeout,
 		OnDataPong:         vcfg.OnDataPong,
+		OnPeerExpired: func(clientID protocol.ClientId) {
+			if relay := c.getVLANRelay(); relay != nil {
+				relay.ClosePeer(clientID)
+			}
+		},
+		OnOwnVIPChanged: func(_ netip.Addr) {
+			if tun := c.getVLANTUN(); tun != nil {
+				if err := tun.SyncInterface(); err != nil {
+					c.cfg.Logger.Printf("[vlan-tun] sync after IP conflict failed: %v", err)
+				}
+			}
+		},
 		OnLog: func(format string, args ...any) {
 			c.cfg.Logger.Printf(format, args...)
 		},
@@ -541,14 +640,21 @@ func (c *Client) dispatchVLANAsync(fn func(ctx context.Context, mgr *vlan.Manage
 	}()
 }
 
-// EnableVLAN enables the experimental channel VLAN overlay in the current channel and broadcasts hello.
+// EnableVLAN enables the experimental channel VLAN overlay in the current channel,
+// broadcasts a signed hello, and starts background keepalive / stale-peer eviction / auto-rekey.
 func (c *Client) EnableVLAN(ctx context.Context) error {
 	mgr := c.ensureVLANManager()
-	return mgr.Enable(ctx)
+	if err := mgr.Enable(ctx); err != nil {
+		return err
+	}
+	c.startVLANMaintenance(mgr)
+	return nil
 }
 
-// DisableVLAN broadcasts leave (best-effort) and immediately wipes all VLAN keys, whitelist, relay sessions, and TUN adapter.
+// DisableVLAN stops background maintenance, broadcasts leave (best-effort), and immediately
+// wipes all VLAN keys, whitelist, relay sessions, and TUN adapter.
 func (c *Client) DisableVLAN(ctx context.Context) error {
+	c.stopVLANMaintenance()
 	c.mu.Lock()
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
@@ -806,6 +912,7 @@ func (c *Client) VLANStatus() VLANStatus {
 			HasGroupKey: p.HasGroupKey,
 			MTU:         p.MTU,
 			Frag:        p.Frag,
+			Jumbo:       p.Jumbo,
 			LastSeen:    p.LastSeen,
 		}
 	}
@@ -831,8 +938,11 @@ func (c *Client) VLANStatus() VLANStatus {
 		DroppedSelfLoop:     st.DroppedSelfLoop,
 		DroppedCrossChannel: st.DroppedCrossChannel,
 		DroppedNodeLimit:    st.DroppedNodeLimit,
+		SigErrors:           st.SigErrors,
 		CtrlFlood524:        st.CtrlFlood524,
 		CtrlRateDrops:       st.CtrlRateDrops,
+		KeepalivesSent:      st.KeepalivesSent,
+		ExpiredPeers:        st.ExpiredPeers,
 		RekeyCount:          st.RekeyCount,
 	}
 }

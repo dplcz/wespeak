@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0 实测通过（`GO_WHISPER`），Phase 1–3 代码、离线全测与双机实服联调完成（无残留网卡/路由、无服务端异常告警；待进入 Phase 4 决策与提交跑 CI）  
+> **状态**：Phase 0–3 实测通过，Phase 4 拍板 **`Go — 路线 A`（保留 `WhisperDataPlane`）**；加固项与最终人工复核完成（`-tun` 切频道迁 IP 通过；其他软件局域网广播发现通过，Minecraft `4445` 未触发发现），准备提交建 PR 合并并进入桌面端接入  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
@@ -192,7 +192,7 @@ type DataPlane interface {
 | :--- | :---: | :--- |
 | `internal/vlan/`（新包） | 新增 | `protocol.go`（控制面 JSON）、`frame.go`（WVL1 编解码/分片重组）、`crypto.go`（X25519/HKDF/AES-GCM/防重放）、`limiter.go`（令牌桶）、`dataplane.go`（`DataPlane` 与 `WhisperDataPlane`）、`manager.go`（状态机、IP 仲裁、统计指标）、`bench.go`（Phase 2 `DataPing` 440 B vs 1280 B 基准）、`relay_app.go`（Phase 2 默认拒绝的 TCP SACK 选择重传与 UDP 端口转发） |
 | `internal/vlan/tun.go`（Phase 3） | 新增 | 跨平台纯 Go L3 桥接：`TUNDevice` 接口、IPv4 校验、RFC 1624 TCP MSS Clamping（预留 60 B IP+TCP 选项余量：`440 B -> 380` / `1280 B -> 1220`）、默认拒绝的受控 UDP 局域网发现广播白名单与限速、双向防伪造源/目的 IP 检查与频道切换 VIP 自动同步 |
-| `internal/vlan/limiter.go` / `manager.go`（Phase 3 调优） | 增强 | 新增 `AllowDataBatch` 原子整包令牌预留（根治分片包半截发完丢尾片造成的重组超时风暴）；支持默认关闭的实验 `AllowJumbo`（仅限自建服对比测试） |
+| `internal/vlan/limiter.go` / `manager.go`（Phase 3–4 加固） | 增强 | `AllowDataBatch` 原子整包令牌预留；实验 `AllowJumbo` 与 `Capabilities.Jumbo` 协商告警；`Maintain` 周期任务（`OpPing` 保活、`75s` 幽灵节点淘汰与 `OnPeerExpired` 清理、自动 `auto-rekey`）；`prime256v1` 控制面签名（绑定 `omega`/`invokeruid`/`epk`/`cap`/`epoch`/`gk_env`） |
 | `internal/vlan/tun_windows.go` / `wintun_windows.go`（Phase 3） | 新增 | `//go:build windows && experimental_vlan && (amd64 || arm64)` 隔离；纯 Go（`golang.org/x/sys/windows`，**零 CGO**）管理员提权校验、`WinVerifyTrustEx` Authenticode 验签与可选 SHA-256 哈希钉扎、`LoadLibraryEx` 安全加载 `wintun.dll`、经 `iphlpapi.dll` 直接配置 `10.244.x.y/24` + MTU（自动钳制 OS `NlMtu >= 576` 并告警 `<576`）+ 低优先级 Metric (`256`)、`ntdll!RtlMoveMemory` 零 `unsafeptr` 告警复制与 `Close()` 全链路资源清理 |
 | `internal/vlan/tun_stub.go`（Phase 3） | 新增 | 默认构建、32 位、非 Windows 构建的空实现（排除 Android/iOS），返回 `ErrTUNUnsupported`，确保零驱动依赖与手机端隔离门禁不受影响 |
 | [client/client.go](../client/client.go) | 微改 | ① 新增 `SendPluginCommand(...)` 发送 `PluginCommandRequest`；② 捕获 `*protocol.PluginCommand` 分发给 `c.vlan`（校验本频道归属）；③ 在 `ClientLeftEvent` / `ClientMovedEvent` / 重连 / `Close` 通知 `c.vlan` 清理或重播 `hello` |
@@ -236,7 +236,7 @@ type DataPlane interface {
 | **Phase 1：核心包 + 离线全测** | 2–3 天 | `internal/vlan`（控制面/密码学/防重放/分片/限速/`WhisperDataPlane`）、`client/` 挂载、`internal/ts3mock` 扩展 | ① `CGO_ENABLED=0 go test -race ./internal/vlan/... ./client/...` 全绿；② 覆盖伪造 `invokeruid`、跨频道消息、重放、密钥轮换、`epoch` 错位、分片乱序/丢失超时、切频道销毁密钥、真语音+VLAN 并发零串音 |
 | **Phase 2：无驱动应用层 POC** | 1–2 天 | 独立 `cmd/ts3vlan`（不改动 `service/` 契约与 `cmd/ts3cli` 门禁），提供 `DataPing` 基准测试与**本地 TCP/UDP 端口转发**（`127.0.0.1:L -> peerVIP:R`） | 在自建服上 **2–4 台节点**实测：① 双向 Ping 与吞吐基准（对比 440B vs 1280B 分片）；② 同时开麦通话 ≥ 5 分钟无明显卡顿/爆音；③ 真实低速应用（如 SSH 或小型 UDP 联机协议）可用；④ 无防刷屏误杀、无服务端告警 |
 | **Phase 3：Windows L3 TUN** | 3–5 天 | 在 `windows && experimental_vlan && (amd64 || arm64)` 下动态加载 `wintun.dll` 创建 L3 TUN、自动配 IP/MTU、TCP MSS Clamping、受控 UDP 局域网发现广播复制；补充管理员权限检测、`WinVerifyTrustEx`/SHA-256 校验、原子整包限速、退出清理与默认关闭的实验 `-jumbo` 对比开关 | **实机联调通过**：双机 Windows Minecraft 联机 + 双向开麦验收达标；确认退出后无残留网卡/路由且 `ts3server` 日志无异常告警；默认构建及 Android 编译边界不受影响 |
-| **Phase 4：评估与演进决策** | 0.5 天 | 汇总真实指标报告，执行 Go / No-Go | 达标则保持实验特性继续打磨；不达标则保留 `internal/vlan` 控制面与 `DataPlane` 接口，新增 `relayDataPlane` 切至独立轻量 UDP/QUIC 中继 |
+| **Phase 4：评估与演进决策** | 0.5 天 | 汇总真实指标报告，执行 Go / No-Go | **已拍板 `Go — 路线 A`**：保留 `WhisperDataPlane`（零新增服务端端口）；已完成 `auto-rekey`、`OpPing`/幽灵节点超时清理、`Capabilities.Jumbo` 协商告警与 `prime256v1` 控制面身份签名加固。人工复核 `-tun` 切频道迁 IP 通过、其他软件局域网发现通过（Minecraft `4445` 暂未复现发现）；进入 PR 合并并规划桌面端 `cmd/ts3gui` 接入 |
 
 ### 6.1 Phase 0 实测摘要（2026-12-25，4 轮：明文与加密各 2 轮）
 
@@ -337,7 +337,22 @@ type DataPlane interface {
 | **`250 pps` 高速跑图正面对决** | `-jumbo`（`210 s`）vs 合规分片（`120 s`），`-pps 250` + B 全程开麦 | **`-jumbo`**：`tun tx=7,446–7,515`/30 s（`1:1`）、末段 `rl=+291`、`ft=0`、`A→B` 丢包 `~0.27%`；**分片**：`tun tx=3,408–4,095`/30 s（`2.04×`）、末段 `rl=+675`、`ft=0`、`A→B` `<0.1%` | 同等 `250 pps` 下 `-jumbo` 有效吞吐 **`~2.04×`**；两模式均 `dec/rp/mal/vy/f524/big=0`、A `ping=12.0–14.8 ms` |
 | 退出清理与服务端日志 | 人工确认 | `WeSpeakVLAN` 网卡与路由无残留；`ts3server` 日志无异常告警 | 满足 Phase 3 全部验收条件，具备 Phase 4 决策依据 |
 
-> **Phase 4 评估要点**：合规 `≤500 B` + `1280 B` 3 分片在原子整包限速下已稳定可用（`250 pps` 下 `ft=0`、约 `123` IP 包/s）；自建服 `-jumbo`（`≤1400 B`）可将有效吞吐翻倍至 `~250` IP 包/s，但不应作为公网/长期默认协议依赖。若后续需在不依赖 `>500 B` 非官方行为前提下突破 `300–500 KB/s`，应保留 `internal/vlan` 控制面、加密与 Wintun TUN，将 `DataPlane` 切换为独立轻量 UDP/QUIC `relayDataPlane`。
+### 6.6 路线 A 加固项实服自动验证（2026-12-25，直连自建服）
+
+| 验证项 | 规模 / 场景 | 实测结果 | 备注 |
+| :--- | :--- | :--- | :--- |
+| 签名握手 + `jumbo` 失配告警 + `OpPing` + `off` | 2 节点（A `-jumbo` / B 标准） | 双方 `sigErr=0`、`ka=1`；双方日志均触发 `jumbo mismatch` 告警；`DataPing 440 B` `10/10`（`0%`，`P50=26.68 ms`，`decErr=0`）；A 执行 `POST /off` 后 B 立即收 `leave` 并回落 `peers=0` | `selfLoop=1`，`crossChan=0` |
+| 4 节点签名网状组网 + 保活 | 4 节点同驻 `cid=1` | 全员 `peers=3`、`sigErr=0`、`ka=3/3/3/3` | 错峰 1.2 s 启动避免单 IP 突发限流 |
+| 动态切频道迁子网 + 双频道隔离 | A `1→12` 后 B 跟进 `12`（C/D 留 `1`） | A 迁至 `10.244.12.x`（`peers=0`），B/C/D 降为 `peers=2`；B 入 `12` 后双微网各自签名握手（`A/B` `cid=12`，`C/D` `cid=1`，全员 `sigErr=0`）；并行 `DataPing` 均 `10/10`（`P50=27.36 / 28.06 ms`、`decErr=0`、`rx=tx=10`、`crossChan=0`） | 管理员终端 `-tun` 复核结果见下表 |
+| 管理员终端 `-tun` 人工复核（2026-12-26） | 切频道迁 IP + 局域网广播发现 | **`-tun` 切频道迁 IP 通过**；局域网广播发现方面，**Minecraft `4445` 未触发发现，但其他软件局域网发现正常** | 广播复制链路可用，按验收通过收尾；MC `4445` 差异留待后续桌面端接入或按需排查 |
+
+> **Phase 4 决策（`Go — 路线 A`）**：保留 `WhisperDataPlane` 作为 2–4 人自建服轻量联机实验方案。合规 `≤500 B` + `1280 B` 3 分片在原子整包限速下已稳定可用（`250 pps` 下 `ft=0`、约 `123` IP 包/s）；自建服 `-jumbo`（`≤1400 B`）可将有效吞吐翻倍至 `~250` IP 包/s（默认关闭，仅限自建服）。
+>
+> **好友联调环境检查清单**：
+> - TS3 权限：同频道实验成员须具备匹配的 `i_client_whisper_power` / `i_client_needed_whisper_power`（建议统一 `50`）。
+> - Windows 防火墙：`WeSpeakVLAN` 默认会被识别为“未识别/公用网络”，若 `ping` 或游戏连接被拦，需在防火墙放行该虚拟接口的 ICMPv4 与目标端口。
+> - 限速推荐：常规/低速 TCP/UDP 保持默认 `60 pps / 32 KB/s`；Minecraft 等中低负载联机可设 `-pps 250 -bps 204800`（合规分片）或 `-jumbo -pps 250 -bps 327680`（两端须同时开启 `-jumbo`，不一致会在日志输出告警）。
+> - PR 复核结果（2026-12-26）：`-tun` 切频道迁 IP（`10.244.<old>.x` → `10.244.<new>.x`）已通过，`prime256v1` 签名握手已通过；局域网广播发现在其他软件中通过（Minecraft `4445` 暂未触发，后续桌面端阶段按需排查）。
 
 ---
 

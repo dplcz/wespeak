@@ -94,10 +94,10 @@ type TrafficLimiter struct {
 	globalPkt  *TokenBucket
 	globalByte *TokenBucket
 
-	peerPPS      float64
-	peerBPS      float64
-	peerPkts     map[protocol.ClientId]*TokenBucket
-	peerBytes    map[protocol.ClientId]*TokenBucket
+	peerPPS   float64
+	peerBPS   float64
+	peerPkts  map[protocol.ClientId]*TokenBucket
+	peerBytes map[protocol.ClientId]*TokenBucket
 }
 
 // LimiterConfig configures TrafficLimiter thresholds.

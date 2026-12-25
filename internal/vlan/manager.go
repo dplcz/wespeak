@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	ts3crypto "ts3client/internal/crypto"
 	"ts3client/protocol"
 	vproto "ts3client/voice/protocol"
 )
@@ -48,11 +49,16 @@ type Config struct {
 	ControlRate        float64
 	ControlBurst       int
 	YieldToVoice       bool
+	RequireIdentitySig bool
 	EpochGrace         time.Duration
 	ReassemblyTimeout  time.Duration
 	RekeyInterval      time.Duration
+	KeepaliveInterval  time.Duration
+	PeerTimeout        time.Duration
 	OnPayload          func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)
 	OnDataPong         func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	OnPeerExpired      func(clientID protocol.ClientId)
+	OnOwnVIPChanged    func(vip netip.Addr)
 	OnLog              func(format string, args ...any)
 }
 
@@ -93,6 +99,17 @@ func (c *Config) applyDefaults() {
 	if c.RekeyInterval <= 0 {
 		c.RekeyInterval = DefaultRekeyInterval
 	}
+	if c.KeepaliveInterval == 0 {
+		c.KeepaliveInterval = DefaultKeepaliveInterval
+	}
+	if c.PeerTimeout == 0 {
+		c.PeerTimeout = DefaultPeerTimeout
+	}
+}
+
+// IdentityHost optionally supplies the client's TS3 prime256v1 identity for signing control messages.
+type IdentityHost interface {
+	Identity() *ts3crypto.Identity
 }
 
 // Host supplies the minimal TS3 session hooks required by Manager (decoupled from ts3client/client).
@@ -127,6 +144,7 @@ type PeerSnapshot struct {
 	HasGroupKey bool              `json:"hasGroupKey"`
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
+	Jumbo       bool              `json:"jumbo,omitempty"`
 	LastSeen    time.Time         `json:"lastSeen"`
 }
 
@@ -153,20 +171,26 @@ type Stats struct {
 	DroppedSelfLoop     uint64         `json:"droppedSelfLoop"`
 	DroppedCrossChannel uint64         `json:"droppedCrossChannel"`
 	DroppedNodeLimit    uint64         `json:"droppedNodeLimit"`
+	SigErrors           uint64         `json:"sigErrors"`
 	CtrlFlood524        uint64         `json:"ctrlFlood524"`
 	CtrlRateDrops       uint64         `json:"ctrlRateDrops"`
+	KeepalivesSent      uint64         `json:"keepalivesSent"`
+	ExpiredPeers        uint64         `json:"expiredPeers"`
 	RekeyCount          uint64         `json:"rekeyCount"`
 }
 
 type peerState struct {
-	clientID protocol.ClientId
-	uid      protocol.Uid
-	sid      string
-	pubKey   [PublicKeySize]byte
-	vip      netip.Addr
-	mtu      int
-	frag     bool
-	lastSeen time.Time
+	clientID     protocol.ClientId
+	uid          protocol.Uid
+	sid          string
+	pubKey       [PublicKeySize]byte
+	vip          netip.Addr
+	mtu          int
+	frag         bool
+	jumbo        bool
+	jumboWarned  bool
+	lastSeen     time.Time
+	lastPingSent time.Time
 
 	curPair       *PairKeys
 	prevPair      *PairKeys
@@ -460,18 +484,63 @@ func (m *Manager) OnDisconnected() {
 	m.mu.Unlock()
 }
 
+func (m *Manager) signControlLocked(msg *ControlMessage) {
+	if msg == nil || m.host == nil {
+		return
+	}
+	ih, ok := m.host.(IdentityHost)
+	if !ok || ih.Identity() == nil {
+		return
+	}
+	omega, sig, err := SignControlMessage(ih.Identity(), m.channelID, m.host.OwnUID(), *msg)
+	if err != nil {
+		m.logf("[vlan] control sign failed for op=%s: %v", msg.Op, err)
+		return
+	}
+	msg.Omega = omega
+	msg.Sig = sig
+}
+
+func (m *Manager) verifyControlLocked(invUID protocol.Uid, msg ControlMessage) bool {
+	if msg.Omega == "" && msg.Sig == "" && !m.cfg.RequireIdentitySig {
+		return true
+	}
+	if err := VerifyControlSignature(m.channelID, invUID, msg); err != nil {
+		m.stats.SigErrors++
+		m.stats.DroppedInvalidCtrl++
+		m.logf("[vlan] rejected op=%s from uid=%s: %v", msg.Op, invUID, err)
+		return false
+	}
+	return true
+}
+
+func (m *Manager) recordPeerCapLocked(p *peerState, cap *Capabilities) {
+	if cap == nil {
+		return
+	}
+	p.mtu = cap.MTU
+	p.frag = cap.Frag
+	p.jumbo = cap.Jumbo
+	if p.jumbo != m.cfg.AllowJumbo && !p.jumboWarned {
+		p.jumboWarned = true
+		m.logf("[vlan] WARNING: peer %d jumbo mismatch (local=%v peer=%v); align -jumbo on both nodes", p.clientID, m.cfg.AllowJumbo, p.jumbo)
+	}
+}
+
 func (m *Manager) makeHelloLocked() ControlMessage {
 	pub := m.ownKP.PublicBytes()
-	return ControlMessage{
+	msg := ControlMessage{
 		Op:    OpHello,
 		SID:   m.sid,
 		EPK:   EncodeKeyB64(pub[:]),
 		VIP:   m.ownVIP.String(),
-		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag, Jumbo: m.cfg.AllowJumbo},
 		Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
 		Epoch: m.ownEpoch,
 		TS:    m.nowFn().UnixMilli(),
 	}
+	m.signControlLocked(&msg)
+	return msg
 }
 
 func (m *Manager) sendControl(ctx context.Context, msg ControlMessage, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {
@@ -565,12 +634,17 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 		now = m.nowFn()
 	}
 
-	var replies []func()
+	var (
+		replies    []func()
+		vipChanged bool
+		newOwnVIP  netip.Addr
+	)
 	m.mu.Lock()
 	if !m.enabled.Load() || m.ownKP == nil || m.ownGroupTX == nil {
 		m.mu.Unlock()
 		return
 	}
+	prevVIP := m.ownVIP
 	switch msg.Op {
 	case OpHello:
 		replies = m.handleHelloLocked(ctx, invID, invUID, msg, now)
@@ -594,8 +668,16 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 	default:
 		m.stats.DroppedInvalidCtrl++
 	}
+	if m.ownVIP != prevVIP && m.ownVIP.IsValid() {
+		vipChanged = true
+		newOwnVIP = m.ownVIP
+	}
+	onVIPChanged := m.cfg.OnOwnVIPChanged
 	m.mu.Unlock()
 
+	if vipChanged && onVIPChanged != nil {
+		onVIPChanged(newOwnVIP)
+	}
 	for _, fn := range replies {
 		fn()
 	}
@@ -756,6 +838,9 @@ func (m *Manager) buildSealedGroupEnvLocked(p *peerState) (string, error) {
 }
 
 func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	if !m.verifyControlLocked(invUID, msg) {
+		return nil
+	}
 	pub, err := DecodeKeyB64(msg.EPK)
 	if err != nil || len(pub) != PublicKeySize {
 		m.stats.DroppedInvalidCtrl++
@@ -771,10 +856,7 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 		return nil
 	}
 	p.sid = msg.SID
-	if msg.Cap != nil {
-		p.mtu = msg.Cap.MTU
-		p.frag = msg.Cap.Frag
-	}
+	m.recordPeerCapLocked(p, msg.Cap)
 	epoch := msg.Epoch
 	if epoch == 0 {
 		epoch = 1
@@ -805,12 +887,13 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 		SID:   m.sid,
 		EPK:   EncodeKeyB64(ownPub[:]),
 		VIP:   m.ownVIP.String(),
-		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+		Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag, Jumbo: m.cfg.AllowJumbo},
 		Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
 		Epoch: p.curPair.Epoch,
 		GKEnv: gkEnv,
 		TS:    now.UnixMilli(),
 	}
+	m.signControlLocked(&ack)
 	targetID := invID
 	replies = append(replies, func() {
 		_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
@@ -819,6 +902,9 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 }
 
 func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	if !m.verifyControlLocked(invUID, msg) {
+		return nil
+	}
 	pub, err := DecodeKeyB64(msg.EPK)
 	if err != nil || len(pub) != PublicKeySize {
 		m.stats.DroppedInvalidCtrl++
@@ -836,10 +922,7 @@ func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.Clien
 	if msg.SID != "" {
 		p.sid = msg.SID
 	}
-	if msg.Cap != nil {
-		p.mtu = msg.Cap.MTU
-		p.frag = msg.Cap.Frag
-	}
+	m.recordPeerCapLocked(p, msg.Cap)
 	epoch := msg.Epoch
 	if epoch == 0 {
 		epoch = 1
@@ -879,12 +962,13 @@ func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.Clien
 				SID:   m.sid,
 				EPK:   EncodeKeyB64(ownPub[:]),
 				VIP:   m.ownVIP.String(),
-				Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag},
+				Cap:   &Capabilities{MTU: m.cfg.MTU, Frag: m.cfg.AllowFrag, Jumbo: m.cfg.AllowJumbo},
 				Codec: uint8(legalWhisperCodec(m.host.CurrentChannelCodec())),
 				Epoch: p.curPair.Epoch,
 				GKEnv: gkEnv,
 				TS:    now.UnixMilli(),
 			}
+			m.signControlLocked(&ack)
 			targetID := invID
 			replies = append(replies, func() {
 				_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
@@ -910,6 +994,9 @@ func (m *Manager) handleIPConflictLocked(invID protocol.ClientId, invUID protoco
 }
 
 func (m *Manager) handleRekeyLocked(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg ControlMessage, now time.Time) []func() {
+	if !m.verifyControlLocked(invUID, msg) {
+		return nil
+	}
 	p, ok := m.peers[invID]
 	if !ok || p.uid != invUID || p.curPair == nil {
 		m.stats.DroppedInvalidCtrl++
@@ -951,6 +1038,7 @@ func (m *Manager) handleRekeyLocked(ctx context.Context, invID protocol.ClientId
 		GKEnv: gkEnv,
 		TS:    now.UnixMilli(),
 	}
+	m.signControlLocked(&reply)
 	targetID := invID
 	return []func(){
 		func() {
@@ -1008,16 +1096,18 @@ func (m *Manager) RekeyAll(ctx context.Context) error {
 			continue
 		}
 		p.sentGroupEpoch = nextEpoch
+		msg := ControlMessage{
+			Op:    OpRekey,
+			SID:   m.sid,
+			EPK:   ownPubB64,
+			Epoch: nextEpoch,
+			GKEnv: gkEnv,
+			TS:    now.UnixMilli(),
+		}
+		m.signControlLocked(&msg)
 		jobs = append(jobs, sendJob{
 			target: id,
-			msg: ControlMessage{
-				Op:    OpRekey,
-				SID:   m.sid,
-				EPK:   ownPubB64,
-				Epoch: nextEpoch,
-				GKEnv: gkEnv,
-				TS:    now.UnixMilli(),
-			},
+			msg:    msg,
 		})
 	}
 	m.mu.Unlock()
@@ -1036,10 +1126,14 @@ func (m *Manager) RekeyAll(ctx context.Context) error {
 func (m *Manager) NeedsRekey() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.needsRekeyLocked(m.nowFn())
+}
+
+func (m *Manager) needsRekeyLocked(now time.Time) bool {
 	if !m.enabled.Load() {
 		return false
 	}
-	if !m.epochStartedAt.IsZero() && m.nowFn().Sub(m.epochStartedAt) >= m.cfg.RekeyInterval {
+	if !m.epochStartedAt.IsZero() && now.Sub(m.epochStartedAt) >= m.cfg.RekeyInterval {
 		return true
 	}
 	if m.ownGroupTX != nil && m.ownGroupTX.txSeq >= RekeySeqThreshold {
@@ -1051,6 +1145,87 @@ func (m *Manager) NeedsRekey() bool {
 		}
 	}
 	return false
+}
+
+// Maintain performs periodic housekeeping: evicts stale/ghost peers past PeerTimeout,
+// sends low-frequency OpPing keepalives every KeepaliveInterval, and rotates keys via
+// RekeyAll when NeedsRekey triggers.
+func (m *Manager) Maintain(ctx context.Context) error {
+	if !m.enabled.Load() {
+		return nil
+	}
+	type pingJob struct {
+		target protocol.ClientId
+		msg    ControlMessage
+	}
+
+	var (
+		expired   []protocol.ClientId
+		pings     []pingJob
+		needRekey bool
+		onExpired func(protocol.ClientId)
+	)
+	m.mu.Lock()
+	if !m.enabled.Load() {
+		m.mu.Unlock()
+		return nil
+	}
+	now := m.nowFn()
+	onExpired = m.cfg.OnPeerExpired
+	for id, p := range m.peers {
+		m.pruneExpiredGraceLocked(p, now)
+		if m.cfg.PeerTimeout > 0 && !p.lastSeen.IsZero() && now.Sub(p.lastSeen) >= m.cfg.PeerTimeout {
+			p.zero()
+			delete(m.peers, id)
+			m.limiter.RemovePeer(id)
+			m.stats.ExpiredPeers++
+			expired = append(expired, id)
+			m.logf("[vlan] evicted stale peer %d (lastSeen=%s)", id, now.Sub(p.lastSeen).Round(time.Second))
+			continue
+		}
+		if p.curPair != nil && m.cfg.KeepaliveInterval > 0 && (p.lastPingSent.IsZero() || now.Sub(p.lastPingSent) >= m.cfg.KeepaliveInterval) {
+			p.lastPingSent = now
+			m.pingSeq++
+			pings = append(pings, pingJob{
+				target: id,
+				msg: ControlMessage{
+					Op:  OpPing,
+					SID: m.sid,
+					Seq: uint64(m.pingSeq),
+					T0:  now.UnixMilli(),
+					TS:  now.UnixMilli(),
+				},
+			})
+		}
+	}
+	needRekey = m.needsRekeyLocked(now)
+	m.mu.Unlock()
+
+	if onExpired != nil {
+		for _, id := range expired {
+			onExpired(id)
+		}
+	}
+
+	var firstErr error
+	for _, j := range pings {
+		tgt := j.target
+		if err := m.sendControl(ctx, j.msg, protocol.PluginTargetModeClient, &tgt); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		m.mu.Lock()
+		m.stats.KeepalivesSent++
+		m.mu.Unlock()
+	}
+	if needRekey {
+		if err := m.RekeyAll(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // IsWhitelistedWhisper reports whether an S2C VoiceWhisper payload belongs to an active whitelisted VLAN peer.
@@ -1540,6 +1715,7 @@ func (m *Manager) Stats() Stats {
 			HasGroupKey: p.curGroupRX != nil,
 			MTU:         p.mtu,
 			Frag:        p.frag,
+			Jumbo:       p.jumbo,
 			LastSeen:    p.lastSeen,
 		}
 		if p.vip.IsValid() {

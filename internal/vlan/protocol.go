@@ -45,14 +45,16 @@ var (
 	ErrInvalidControl = errors.New("vlan: invalid control message")
 )
 
-// Capabilities advertises a node's supported data-plane MTU and fragmentation support.
+// Capabilities advertises a node's supported data-plane MTU, fragmentation, and experimental jumbo mode.
 type Capabilities struct {
-	MTU  int  `json:"mtu"`
-	Frag bool `json:"frag"`
+	MTU   int  `json:"mtu"`
+	Frag  bool `json:"frag"`
+	Jumbo bool `json:"jumbo,omitempty"`
 }
 
 // ControlMessage is the JSON envelope transported over TS3 plugincmd (name="wespeak.vlan.v1").
-// Binary keys (epk, gk_env) use base64.RawURLEncoding to avoid JSON \/ escaping bloat.
+// Binary keys (epk, gk_env, sig) use base64.RawURLEncoding to avoid JSON \/ escaping bloat.
+// Omega uses TS3's standard base64(LibTomCrypt ASN.1 DER) format so UIDFromOmega(omega) == invokeruid.
 type ControlMessage struct {
 	Op     string        `json:"op"`
 	SID    string        `json:"sid,omitempty"`
@@ -67,6 +69,8 @@ type ControlMessage struct {
 	Seq    uint64        `json:"seq,omitempty"`
 	T0     int64         `json:"t0,omitempty"`
 	TS     int64         `json:"ts,omitempty"`
+	Omega  string        `json:"omega,omitempty"`
+	Sig    string        `json:"sig,omitempty"`
 }
 
 // EncodeControlMessage validates and serializes msg as compact JSON <= 1 KiB.

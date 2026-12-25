@@ -23,9 +23,12 @@ type VLANConfig struct {
 	ControlRate        float64
 	ControlBurst       int
 	YieldToVoice       bool
+	RequireIdentitySig *bool
 	EpochGrace         time.Duration
 	ReassemblyTimeout  time.Duration
 	RekeyInterval      time.Duration
+	KeepaliveInterval  time.Duration
+	PeerTimeout        time.Duration
 	OnPayload          func(from protocol.ClientId, fromVIP string, pType uint8, payload []byte)
 	OnDataPong         func(from protocol.ClientId, seq uint32, rtt time.Duration)
 }
@@ -40,6 +43,7 @@ type VLANPeerInfo struct {
 	HasGroupKey bool              `json:"hasGroupKey"`
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
+	Jumbo       bool              `json:"jumbo,omitempty"`
 	LastSeen    time.Time         `json:"lastSeen"`
 }
 
@@ -66,8 +70,11 @@ type VLANStatus struct {
 	DroppedSelfLoop     uint64         `json:"droppedSelfLoop"`
 	DroppedCrossChannel uint64         `json:"droppedCrossChannel"`
 	DroppedNodeLimit    uint64         `json:"droppedNodeLimit"`
+	SigErrors           uint64         `json:"sigErrors"`
 	CtrlFlood524        uint64         `json:"ctrlFlood524"`
 	CtrlRateDrops       uint64         `json:"ctrlRateDrops"`
+	KeepalivesSent      uint64         `json:"keepalivesSent"`
+	ExpiredPeers        uint64         `json:"expiredPeers"`
 	RekeyCount          uint64         `json:"rekeyCount"`
 }
 

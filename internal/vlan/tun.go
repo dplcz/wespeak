@@ -557,6 +557,16 @@ func (b *TUNBridge) HandleRemoteIPv4(_ protocol.ClientId, fromVIP netip.Addr, ra
 		return
 	}
 
+	// Keep TUN IP synced if IP conflict arbitration reassigned our VIP before an outbound packet fired.
+	if liveVIP := b.mgr.OwnVIP(); liveVIP.IsValid() {
+		b.mu.Lock()
+		mismatch := b.curVIP != liveVIP
+		b.mu.Unlock()
+		if mismatch {
+			_ = b.SyncInterface()
+		}
+	}
+
 	b.mu.Lock()
 	curVIP := b.curVIP
 	curNet := b.curNet

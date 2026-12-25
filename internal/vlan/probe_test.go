@@ -129,10 +129,10 @@ func newFakePair() (*fakeProbeHub, *fakeProbeEndpoint, *fakeProbeEndpoint) {
 	return hub, tx, rx
 }
 
-func (e *fakeProbeEndpoint) OwnClientID() protocol.ClientId    { return e.id }
-func (e *fakeProbeEndpoint) OwnUID() protocol.Uid              { return e.uid }
-func (e *fakeProbeEndpoint) ChannelInfo() ProbeChannelInfo     { return e.ch }
-func (e *fakeProbeEndpoint) PingRTT() time.Duration            { return 12 * time.Millisecond }
+func (e *fakeProbeEndpoint) OwnClientID() protocol.ClientId       { return e.id }
+func (e *fakeProbeEndpoint) OwnUID() protocol.Uid                 { return e.uid }
+func (e *fakeProbeEndpoint) ChannelInfo() ProbeChannelInfo        { return e.ch }
+func (e *fakeProbeEndpoint) PingRTT() time.Duration               { return 12 * time.Millisecond }
 func (e *fakeProbeEndpoint) PluginCmdEvents() <-chan PluginCmdMsg { return e.pcCh }
 func (e *fakeProbeEndpoint) SetWhisperReceiver(fn func(WhisperRx)) {
 	e.mu.Lock()

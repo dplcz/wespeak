@@ -699,3 +699,119 @@ func TestClientVLANTUNBridgeCoexistenceAndTeardownE2E(t *testing.T) {
 		t.Fatal("expected fakeClientTUN closed on DisableVLAN")
 	}
 }
+
+func TestClientVLANHardeningMaintenanceAndSigE2E(t *testing.T) {
+	srvA := ts3mock.Start(t)
+	defer srvA.Close()
+	srvB := ts3mock.Start(t)
+	defer srvB.Close()
+
+	audioCfg := storage.DefaultSettings().Audio
+	makeClient := func(srv *ts3mock.Server, nick string, jumbo bool) *Client {
+		t.Helper()
+		c, err := New(Config{
+			Address:                srv.Addr(),
+			Nickname:               nick,
+			MinSecurityLevel:       0,
+			AllowCustomLicenseRoot: true,
+			Reconnect:              ReconnectConfig{Enabled: Bool(false)},
+			Voice: VoiceConfig{
+				Enabled:         true,
+				DisableCapture:  true,
+				DisablePlayback: true,
+				AudioSettings:   &audioCfg,
+			},
+			VLAN: VLANConfig{
+				MTU:               vlan.FragMTU,
+				AllowFrag:         true,
+				AllowJumbo:        jumbo,
+				RekeyInterval:     250 * time.Millisecond,
+				KeepaliveInterval: 120 * time.Millisecond,
+				PeerTimeout:       600 * time.Millisecond,
+			},
+		})
+		if err != nil {
+			t.Fatalf("New %s: %v", nick, err)
+		}
+		return c
+	}
+
+	cA := makeClient(srvA, "HardA", true)
+	cB := makeClient(srvB, "HardB", false)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cA.Connect(ctx); err != nil {
+		t.Fatalf("cA Connect: %v", err)
+	}
+	defer cA.Disconnect("hardening e2e done")
+	if err := cB.Connect(ctx); err != nil {
+		t.Fatalf("cB Connect: %v", err)
+	}
+	defer cB.Disconnect("hardening e2e done")
+
+	const idA, idB = protocol.ClientId(51), protocol.ClientId(52)
+	meA, _ := cA.Book().OwnClient()
+	meB, _ := cB.Book().OwnClient()
+	uidA, uidB := string(*meA.Uid), string(*meB.Uid)
+	srvA.PushCommand(fmt.Sprintf("notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=HardB", idB, uidB), false)
+	srvB.PushCommand(fmt.Sprintf("notifycliententerview cfid=0 ctid=1 reasonid=0 clid=%d client_unique_identifier=%s client_nickname=HardA", idA, uidA), false)
+	waitCondition(t, 2*time.Second, func() bool {
+		_, okB := cA.Book().Client(idB)
+		_, okA := cB.Book().Client(idA)
+		return okA && okB
+	}, "peers visible")
+
+	var bridgeMu sync.Mutex
+	dropToA := false
+	srvA.SetPluginCmdHandler(func(_ uint16, name, data string, targetMode int, _ uint16) {
+		srvB.PushPluginCmd(name, data, uint16(idA), "HardA", uidA)
+		if targetMode == int(protocol.PluginTargetModeCurrentChannel) {
+			srvA.PushPluginCmd(name, data, uint16(cA.OwnClientID()), "HardA", uidA)
+		}
+	})
+	srvB.SetPluginCmdHandler(func(_ uint16, name, data string, targetMode int, _ uint16) {
+		bridgeMu.Lock()
+		drop := dropToA
+		bridgeMu.Unlock()
+		if !drop {
+			srvA.PushPluginCmd(name, data, uint16(idB), "HardB", uidB)
+		}
+		if targetMode == int(protocol.PluginTargetModeCurrentChannel) {
+			srvB.PushPluginCmd(name, data, uint16(cB.OwnClientID()), "HardB", uidB)
+		}
+	})
+
+	if err := cA.EnableVLAN(ctx); err != nil {
+		t.Fatalf("cA EnableVLAN: %v", err)
+	}
+	if err := cB.EnableVLAN(ctx); err != nil {
+		t.Fatalf("cB EnableVLAN: %v", err)
+	}
+
+	// Signed handshake succeeds, remote Jumbo capability accurately propagated,
+	// background maintenance sends OpPing and triggers automatic RekeyInterval rotation.
+	waitCondition(t, 3*time.Second, func() bool {
+		stA, stB := cA.VLANStatus(), cB.VLANStatus()
+		return len(stA.Peers) == 1 && !stA.Peers[0].Jumbo &&
+			len(stB.Peers) == 1 && stB.Peers[0].Jumbo &&
+			stA.SigErrors == 0 && stB.SigErrors == 0 &&
+			stA.KeepalivesSent >= 1 && stA.RekeyCount >= 1 && stA.OwnEpoch >= 2
+	}, "signed handshake, jumbo cap, keepalive, and auto-rekey")
+
+	// Register a forward on cA targeting B, then silently drop B's traffic to simulate a ghost peer.
+	if _, err := cA.AddVLANForward("tcp", "127.0.0.1:0", fmt.Sprintf("%d", idB), 9000); err != nil {
+		t.Fatalf("AddVLANForward: %v", err)
+	}
+	bridgeMu.Lock()
+	dropToA = true
+	bridgeMu.Unlock()
+	if err := cB.DisableVLAN(ctx); err != nil {
+		t.Fatalf("cB DisableVLAN: %v", err)
+	}
+
+	waitCondition(t, 3*time.Second, func() bool {
+		return cA.VLANStatus().ExpiredPeers >= 1 &&
+			len(cA.VLANStatus().Peers) == 0 &&
+			len(cA.VLANRelayStats().Forwards) == 0
+	}, "ghost peer evicted and AppRelay forward cleaned up")
+}

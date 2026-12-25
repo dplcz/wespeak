@@ -6,15 +6,19 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"sync"
 	"time"
 
+	ts3crypto "ts3client/internal/crypto"
 	"ts3client/protocol"
 )
 
@@ -42,6 +46,12 @@ const (
 	DefaultRekeyInterval = 1 * time.Hour
 	// DefaultEpochGrace keeps previous-epoch RX keys active during rotation handoff.
 	DefaultEpochGrace = 10 * time.Second
+	// DefaultKeepaliveInterval controls OpPing frequency to detect ghost peers promptly.
+	DefaultKeepaliveInterval = 20 * time.Second
+	// DefaultPeerTimeout evicts inactive peers if notifyclientleftview is delayed or missed.
+	DefaultPeerTimeout = 75 * time.Second
+	// controlSigSize is raw P-256 ECDSA signature size (r[32] || s[32]).
+	controlSigSize = 64
 )
 
 var (
@@ -51,7 +61,87 @@ var (
 	ErrDecryptFailed = errors.New("vlan: AEAD decryption failed")
 	// ErrSeqExhausted indicates the sender sequence exceeded RekeySeqThreshold and must rekey.
 	ErrSeqExhausted = errors.New("vlan: sequence exhausted, rekey required")
+	// ErrInvalidControlSig indicates missing, malformed, UID-mismatched, or invalid prime256v1 control signature.
+	ErrInvalidControlSig = errors.New("vlan: invalid control-plane identity signature")
 )
+
+// ControlSignDigest computes the canonical SHA-256 digest binding a control message
+// to the channel ID, sender TS3 UID, ephemeral X25519 key, capabilities, epoch, and sealed group key.
+func ControlSignDigest(cid protocol.ChannelId, uid protocol.Uid, msg ControlMessage) [32]byte {
+	h := sha256.New()
+	writeField := func(s string) {
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(s))
+	}
+	writeField("wespeak-vlan-v1|ctrl-sig")
+	writeField(fmt.Sprintf("%d", cid))
+	writeField(string(uid))
+	writeField(msg.Op)
+	writeField(msg.SID)
+	writeField(msg.EPK)
+	writeField(msg.VIP)
+	if msg.Cap != nil {
+		writeField(fmt.Sprintf("%d:%t:%t", msg.Cap.MTU, msg.Cap.Frag, msg.Cap.Jumbo))
+	} else {
+		writeField("")
+	}
+	writeField(fmt.Sprintf("%d", msg.Codec))
+	writeField(fmt.Sprintf("%d", msg.Epoch))
+	writeField(msg.GKEnv)
+	writeField(fmt.Sprintf("%d", msg.TS))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// SignControlMessage signs msg using the sender's TS3 prime256v1 identity private key.
+func SignControlMessage(id *ts3crypto.Identity, cid protocol.ChannelId, uid protocol.Uid, msg ControlMessage) (omega string, sig string, err error) {
+	if id == nil || id.PrivateKey == nil {
+		return "", "", errors.New("vlan: nil TS3 identity")
+	}
+	omega, err = id.Omega()
+	if err != nil {
+		return "", "", err
+	}
+	digest := ControlSignDigest(cid, uid, msg)
+	r, s, err := ecdsa.Sign(rand.Reader, id.PrivateKey, digest[:])
+	if err != nil {
+		return "", "", err
+	}
+	var rawSig [controlSigSize]byte
+	r.FillBytes(rawSig[0:32])
+	s.FillBytes(rawSig[32:64])
+	return omega, EncodeKeyB64(rawSig[:]), nil
+}
+
+// VerifyControlSignature verifies that msg.Omega hashes to expectedUID and msg.Sig is a valid
+// prime256v1 ECDSA signature over ControlSignDigest(cid, expectedUID, msg).
+func VerifyControlSignature(cid protocol.ChannelId, expectedUID protocol.Uid, msg ControlMessage) error {
+	if msg.Omega == "" || msg.Sig == "" {
+		return fmt.Errorf("%w: missing omega or sig", ErrInvalidControlSig)
+	}
+	gotUID := ts3crypto.UIDFromOmega(msg.Omega)
+	if len(gotUID) != len(expectedUID) || subtle.ConstantTimeCompare([]byte(gotUID), []byte(expectedUID)) != 1 {
+		return fmt.Errorf("%w: omega UID mismatch", ErrInvalidControlSig)
+	}
+	pub, err := ts3crypto.DecodePublicKeyOmega(msg.Omega)
+	if err != nil {
+		return fmt.Errorf("%w: decode omega: %v", ErrInvalidControlSig, err)
+	}
+	rawSig, err := DecodeKeyB64(msg.Sig)
+	if err != nil || len(rawSig) != controlSigSize {
+		return fmt.Errorf("%w: invalid signature encoding", ErrInvalidControlSig)
+	}
+	r := new(big.Int).SetBytes(rawSig[0:32])
+	s := new(big.Int).SetBytes(rawSig[32:64])
+	digest := ControlSignDigest(cid, expectedUID, msg)
+	if !ecdsa.Verify(pub, digest[:], r, s) {
+		return fmt.Errorf("%w: ECDSA verification failed", ErrInvalidControlSig)
+	}
+	return nil
+}
 
 func zeroBytes(b []byte) {
 	clear(b)
@@ -129,15 +219,15 @@ func buildGCMNonce(dst *[GCMNonceSize]byte, purpose byte, epoch, seq uint32) {
 
 // PairKeys holds directional AES-256-GCM keys derived from X25519 + HKDF-SHA256 for one epoch.
 type PairKeys struct {
-	Epoch      uint32
-	TXPurpose  byte
-	RXPurpose  byte
-	txRaw      [GroupKeySize]byte
-	rxRaw      [GroupKeySize]byte
-	TX         cipher.AEAD
-	RX         cipher.AEAD
-	txReplay   uint32
-	RXReplay   ReplayWindow
+	Epoch     uint32
+	TXPurpose byte
+	RXPurpose byte
+	txRaw     [GroupKeySize]byte
+	rxRaw     [GroupKeySize]byte
+	TX        cipher.AEAD
+	RX        cipher.AEAD
+	txReplay  uint32
+	RXReplay  ReplayWindow
 }
 
 // DerivePairKeys derives independent TX/RX AES-256-GCM keys bound to channelID, epoch, and ordered UIDs.

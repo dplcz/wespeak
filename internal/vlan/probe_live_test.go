@@ -18,12 +18,12 @@ import (
 )
 
 type liveEndpoint struct {
-	c       *client.Client
-	evCh    <-chan client.Event
-	unsub   func()
-	pcCh    chan vlan.PluginCmdMsg
-	done    chan struct{}
-	seq     *vproto.VoiceSequence
+	c     *client.Client
+	evCh  <-chan client.Event
+	unsub func()
+	pcCh  chan vlan.PluginCmdMsg
+	done  chan struct{}
+	seq   *vproto.VoiceSequence
 }
 
 func newLiveEndpoint(c *client.Client) *liveEndpoint {
@@ -105,7 +105,7 @@ func (e *liveEndpoint) ChannelInfo() vlan.ProbeChannelInfo {
 	}
 }
 
-func (e *liveEndpoint) PingRTT() time.Duration              { return e.c.PingRTT() }
+func (e *liveEndpoint) PingRTT() time.Duration                    { return e.c.PingRTT() }
 func (e *liveEndpoint) PluginCmdEvents() <-chan vlan.PluginCmdMsg { return e.pcCh }
 
 func (e *liveEndpoint) SendPluginCmd(ctx context.Context, name, data string, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {

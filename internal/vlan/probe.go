@@ -313,10 +313,10 @@ type ProbeConfig struct {
 	SkipCodecs      bool
 	SkipRates       bool
 
-	PluginSizes     []int
-	PluginSpacing   time.Duration
-	PluginBurst     int
-	PluginWait      time.Duration
+	PluginSizes   []int
+	PluginSpacing time.Duration
+	PluginBurst   int
+	PluginWait    time.Duration
 
 	PassthroughCount int
 	PassthroughSize  int
@@ -489,20 +489,20 @@ type PluginCmdProbeReport struct {
 
 // PassthroughResult captures binary passthrough fidelity for VoiceWhisper(NP=0).
 type PassthroughResult struct {
-	Label           string         `json:"label"`
-	Codec           uint8          `json:"codec"`
-	FrameSize       int            `json:"frameSize"`
-	Sent            int            `json:"sent"`
-	TxErrors        int            `json:"txErrors"`
-	Received        int            `json:"received"`
-	Exact           int            `json:"exact"`
-	Corrupt         int            `json:"corrupt"`
-	EncryptedRecv   int            `json:"encryptedRecv"`
-	CodecPreserved  bool           `json:"codecPreserved"`
-	SeenCodecs      []uint8        `json:"seenCodecs,omitempty"`
-	UnexpectedEOS   uint64         `json:"unexpectedEos"`
-	FirstMismatch   *ProbeMismatch `json:"firstMismatch,omitempty"`
-	FirstTxErr      string         `json:"firstTxErr,omitempty"`
+	Label          string         `json:"label"`
+	Codec          uint8          `json:"codec"`
+	FrameSize      int            `json:"frameSize"`
+	Sent           int            `json:"sent"`
+	TxErrors       int            `json:"txErrors"`
+	Received       int            `json:"received"`
+	Exact          int            `json:"exact"`
+	Corrupt        int            `json:"corrupt"`
+	EncryptedRecv  int            `json:"encryptedRecv"`
+	CodecPreserved bool           `json:"codecPreserved"`
+	SeenCodecs     []uint8        `json:"seenCodecs,omitempty"`
+	UnexpectedEOS  uint64         `json:"unexpectedEos"`
+	FirstMismatch  *ProbeMismatch `json:"firstMismatch,omitempty"`
+	FirstTxErr     string         `json:"firstTxErr,omitempty"`
 }
 
 // CodecProbeResult captures acceptance for a single Codec byte.
@@ -525,29 +525,29 @@ type CodecProbeResult struct {
 
 // RateTierResult captures one PPS ladder tier.
 type RateTierResult struct {
-	TargetPPS         int            `json:"targetPps"`
-	Codec             uint8          `json:"codec"`
-	FrameSize         int            `json:"frameSize"`
-	DurationMs        int64          `json:"durationMs"`
-	ActualTXPPS       float64        `json:"actualTxPps"`
-	Sent              int            `json:"sent"`
-	TxErrors          int            `json:"txErrors"`
-	Received          int            `json:"received"`
-	Exact             int            `json:"exact"`
-	Corrupt           int            `json:"corrupt"`
-	OutOfOrder        int            `json:"outOfOrder"`
-	Duplicates        int            `json:"duplicates"`
-	LossPct           float64        `json:"lossPct"`
-	TXBytesPerSec     float64        `json:"txBytesPerSec"`
-	RXBytesPerSec     float64        `json:"rxBytesPerSec"`
-	MaxRxGapMs        float64        `json:"maxRxGapMs"`
-	PingBeforeMs      float64        `json:"pingBeforeMs,omitempty"`
-	PingAfterMs       float64        `json:"pingAfterMs,omitempty"`
-	HealthCmdOK       bool           `json:"healthCmdOk"`
-	HealthCmdErr      string         `json:"healthCmdErr,omitempty"`
-	UnexpectedEOS     uint64         `json:"unexpectedEos"`
-	FirstMismatch     *ProbeMismatch `json:"firstMismatch,omitempty"`
-	FirstTxErr        string         `json:"firstTxErr,omitempty"`
+	TargetPPS     int            `json:"targetPps"`
+	Codec         uint8          `json:"codec"`
+	FrameSize     int            `json:"frameSize"`
+	DurationMs    int64          `json:"durationMs"`
+	ActualTXPPS   float64        `json:"actualTxPps"`
+	Sent          int            `json:"sent"`
+	TxErrors      int            `json:"txErrors"`
+	Received      int            `json:"received"`
+	Exact         int            `json:"exact"`
+	Corrupt       int            `json:"corrupt"`
+	OutOfOrder    int            `json:"outOfOrder"`
+	Duplicates    int            `json:"duplicates"`
+	LossPct       float64        `json:"lossPct"`
+	TXBytesPerSec float64        `json:"txBytesPerSec"`
+	RXBytesPerSec float64        `json:"rxBytesPerSec"`
+	MaxRxGapMs    float64        `json:"maxRxGapMs"`
+	PingBeforeMs  float64        `json:"pingBeforeMs,omitempty"`
+	PingAfterMs   float64        `json:"pingAfterMs,omitempty"`
+	HealthCmdOK   bool           `json:"healthCmdOk"`
+	HealthCmdErr  string         `json:"healthCmdErr,omitempty"`
+	UnexpectedEOS uint64         `json:"unexpectedEos"`
+	FirstMismatch *ProbeMismatch `json:"firstMismatch,omitempty"`
+	FirstTxErr    string         `json:"firstTxErr,omitempty"`
 }
 
 // ProbeReport contains the full Phase 0 black-box probe results (never includes server address or credentials).

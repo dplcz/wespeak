@@ -102,7 +102,7 @@ func (e *clientEndpoint) ChannelInfo() vlan.ProbeChannelInfo {
 	}
 }
 
-func (e *clientEndpoint) PingRTT() time.Duration                  { return e.c.PingRTT() }
+func (e *clientEndpoint) PingRTT() time.Duration                    { return e.c.PingRTT() }
 func (e *clientEndpoint) PluginCmdEvents() <-chan vlan.PluginCmdMsg { return e.pcCh }
 
 func (e *clientEndpoint) SendPluginCmd(ctx context.Context, name, data string, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {

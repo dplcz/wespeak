@@ -338,8 +338,9 @@ func formatStatusSummary(st nodeStatusSnapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "VLAN enabled=%v  cid=%d(%s)  self=%d  vip=%s  epoch=%d  mtu=%d  uptime=%.0fs\n",
 		st.VLAN.Enabled, st.VLAN.ChannelID, st.ChannelName, st.OwnClientID, st.VLAN.OwnVIP, st.VLAN.OwnEpoch, st.VLAN.MTU, st.UptimeSec)
-	fmt.Fprintf(&b, "Control: ping=%.2fms  flood524=%d  ctrlRateDrops=%d  invalidCtrl=%d  selfLoop=%d  crossChan=%d\n",
-		st.PingRTTMs, st.VLAN.CtrlFlood524, st.VLAN.CtrlRateDrops, st.VLAN.DroppedInvalidCtrl, st.VLAN.DroppedSelfLoop, st.VLAN.DroppedCrossChannel)
+	fmt.Fprintf(&b, "Control: ping=%.2fms  flood524=%d  ctrlRateDrops=%d  invalidCtrl=%d  sigErr=%d  selfLoop=%d  crossChan=%d  ka=%d  exp=%d\n",
+		st.PingRTTMs, st.VLAN.CtrlFlood524, st.VLAN.CtrlRateDrops, st.VLAN.DroppedInvalidCtrl, st.VLAN.SigErrors,
+		st.VLAN.DroppedSelfLoop, st.VLAN.DroppedCrossChannel, st.VLAN.KeepalivesSent, st.VLAN.ExpiredPeers)
 	fmt.Fprintf(&b, "Voice: enabled=%v talking=%v whispering=%v speechTX=%d speechRX=%d | Data: tx=%d rx=%d\n",
 		st.VoiceEnabled, st.VoiceTalking, st.VoiceWhispering, st.PacketsSentSpeech, st.PacketsRecvSpeech, st.PacketsSentData, st.PacketsRecvData)
 	fmt.Fprintf(&b, "VLAN Counters: tx=%d(%dB) rx=%d(%dB) decErr=%d replay=%d mal=%d fragTO=%d rateDrop=%d voiceYield=%d\n",
@@ -348,8 +349,8 @@ func formatStatusSummary(st nodeStatusSnapshot) string {
 		st.VLAN.DroppedRateLimit, st.VLAN.DroppedVoiceYield)
 	fmt.Fprintf(&b, "Peers (%d):\n", len(st.VLAN.Peers))
 	for _, p := range st.VLAN.Peers {
-		fmt.Fprintf(&b, "  id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v\n",
-			p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag)
+		fmt.Fprintf(&b, "  id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v jumbo=%v\n",
+			p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag, p.Jumbo)
 	}
 	if len(st.Relay.Exposes) > 0 || len(st.Relay.Forwards) > 0 || st.Relay.StreamsOpen > 0 || st.Relay.DeniedCount > 0 {
 		fmt.Fprintf(&b, "Relay: streams=%d tcpTX=%dB tcpRX=%dB retrans=%d udpTX=%d udpRX=%d udpDrop=%d denied=%d\n",
@@ -555,7 +556,7 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return nil
 	}
 
-	fmt.Fprintln(stdout, "REPL ready (status|peers|ping|bench|expose|unexpose|fwd|unfwd|rekey|off|on|quit)")
+	fmt.Fprintln(stdout, "REPL ready (status|peers|channels|join|ping|bench|expose|unexpose|fwd|unfwd|rekey|off|on|quit)")
 	sc := bufio.NewScanner(os.Stdin)
 	lineCh := make(chan string)
 	go func() {
@@ -598,8 +599,43 @@ func execREPLLine(ctx context.Context, node *vlanNode, line string, out io.Write
 		fmt.Fprint(out, formatStatusSummary(node.status()))
 	case "peers":
 		for _, p := range node.c.VLANStatus().Peers {
-			fmt.Fprintf(out, "id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v\n",
-				p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag)
+			fmt.Fprintf(out, "id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v jumbo=%v\n",
+				p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag, p.Jumbo)
+		}
+	case "channels":
+		var ownCID protocol.ChannelId
+		if me, ok := node.c.Book().OwnClient(); ok {
+			ownCID = me.Channel
+		}
+		for _, ch := range node.c.Book().Channels() {
+			mark := " "
+			if ch.Id == ownCID {
+				mark = "*"
+			}
+			fmt.Fprintf(out, "%s cid=%d name=%s\n", mark, ch.Id, ch.Name)
+		}
+	case "join":
+		if len(parts) < 2 {
+			fmt.Fprintln(out, "usage: join <cid|name> [password]")
+			return false
+		}
+		pw := ""
+		if len(parts) >= 3 {
+			pw = parts[2]
+		}
+		if id, err := strconv.ParseUint(parts[1], 10, 64); err == nil && id > 0 {
+			if err := node.c.JoinChannel(ctx, protocol.ChannelId(id), pw); err != nil {
+				fmt.Fprintf(out, "error: %v\n", err)
+			} else {
+				fmt.Fprintf(out, "joined cid=%d (check status for updated VLAN VIP/subnet)\n", id)
+			}
+		} else {
+			ch, err := node.c.JoinChannelByName(ctx, parts[1], pw)
+			if err != nil {
+				fmt.Fprintf(out, "error: %v\n", err)
+			} else {
+				fmt.Fprintf(out, "joined cid=%d name=%s (check status for updated VLAN VIP/subnet)\n", ch.Id, ch.Name)
+			}
 		}
 	case "on":
 		if err := node.c.EnableVLAN(ctx); err != nil {
@@ -738,7 +774,7 @@ func execREPLLine(ctx context.Context, node *vlanNode, line string, out io.Write
 			fmt.Fprintf(out, "removed %s\n", parts[1])
 		}
 	default:
-		fmt.Fprintln(out, "commands: status|peers|ping|bench|expose|unexpose|fwd|unfwd|rekey|off|on|quit")
+		fmt.Fprintln(out, "commands: status|peers|channels|join|ping|bench|expose|unexpose|fwd|unfwd|rekey|off|on|quit")
 	}
 	return false
 }
