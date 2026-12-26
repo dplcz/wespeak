@@ -54,6 +54,7 @@ func newConnectedMockTreeStore(t *testing.T) (*ts3mock.Server, *store.AppStore, 
 	sess := st.SessionByID(resp.SessionID)
 	sess.State = service.ConnectionStateConnected
 	sess.ApplySnapshot(snap)
+	st.Bump()
 	return srv, st, sess, updates
 }
 
@@ -117,6 +118,7 @@ func TestChannelTreeShowsClientAvatarsAndInitialFallback(t *testing.T) {
 	st.UploadAvatar()
 	waitForDispatch(t, updates, func() bool { return !st.AvatarUploading() }, "avatar upload")
 	st.ProfileModal.Open = false
+	st.Bump()
 
 	// Refresh snapshot so Alice and ourselves appear cleanly in the tree.
 	me, ok := st.OwnClient()
@@ -129,20 +131,23 @@ func TestChannelTreeShowsClientAvatarsAndInitialFallback(t *testing.T) {
 	}
 	// Mark Alice as talking to verify speaking ring fits within row height at both widths.
 	sess.Talkers[alice.ID] = store.TalkerState{Talking: true}
+	st.Bump()
 
 	for _, tc := range []struct {
 		name  string
 		phone bool
-		w, h  int
+		w, h  float32
 	}{
 		{name: "desktop", phone: false, w: 284, h: 600},
 		{name: "phone", phone: true, w: 360, h: 700},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st.PhoneMode = tc.phone
+			st.Bump()
 			tester := ui.NewTester(func() {
 				ChannelTreePane(st)
 			}, tc.w, tc.h)
+			defer tester.Close()
 			tester.Frame()
 
 			// Alice has no avatar hash -> falls back cleanly to initial "A".
@@ -171,10 +176,12 @@ func TestChannelTreeShowsClientAvatarsAndInitialFallback(t *testing.T) {
 func TestClientContextMenuRemovesMoveEntries(t *testing.T) {
 	st, sess := newPopulatedTestStore(t)
 	sess.ClientContextMenuID = 2 // Alice
+	st.Bump()
 
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 320, 640)
+	defer tester.Close()
 	for range 4 {
 		tester.Frame()
 	}
@@ -205,6 +212,7 @@ func TestChannelTreeLongPressDragMovesClientAndEnforcesDelay(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 300, 600)
+	defer tester.Close()
 	tester.Frame()
 
 	aliceRect, ok := tester.Find("Alice")
@@ -220,9 +228,9 @@ func TestChannelTreeLongPressDragMovesClientAndEnforcesDelay(t *testing.T) {
 
 	// 1. Immediate press-and-drag (without freezing still first) must start dragging and move Alice.
 	// Note: dragging only 2 DIPs stays a click and does not move.
-	tester.Press(ax, ay)
-	tester.Move(ax+2, ay+1)
-	tester.Release(ax+2, ay+1)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
+	tester.MoveTo(ui.Point{X: ax + 2, Y: ay + 1})
+	tester.Release(ui.Point{X: ax + 2, Y: ay + 1})
 	if clid, _ := srv.LastMove(); clid != 0 {
 		t.Fatalf("expected tiny 2px jitter click not to move, got clid=%d", clid)
 	}
@@ -239,21 +247,21 @@ func TestChannelTreeLongPressDragMovesClientAndEnforcesDelay(t *testing.T) {
 	}
 
 	// 3. Pressing Escape cancels an active drag cleanly.
-	tester.Press(ax, ay)
-	tester.Move(ax+12, ay+12)
-	tester.Move(tx, ty)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
+	tester.MoveTo(ui.Point{X: ax + 12, Y: ay + 12})
+	tester.MoveTo(ui.Point{X: tx, Y: ty})
 	tester.Key(0, ui.KeyEscape)
-	tester.Release(tx, ty)
+	tester.Release(ui.Point{X: tx, Y: ty})
 	if clid, _ := srv.LastMove(); clid != 0 {
 		t.Fatalf("expected Escape to cancel drag move, got clid=%d", clid)
 	}
 
 	// 4. Immediate press-and-drag (0ms delay) onto target channel invokes MoveClient and shows success toast.
 	st.PendingToasts = nil
-	tester.Press(ax, ay)
-	tester.Move(ax+12, ay+12)
-	tester.Move(tx, ty)
-	tester.Release(tx, ty)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
+	tester.MoveTo(ui.Point{X: ax + 12, Y: ay + 12})
+	tester.MoveTo(ui.Point{X: tx, Y: ty})
+	tester.Release(ui.Point{X: tx, Y: ty})
 
 	waitForDispatch(t, updates, func() bool {
 		clid, cid := srv.LastMove()
@@ -275,12 +283,12 @@ func TestChannelTreeLongPressDragMovesClientAndEnforcesDelay(t *testing.T) {
 		t.Fatalf("channel %q not visible", otherCh.Name)
 	}
 	ox, oy := otherRect.X+otherRect.W/2, otherRect.Y+otherRect.H/2
-	tester.Press(ax, ay)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
 	tester.Advance(40 * time.Millisecond)
-	tester.Move(ax+6, ay+6)
+	tester.MoveTo(ui.Point{X: ax + 6, Y: ay + 6})
 	tester.Advance(300 * time.Millisecond)
-	tester.Move(ox, oy)
-	tester.Release(ox, oy)
+	tester.MoveTo(ui.Point{X: ox, Y: oy})
+	tester.Release(ui.Point{X: ox, Y: oy})
 	waitForDispatch(t, updates, func() bool {
 		clid, cid := srv.LastMove()
 		return clid == alice.ID && cid == otherCh.ID && len(st.PendingToasts) > 0
@@ -308,10 +316,12 @@ func TestChannelTreeDragDropOntoMemberMovesToMembersChannel(t *testing.T) {
 		}
 	}
 	sess.TreeGen++
+	st.Bump()
 
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 300, 600)
+	defer tester.Close()
 	tester.Frame()
 
 	aliceRect, ok := tester.Find("Alice")
@@ -322,10 +332,10 @@ func TestChannelTreeDragDropOntoMemberMovesToMembersChannel(t *testing.T) {
 	if !ok {
 		t.Fatal("Charlie not visible")
 	}
-	tester.Press(aliceRect.X+aliceRect.W/2, aliceRect.Y+aliceRect.H/2)
-	tester.Move(aliceRect.X+aliceRect.W/2+10, aliceRect.Y+aliceRect.H/2+10)
-	tester.Move(charlieRect.X+charlieRect.W/2, charlieRect.Y+charlieRect.H/2)
-	tester.Release(charlieRect.X+charlieRect.W/2, charlieRect.Y+charlieRect.H/2)
+	tester.Press(ui.Point{X: aliceRect.X + aliceRect.W/2, Y: aliceRect.Y + aliceRect.H/2}, 0)
+	tester.MoveTo(ui.Point{X: aliceRect.X + aliceRect.W/2 + 10, Y: aliceRect.Y + aliceRect.H/2 + 10})
+	tester.MoveTo(ui.Point{X: charlieRect.X + charlieRect.W/2, Y: charlieRect.Y + charlieRect.H/2})
+	tester.Release(ui.Point{X: charlieRect.X + charlieRect.W/2, Y: charlieRect.Y + charlieRect.H/2})
 
 	waitForDispatch(t, updates, func() bool {
 		clid, cid := srv.LastMove()
@@ -347,6 +357,7 @@ func TestChannelTreeDragPermissionDeniedAndHintBlocking(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 300, 600)
+	defer tester.Close()
 	tester.Frame()
 
 	aliceRect, _ := tester.Find("Alice")
@@ -372,12 +383,13 @@ func TestChannelTreeDragPermissionDeniedAndHintBlocking(t *testing.T) {
 			}
 		}
 	}
+	st.Bump()
 	tester.Frame()
 
-	tester.Press(ax, ay)
-	tester.Move(ax+12, ay+12)
-	tester.Move(tx, ty)
-	tester.Release(tx, ty)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
+	tester.MoveTo(ui.Point{X: ax + 12, Y: ay + 12})
+	tester.MoveTo(ui.Point{X: tx, Y: ty})
+	tester.Release(ui.Point{X: tx, Y: ty})
 	if clid, _ := srv.LastMove(); clid != 0 {
 		t.Fatalf("expected CanMove=false not to send clientmove, got clid=%d", clid)
 	}
@@ -398,17 +410,18 @@ func TestChannelTreeDragPermissionDeniedAndHintBlocking(t *testing.T) {
 		}
 	}
 	sess.TreeGen++
+	st.Bump()
 	tester.Frame()
 
 	srv.InjectPermissionDenied("clientmove")
 	defer srv.InjectPermissionDenied("")
 
 	st.PendingToasts = nil
-	tester.Press(ax, ay)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
 	tester.Advance(300 * time.Millisecond)
-	tester.Move(ax+12, ay+12)
-	tester.Move(tx, ty)
-	tester.Release(tx, ty)
+	tester.MoveTo(ui.Point{X: ax + 12, Y: ay + 12})
+	tester.MoveTo(ui.Point{X: tx, Y: ty})
+	tester.Release(ui.Point{X: tx, Y: ty})
 
 	waitForDispatch(t, updates, func() bool { return len(st.PendingToasts) > 0 }, "permission denied toast")
 	if got := st.PendingToasts[0]; got.Type != "error" || got.Title != "没有执行此操作的权限" {
@@ -432,18 +445,26 @@ func TestChannelTreeMobileLongPressEntersMoveMode(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 360, 700)
+	defer tester.Close()
 	tester.Frame()
 
-	if sess.TreeOutline.List.DragRows != nil {
-		t.Fatal("expected DragRows to stay nil in PhoneMode so vertical scrolling is preserved")
-	}
-
+	// Touch swipe before long-press must not trigger desktop drag-move in PhoneMode.
 	aliceRect, _ := tester.Find("Alice")
 	ax, ay := aliceRect.X+aliceRect.W/2, aliceRect.Y+aliceRect.H/2
-	tester.FingerDown(ax, ay)
+	targetRect, _ := tester.Find(targetCh.Name)
+	tester.FingerDown(ui.Point{X: ax, Y: ay})
+	tester.FingerMove(ui.Point{X: targetRect.X + targetRect.W/2, Y: targetRect.Y + targetRect.H/2})
+	tester.FingerUp(ui.Point{X: targetRect.X + targetRect.W/2, Y: targetRect.Y + targetRect.H/2})
+	if clid, _ := srv.LastMove(); clid != 0 {
+		t.Fatalf("expected touch swipe not to drag-move client in PhoneMode, got clid=%d", clid)
+	}
+
+	aliceRect, _ = tester.Find("Alice")
+	ax, ay = aliceRect.X+aliceRect.W/2, aliceRect.Y+aliceRect.H/2
+	tester.FingerDown(ui.Point{X: ax, Y: ay})
 	tester.Advance(600 * time.Millisecond)
 	tester.Frame()
-	tester.FingerUp(ax, ay)
+	tester.FingerUp(ui.Point{X: ax, Y: ay})
 	tester.Frame()
 
 	if sess.MobileMoveClientID != alice.ID {
@@ -464,10 +485,10 @@ func TestChannelTreeMobileLongPressEntersMoveMode(t *testing.T) {
 	// Long-press Alice again and tap destination channel row to move.
 	aliceRect, _ = tester.Find("Alice")
 	ax, ay = aliceRect.X+aliceRect.W/2, aliceRect.Y+aliceRect.H/2
-	tester.FingerDown(ax, ay)
+	tester.FingerDown(ui.Point{X: ax, Y: ay})
 	tester.Advance(600 * time.Millisecond)
 	tester.Frame()
-	tester.FingerUp(ax, ay)
+	tester.FingerUp(ui.Point{X: ax, Y: ay})
 	tester.Frame()
 
 	if err := tester.Click(targetCh.Name); err != nil {

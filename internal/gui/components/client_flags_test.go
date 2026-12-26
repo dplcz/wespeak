@@ -25,6 +25,7 @@ func TestProfileCommanderRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := store.NewAppStore(app)
+	t.Cleanup(st.Shutdown)
 	st.PhoneMode = true
 	st.ActiveSessionID = conn.SessionID
 	sess := st.SessionByID(conn.SessionID)
@@ -42,9 +43,11 @@ func TestProfileCommanderRoundTrip(t *testing.T) {
 	posted := make(chan func(), 4)
 	st.Dispatch = func(fn func()) { posted <- fn }
 	view := ui.NewTester(func() { c := ui.Current(); c.SetTheme(st.PaletteTokens().UI); profileModal(st) }, 360, 680)
+	defer view.Close()
 	for _, want := range []bool{true, false} {
 		sess.ClientsByID[conn.OwnClientID] = read()
 		st.OpenProfileModal()
+		st.Bump()
 		view.Frame()
 		view.Frame()
 		if st.ProfileModal.ChannelCommander == want {
@@ -83,12 +86,21 @@ func TestProfileCommanderRoundTrip(t *testing.T) {
 func TestRecordingAndCommanderFlags(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
 	for _, details := range []bool{false, true} {
-		var cl service.ClientDTO
+		clSig := ui.NewSignalFunc(service.ClientDTO{}, nil)
 		view := ui.NewTester(func() {
-			ui.Row().Children(func() { clientFlags(st.PaletteTokens(), cl, details) })
+			ui.Row().Children(func() {
+				ui.Dynamic(func() {
+					clientFlags(st.PaletteTokens(), clSig.Get(), details)
+				})
+			})
 		}, 320, 180)
+		defer view.Close()
 		for _, state := range []int{0, 1, 2, 3, 0} {
-			cl.IsRecording, cl.IsChannelCommander = state&1 != 0, state&2 != 0
+			cl := service.ClientDTO{
+				IsRecording:        state&1 != 0,
+				IsChannelCommander: state&2 != 0,
+			}
+			clSig.Set(cl)
 			view.Frame()
 			for label, want := range map[string]bool{"正在录音": cl.IsRecording, "频道指挥官": cl.IsChannelCommander} {
 				if _, ok := view.Find(label); ok != want {

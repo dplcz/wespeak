@@ -78,6 +78,7 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 		}
 	}
 	sess.TreeGen++
+	st.Bump()
 
 	// Trigger async loads for all custom icons.
 	for _, id := range []uint32{srvIconID, chIconID, sgIconID, cgIconID, clIconID} {
@@ -89,10 +90,11 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	}, "all custom icons loaded")
 
 	// 1. ChannelTreePane displays server, channel, member, and group icons.
-	// Server header exposes RoleImage directly; ui.Outline rows fold child labels into RoleTreeItem.
+	// Server header exposes RoleImage directly; ui.Tree rows fold child labels into RoleTreeItem.
 	treeTester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 320, 640)
+	defer treeTester.Close()
 	treeTester.Frame()
 	if _, found := treeTester.AccessByRole(ui.RoleImage, "服务器图标"); !found {
 		t.Fatal("expected server custom icon RoleImage in ChannelTreePane header")
@@ -105,14 +107,18 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 
 	// 2. InspectorPane displays icons in Server, Channel, and Client views.
 	st.InspectServer()
+	st.Bump()
 	srvInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
+	defer srvInsp.Close()
 	srvInsp.Frame()
 	if _, found := srvInsp.AccessByRole(ui.RoleImage, "服务器图标"); !found {
 		t.Fatal("expected server custom icon in InspectorPane")
 	}
 
 	st.InspectChannel(ch.ID)
+	st.Bump()
 	chInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
+	defer chInsp.Close()
 	chInsp.Frame()
 	if _, found := chInsp.AccessByRole(ui.RoleImage, ch.Name+"图标"); !found {
 		t.Fatal("expected channel custom icon in InspectorPane")
@@ -124,7 +130,9 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	}
 
 	st.InspectClient(alice.ID)
+	st.Bump()
 	clInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
+	defer clInsp.Close()
 	clInsp.Frame()
 	for _, wantLabel := range []string{alice.Name + "图标", sg.Name + "图标", cg.Name + "图标"} {
 		if _, found := clInsp.AccessByRole(ui.RoleImage, wantLabel); !found {
@@ -134,6 +142,8 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 
 	// 3. Built-in / missing icon falls back cleanly without crashing or leaving broken images.
 	st2, sess2 := newPopulatedTestStore(t)
+	st2.Dispatch = func(func()) {}
+	t.Cleanup(st2.Shutdown)
 	sess2.Server.IconID = 300
 	ch2 := sess2.ChannelsByID[1]
 	ch2.IconID = 99999999
@@ -148,9 +158,11 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	sess2.ClientsByID[2] = alice2
 	sess2.Tree[0].Clients[1] = alice2
 	sess2.TreeGen++
+	st2.Bump()
 	fallbackTester := ui.NewTester(func() {
 		ChannelTreePane(st2)
 	}, 320, 640)
+	defer fallbackTester.Close()
 	fallbackTester.Frame()
 	if _, found := fallbackTester.AccessByRole(ui.RoleImage, "服务器图标"); found {
 		t.Fatal("expected built-in icon ID 300 to fall back without custom image")
@@ -164,6 +176,7 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	// Group with IconID 0 falls back to concise text badge ("Admin").
 	sg2.IconID = 0
 	sess2.ServerGroups[6] = sg2
+	st2.Bump()
 	fallbackTester.Frame()
 	if !fallbackTester.HasText("Admin") {
 		t.Fatalf("expected fallback group badge text when group has no icon, texts=%v", fallbackTester.Texts())
@@ -182,6 +195,7 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ChannelTreePane(st)
 	}, 320, 640)
+	defer tester.Close()
 	for range 3 {
 		tester.Frame()
 	}
@@ -202,14 +216,14 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 		fy := fromRect.Y + fromRect.H/2
 		tx := toRect.X + toRect.W/2
 		ty := toRect.Y + toRect.H/2 + yOffset
-		tester.Press(fx, fy)
-		tester.Move(fx+6, fy)
+		tester.Press(ui.Point{X: fx, Y: fy}, 0)
+		tester.MoveTo(ui.Point{X: fx + 6, Y: fy})
 		tester.Frame()
-		tester.Move(tx, ty)
+		tester.MoveTo(ui.Point{X: tx, Y: ty})
 		tester.Frame()
-		tester.Move(tx, ty)
+		tester.MoveTo(ui.Point{X: tx, Y: ty})
 		tester.Frame()
-		tester.Release(tx, ty)
+		tester.Release(ui.Point{X: tx, Y: ty})
 		tester.Frame()
 	}
 
@@ -263,9 +277,11 @@ func TestChannelMenuAndMoveChannelModalUI(t *testing.T) {
 	}
 
 	st.OpenMoveChannelModal(ch)
+	st.Bump()
 	tester := ui.NewTester(func() {
 		Modals(st)
 	}, 640, 640)
+	defer tester.Close()
 	tester.Frame()
 	for _, want := range []string{"移动与排序频道 · " + ch.Name, "目标上级频道", "同级排序位置", "确认移动"} {
 		if !tester.HasText(want) {
