@@ -4,6 +4,7 @@ package views
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -115,6 +116,10 @@ func TestHotkeyRecording(t *testing.T) {
 		}
 		begin(t, hk.PushToTalk, "ptt")
 		view.Key(0, ui.KeyBackslash)
+		if err := view.Click("悄悄话设置"); err != nil {
+			t.Fatalf("expand whisper section: %v", err)
+		}
+		advanceFrames(view, 300*time.Millisecond)
 		begin(t, "设置快捷键", "whisper")
 		view.Key(0, ui.KeyEnter)
 		if hk.PushToTalk != "\\" || hk.Whisper != "Enter" {

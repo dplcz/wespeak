@@ -41,13 +41,27 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 				t.Fatal("orphaned title on unsupported platform")
 			}
 		}
+		expandProcessing := func() {
+			t.Helper()
+			if secBox, ok := view.Find("声音处理"); ok && secBox.Y+secBox.H >= height {
+				view.Scroll(float32(width)/2, height/2, 0, secBox.Y-height/2)
+				view.Frame()
+			}
+			if err := view.Click("声音处理"); err != nil {
+				t.Fatalf("width %d: expand 声音处理: %v", width, err)
+			}
+			advanceFrames(view, 300*time.Millisecond)
+		}
 		if !st.Voice.EchoCancellationSupported {
+			hide()
+			expandProcessing()
 			hide()
 			return
 		}
 		if st.Voice.EchoCancellation != before || st.Settings.Audio.EchoCancellation != before {
 			t.Fatalf("width %d: expected %v after bootstrap", width, before)
 		}
+		expandProcessing()
 		box, ok := view.Find(label)
 		if !ok {
 			t.Fatal("missing switch")

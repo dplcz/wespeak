@@ -98,6 +98,7 @@ type Client struct {
 	banListMu   sync.Mutex
 
 	directory         directoryCollector
+	ops               opsCollector
 	pendingOffline    *offlineRead                                // protected by mu
 	rawWhisperHandler func(pkt transport.IncomingVoicePacket) bool // protected by mu
 	vlan              vlanState                                   // protected by mu; zero-sized stub on mobile
@@ -490,6 +491,7 @@ func (c *Client) disconnect(reasonMsg string, fast bool) error {
 	c.mu.Unlock()
 
 	c.failAllNotifyWaiters()
+	c.failPendingOps()
 	c.notifyVLANDisconnected()
 
 	var err error
@@ -552,6 +554,7 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 
 	c.failAllNotifyWaiters()
+	c.failPendingOps()
 	c.notifyVLANDisconnected()
 
 	if c.voice != nil {
@@ -643,6 +646,9 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 		return
 	case *protocol.OfflineMessageList, *protocol.OfflineMessage:
 		c.collectOffline(gen, msgs)
+		return
+	case *protocol.ComplainList, *protocol.ServerTempPasswordList, *protocol.ServerLog:
+		c.collectOps(gen, msgs)
 		return
 	case *protocol.TokenAdd:
 		c.notifyMu.Lock()

@@ -83,14 +83,38 @@ func (s *AppStore) ClientAvatar(id uint16, uid string) *ui.Bitmap {
 		return nil
 	}
 	cache.loading[key] = true
+	configDir := s.cacheConfigDir()
+	diskKey, hasDiskKey := avatarDiskKey(cl.AvatarHash)
 	req := service.GetAvatarReq{SessionID: sess.SessionID, ClientID: id, UID: uid, Hash: cl.AvatarHash}
 	go func() {
-		ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
-		defer cancel()
-		avatar, err := s.App.Connection.GetAvatar(ctx, req)
 		var bitmap *ui.Bitmap
-		if err == nil {
-			bitmap, _ = ui.DecodeBitmap(avatar.PNG)
+		var dc *diskCache
+		if hasDiskKey && configDir != "" {
+			dc = newAvatarDiskCache(configDir)
+			if cached, ok := dc.get(diskKey); ok {
+				if bmp, valid := decodeCachedPNG(cached, avatarCachedMaxDim); valid {
+					bitmap = bmp
+				} else {
+					dc.remove(diskKey)
+				}
+			}
+		}
+		if bitmap == nil {
+			if cache.ctx.Err() != nil {
+				s.DispatchUI(func() {
+					delete(cache.loading, key)
+				})
+				return
+			}
+			ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
+			avatar, err := s.App.Connection.GetAvatar(ctx, req)
+			cancel()
+			if err == nil {
+				bitmap, _ = ui.DecodeBitmap(avatar.PNG)
+				if bitmap != nil && dc != nil && cache.ctx.Err() == nil {
+					_ = dc.put(diskKey, avatar.PNG)
+				}
+			}
 		}
 		s.DispatchUI(func() {
 			delete(cache.loading, key)
@@ -195,6 +219,7 @@ func (s *AppStore) UploadAvatar() {
 	sess := s.Session()
 	cache := sess.avatarCache()
 	cache.uploading, d.Error = true, ""
+	configDir := s.cacheConfigDir()
 	req := service.UploadAvatarReq{SessionID: d.sessionID, UID: d.uid, PNG: d.data}
 	preview := d.Preview
 	me, _ := s.OwnClient()
@@ -202,6 +227,11 @@ func (s *AppStore) UploadAvatar() {
 		ctx, cancel := context.WithTimeout(cache.ctx, 15*time.Second)
 		defer cancel()
 		avatar, err := s.App.Connection.UploadAvatar(ctx, req)
+		if err == nil && configDir != "" && cache.ctx.Err() == nil {
+			if diskKey, ok := avatarDiskKey(avatar.Hash); ok {
+				_ = newAvatarDiskCache(configDir).put(diskKey, req.PNG)
+			}
+		}
 		s.DispatchUI(func() {
 			cache.uploading = false
 			if sess.avatars != cache || sess.State != service.ConnectionStateConnected {

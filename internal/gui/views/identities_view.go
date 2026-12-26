@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"ts3client/internal/gui/components"
 	"ts3client/internal/gui/store"
 	"ts3client/internal/gui/theme"
 	"ts3client/service"
@@ -177,8 +179,20 @@ func renderIdentityListCard(c *ui.Context, st *store.AppStore, p *theme.Palette,
 }
 
 func renderIdentityDetailCards(c *ui.Context, st *store.AppStore, p *theme.Palette, sel service.IdentityDTO, phone bool) {
-	// Basic attributes card
-	settingsCard(c, p, "身份属性", func() {
+	// Basic attributes card with unsaved-modification feedback
+	dirty := strings.TrimSpace(st.IdentityEditName) != strings.TrimSpace(sel.Name) ||
+		strings.TrimSpace(st.IdentityEditNick) != strings.TrimSpace(sel.DefaultNickname)
+	formKey := store.IdentityFormKey(sel.ID)
+	card := components.ApplyUnsavedBorder(
+		ui.Column(c).Padding(18, 20).Gap(12).Radius(12).Background(p.Surface),
+		p, dirty, c.Now(),
+	)
+	card.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "身份属性").FontSize(14.5).Bold().TextColor(p.Text).Grow(1).MinWidth(0)
+			components.UnsavedStatusPill(c, st, formKey, dirty)
+		})
+		components.UnsavedAccentBar(c, st, formKey, dirty)
 		cols := 2
 		if phone {
 			cols = 1
