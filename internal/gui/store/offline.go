@@ -6,20 +6,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"ts3client/internal/gui/theme"
 	"ts3client/service"
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // Each opening has a distinct state pointer. Closing or replacing the inbox
 // detaches late completions and drops the draft and the open message body.
 type OfflineInbox struct {
 	Open, Busy, Compose, ConfirmDelete bool
 	Error                              string
 	Messages                           []service.OfflineMessageHeader
-	List                               ui.ListState
+	List                               ListScrollState
 	Item                               service.OfflineMessageDTO
 	Draft                              service.SendOfflineMessageReq
 }
@@ -55,6 +52,7 @@ func (s *AppStore) OpenOfflineInbox() {
 		return
 	}
 	s.Session().Inbox = &OfflineInbox{Open: true}
+	s.Bump()
 	s.RefreshOfflineInbox()
 }
 
@@ -73,6 +71,7 @@ func (s *AppStore) ComposeOfflineMessage(uid string) {
 	m.Compose = true
 	m.Error = ""
 	m.Draft = service.SendOfflineMessageReq{TargetUID: uid}
+	s.Bump()
 }
 
 func (s *AppStore) BackOfflineInbox() {
@@ -95,6 +94,7 @@ func (s *AppStore) BackOfflineInbox() {
 	default:
 		sess.Inbox = nil
 	}
+	s.Bump()
 }
 
 func inboxRequest[T any](s *AppStore, work func(context.Context, string) (T, error), done func(*OfflineInbox, T)) {
@@ -104,6 +104,7 @@ func inboxRequest[T any](s *AppStore, work func(context.Context, string) (T, err
 		return
 	}
 	m.Busy, m.Error = true, ""
+	s.Bump()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -150,6 +151,7 @@ func (s *AppStore) SendOfflineMessage() {
 	draft.TargetUID = strings.TrimSpace(draft.TargetUID)
 	if draft.TargetUID == "" || strings.TrimSpace(draft.Subject) == "" || strings.TrimSpace(draft.Message) == "" {
 		m.Error = "请填写收件人 UID、主题和正文"
+		s.Bump()
 		return
 	}
 	sess := s.Session()

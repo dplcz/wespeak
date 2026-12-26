@@ -71,7 +71,24 @@ type ChatMessage struct {
 	TargetMode string
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+// ListScrollState holds v1.0 scroll-follow intent for a virtualized ui.List.
+// In mygo v1.0, row keys, selection, AtEnd(), and ScrollToEnd() live on the retained
+// *ui.ListElement returned by ui.List; callers bind FollowEnd via list.FollowEnd()
+// and watch ScrollToEndSeq to trigger list.ScrollToEnd().
+type ListScrollState struct {
+	FollowEnd      bool
+	ScrollToEndSeq uint64
+}
+
+// RequestScrollToEnd sets FollowEnd and increments ScrollToEndSeq so a bound ui.List scrolls to its end.
+func (l *ListScrollState) RequestScrollToEnd() {
+	if l == nil {
+		return
+	}
+	l.FollowEnd = true
+	l.ScrollToEndSeq++
+}
+
 // ChatTab represents one tab (channel, server, or private message conversation).
 type ChatTab struct {
 	ID           string // "channel" | "server" | "pm:<uid-or-id>"
@@ -86,7 +103,7 @@ type ChatTab struct {
 	Draft        string
 	SentHistory  []string
 	SentRevision uint64
-	ListState    ui.ListState
+	ListState    ListScrollState
 }
 
 // RecordSentMessage appends msg to this tab's sent history, skipping consecutive
@@ -134,8 +151,6 @@ type TalkerState struct {
 	Whispering bool
 }
 
-// TODO(mygo 1.0): ui.OutlineState is gone: ui.Tree and ui.OutlineTable take the items, a key and their children; what is open is .Expanded(set), a *ui.Set of keys
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // SessionState holds all live state for one TS3 server session (bucketed by sessionId for M7 multi-server tabs).
 type SessionState struct {
 	SessionID        string
@@ -176,9 +191,9 @@ type SessionState struct {
 
 	// Channel tree UI state
 	ChannelFilter     string
-	TreeOutline       ui.OutlineState[string]
+	TreeOutline       *ui.Set[string]
 	TreeSelectedRow   int
-	FilterOutline     ui.OutlineState[string]
+	FilterOutline     *ui.Set[string]
 	FilterSelectedRow int
 	FilterGen         uint64
 	LastFilterQuery   string
@@ -200,7 +215,7 @@ type SessionState struct {
 	ActiveChatTabID  string
 	ShowActivityFeed bool
 	ActivityFeed     []ActivityEntry
-	ActivityList     ui.ListState
+	ActivityList     ListScrollState
 	Composing        map[uint16]time.Time
 
 	// Right contextual inspector & context menu state
@@ -255,6 +270,8 @@ func NewSessionState() *SessionState {
 		ServerGroups:       make(map[uint64]service.ServerGroupDTO),
 		ChannelGroups:      make(map[uint64]service.ChannelGroupDTO),
 		Talkers:            make(map[uint16]TalkerState),
+		TreeOutline:        ui.NewSet[string](),
+		FilterOutline:      ui.NewSet[string](),
 		TreeCollapsed:      make(map[uint64]bool),
 		TreeSelectedRow:    -1,
 		FilterSelectedRow:  -1,
@@ -599,8 +616,14 @@ type AppStore struct {
 	VLAN           VLANUIState
 	vlanPollCancel context.CancelFunc
 
-	// Isolated 20Hz audio level slot (written lock-free by EventBridge)
-	audioLevel atomic.Pointer[service.AudioLevelDTO]
+	// Isolated 20Hz audio level slot (written lock-free by EventBridge).
+	// AudioLevelSeq notifies only audio meter repaint effects without bumping Revision.
+	audioLevel    atomic.Pointer[service.AudioLevelDTO]
+	AudioLevelSeq *ui.Signal[uint64]
+
+	// Revision notifies retained UI bindings of main-thread AppStore state mutations.
+	// Never bump from background goroutines, owned scopes, or 20Hz audio level updates.
+	Revision *ui.Signal[uint64]
 
 	// Bookmarks & Identities
 	Bookmarks          []service.BookmarkDTO
@@ -615,7 +638,7 @@ type AppStore struct {
 	Mining             MiningState
 
 	// Overlays, modals, popovers, command palette
-	Palette               command.State
+	Palette               *command.State
 	QuickConnect          QuickConnectForm
 	QuickConnectModalOpen bool
 	BookmarkModal         BookmarkModalState
@@ -717,6 +740,8 @@ func NewAppStore(app *service.App) *AppStore {
 		Sessions:          make(map[string]*SessionState),
 		ClosedSessions:    make(map[string]bool),
 		DefaultSession:    defSess,
+		AudioLevelSeq:     ui.NewSignal[uint64](0),
+		Revision:          ui.NewSignal[uint64](0),
 		IdentityTargetLvl: 18,
 		UpdateMirrorInput: prefs.UpdateMirrorPrefix,
 		debouncers:        make(map[string]*time.Timer),
@@ -741,6 +766,7 @@ func NewAppStore(app *service.App) *AppStore {
 	zero := service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
 	s.audioLevel.Store(&zero)
 	s.ConfiguredLaunchDir = LoadLaunchConfig().ConfigDir
+	s.Palette = command.NewState()
 	s.Palette.Label = "快捷命令"
 	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
 	s.Palette.EmptyText = "没有找到匹配项"
@@ -761,8 +787,12 @@ func (s *AppStore) SetWindowVisible(visible bool) {
 			s.SetWhisperActive(false)
 		}
 	}
+	changed := s.WindowVisible != visible
 	s.WindowVisible = visible
 	s.windowVisible.Store(visible)
+	if changed {
+		s.Bump()
+	}
 }
 
 func (s *AppStore) HoldKeyStatus(action, raw string) (string, bool) {
@@ -781,16 +811,55 @@ func (s *AppStore) IsWindowVisible() bool {
 	return s.windowVisible.Load()
 }
 
-// DispatchUI executes fn on the UI thread (or immediately if Dispatch is unset, e.g. in unit tests).
+// Bump notifies retained UI bindings that AppStore state changed.
+// Must run on the UI thread (outside view bodies, memos, effects, and 20Hz audio level paths).
+func (s *AppStore) Bump() {
+	if s == nil || s.Revision == nil {
+		return
+	}
+	s.Revision.Set(s.Revision.Peek() + 1)
+}
+
+// BumpAudioLevel notifies audio meter repaint effects that the lock-free AudioLevel snapshot changed,
+// without bumping Revision or waking unrelated UI bindings. Must run on the UI thread.
+func (s *AppStore) BumpAudioLevel() {
+	if s == nil || s.AudioLevelSeq == nil {
+		return
+	}
+	s.AudioLevelSeq.Set(s.AudioLevelSeq.Peek() + 1)
+}
+
+// DispatchAudioLevel schedules BumpAudioLevel on the UI thread without bumping Revision.
+// Safe to call from background goroutines; no-op when Dispatch is unset.
+func (s *AppStore) DispatchAudioLevel() {
+	if s == nil || s.Dispatch == nil {
+		return
+	}
+	s.Dispatch(s.BumpAudioLevel)
+}
+
+// DispatchUI executes fn on the UI thread (or immediately if Dispatch is unset, e.g. in unit tests),
+// then bumps Revision once if fn did not already bump it.
+// Never call DispatchUI for 20Hz audio level updates; use DispatchAudioLevel instead.
 func (s *AppStore) DispatchUI(fn func()) {
 	if fn == nil {
 		return
 	}
+	run := func() {
+		var before uint64
+		if s.Revision != nil {
+			before = s.Revision.Peek()
+		}
+		fn()
+		if s.Revision != nil && s.Revision.Peek() == before {
+			s.Bump()
+		}
+	}
 	if s.Dispatch != nil {
-		s.Dispatch(fn)
+		s.Dispatch(run)
 		return
 	}
-	fn()
+	run()
 }
 
 // IsSessionClosed reports whether sessionID has already been closed by the user or replaced,
@@ -1065,9 +1134,10 @@ func (s *AppStore) AudioLevel() service.AudioLevelDTO {
 	return service.AudioLevelDTO{RMSDB: -120, PeakDB: -120, NoiseFloorDB: -65, DynamicThresholdDB: -45}
 }
 
-// PushToast enqueues a user-facing toast message to be shown on the next frame.
+// PushToast enqueues a user-facing toast message to be drained by the root view.
 func (s *AppStore) PushToast(n ToastNotice) {
 	s.PendingToasts = append(s.PendingToasts, n)
+	s.Bump()
 }
 
 // PushErrorToast converts an error via theme.FriendlyError and shows a toast.
@@ -1192,6 +1262,7 @@ func (s *AppStore) Navigate(p Page) {
 	} else if p == PageIdentities {
 		s.RefreshIdentities()
 	}
+	s.Bump()
 }
 
 // TotalUnreadMessages returns unread chat messages across all tabs of the active session.
@@ -1436,12 +1507,22 @@ func (s *AppStore) applySessionSnapshot(sess *SessionState, snap service.Channel
 	}
 }
 
+func (sess *SessionState) ensureOutlineSets() {
+	if sess.TreeOutline == nil {
+		sess.TreeOutline = ui.NewSet[string]()
+	}
+	if sess.FilterOutline == nil {
+		sess.FilterOutline = ui.NewSet[string]()
+	}
+}
+
 // ApplySnapshot replaces the session's channel/client/group snapshot atomically.
 func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
 	// A manual refresh can complete after the stop event for the same member.
 	if snap.Revision != 0 && snap.Revision < sess.Revision {
 		return
 	}
+	sess.ensureOutlineSets()
 	sess.SessionID = snap.SessionID
 	sess.Revision = snap.Revision
 	sess.Talkers = make(map[uint16]TalkerState)
@@ -1460,7 +1541,7 @@ func (sess *SessionState) ApplySnapshot(snap service.ChannelTreeSnapshotDTO) {
 		for _, n := range nodes {
 			sess.ChannelsByID[n.Channel.ID] = n.Channel
 			if !sess.TreeInitialized {
-				sess.TreeOutline.Open.Add(fmt.Sprintf("ch:%d", n.Channel.ID))
+				sess.TreeOutline.Add(fmt.Sprintf("ch:%d", n.Channel.ID))
 			}
 			if len(n.Clients) > 0 {
 				cls := make([]service.ClientDTO, len(n.Clients))

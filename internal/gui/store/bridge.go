@@ -216,7 +216,7 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 						hasLastRepaintLevel = true
 						lastRepaintLevel = payload.Level
 						lastRepaintAt = now
-						b.store.DispatchUI(func() {})
+						b.store.DispatchAudioLevel()
 					}
 				}
 				continue
@@ -508,7 +508,8 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 		}
 		sess := s.SessionByID(p.SessionID)
 		sess.ChannelsByID[p.Channel.ID] = p.Channel
-		sess.TreeOutline.Open.Add(fmt.Sprintf("ch:%d", p.Channel.ID))
+		sess.ensureOutlineSets()
+		sess.TreeOutline.Add(fmt.Sprintf("ch:%d", p.Channel.ID))
 		if !p.FromInitialList {
 			s.AppendActivity(sess, "channel", fmt.Sprintf("新建频道「%s」", p.Channel.Name))
 		}
