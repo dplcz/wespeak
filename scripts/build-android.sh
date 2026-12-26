@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the WeSpeak Android package via mygo v0.11.1.
+# Build the WeSpeak Android package via mygo v1.0.0-beta.16.
 # Usage: sh scripts/build-android.sh [arm64|arm|amd64]
 set -eu
 cd "$(dirname "$0")/.."
@@ -11,8 +11,8 @@ case "$arch" in
 esac
 
 if ! command -v mygo >/dev/null 2>&1; then
-    echo "Installing mygo CLI (v0.11.1)..." >&2
-    go install github.com/egoist/mygo/cmd/mygo@v0.11.1
+    echo "Installing mygo CLI (v1.0.0-beta.16)..." >&2
+    go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16
     gobin=$(go env GOBIN)
     if [ -z "$gobin" ]; then
         gobin="$(go env GOPATH)/bin"

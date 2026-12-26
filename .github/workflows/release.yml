@@ -121,8 +121,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "go version -m failed for $outExe"
           }
-          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,embed_wintun\s*$') {
-            throw "Built release binary missing experimental_vlan,embed_wintun build tags:`n$meta"
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,embed_wintun,mygo_nowebview\s*$') {
+            throw "Built release binary missing experimental_vlan,embed_wintun,mygo_nowebview build tags:`n$meta"
           }
           if ($meta -notmatch '(?m)^\s*build\s+CGO_ENABLED=0\s*$') {
             throw "Built release binary is not CGO_ENABLED=0:`n$meta"
@@ -196,6 +196,7 @@ jobs:
         run: |
           mkdir -p release
           sh scripts/build-macos.sh arm64
+          go version -m dist/WeSpeak.app/Contents/MacOS/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
           ditto -c -k --sequesterRsrc --keepParent dist/WeSpeak.app "release/WeSpeak-${VERSION}-macos-arm64.zip"
 
       - name: Upload macOS artifact
@@ -228,6 +229,7 @@ jobs:
         run: |
           mkdir -p release
           sh scripts/build-linux.sh amd64
+          go version -m dist/linux-amd64/bin/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
           cp dist/WeSpeak-linux-amd64.tar.gz "release/WeSpeak-${VERSION}-linux-amd64.tar.gz"
 
       - name: Upload Linux artifact
@@ -293,7 +295,7 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
 
-      - name: Build Android APK (mygo v0.11.1)
+      - name: Build Android APK (mygo v1.0.0-beta.16)
         env:
           VERSION: ${{ github.ref_name }}
         run: sh scripts/build-android.sh arm64

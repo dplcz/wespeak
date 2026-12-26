@@ -5,7 +5,7 @@ Builds the experimental Windows desktop GUI binary with an embedded, officially 
 .DESCRIPTION
 Copies a local wintun.dll into the gitignored internal/vlan/embedded/ directory for build-time go:embed,
 verifies its PE architecture and Authenticode signature, pins its SHA-256 via -ldflags, builds with
-CGO_ENABLED=0 and -tags "experimental_vlan,embed_wintun", and removes the staged copy afterwards.
+CGO_ENABLED=0 and -tags "experimental_vlan,embed_wintun,mygo_nowebview", and removes the staged copy afterwards.
 Does NOT download wintun.dll and does NOT commit any binary into Git.
 #>
 param(
@@ -71,7 +71,7 @@ try {
     }
 
     $ldflags = "-H windowsgui -X ts3client/internal/vlan.embeddedWintunSHA256=$sha"
-    & $GoExe build -tags "experimental_vlan,embed_wintun" -ldflags $ldflags -o $Output ./cmd/ts3gui
+    & $GoExe build -tags "experimental_vlan,embed_wintun,mygo_nowebview" -ldflags $ldflags -o $Output ./cmd/ts3gui
     if ($LASTEXITCODE -ne 0) {
         throw "go build failed with exit code $LASTEXITCODE"
     }

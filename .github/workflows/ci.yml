@@ -44,13 +44,15 @@ jobs:
       - name: Check native bindings without requesting microphone access
         run: |
           go vet ./voice/... ./cmd/ts3gui/... ./internal/gui/...
+          go vet -tags mygo_nowebview ./cmd/ts3gui/... ./internal/gui/...
           go test -count=1 -v ./voice/... ./cmd/ts3gui/... ./internal/gui/...
           go test -c -tags=live -o "$RUNNER_TEMP/audio.test" ./voice/audio
       - name: Build CLI and verify local app signing
         run: |
           go build -o "$RUNNER_TEMP/ts3cli" ./cmd/ts3cli
           sh scripts/build-macos.sh
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/ts3gui
+          go version -m dist/WeSpeak.app/Contents/MacOS/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -tags mygo_nowebview -o /dev/null ./cmd/ts3gui
       - name: Verify Core Audio on virtual loopback device (BlackHole)
         shell: bash
         env:
@@ -121,6 +123,9 @@ jobs:
       - name: Run go vet (experimental VLAN)
         run: go vet -tags experimental_vlan ./...
 
+      - name: Run mygo vet (native UI checks)
+        run: go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 vet .
+
       - name: Run all tests
         run: go test -count=1 ./...
 
@@ -132,7 +137,17 @@ jobs:
 
       - name: Verify Windows GUI build (default)
         shell: pwsh
-        run: .\scripts\build-windows.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outExe = "dist\WeSpeak.exe"
+          .\scripts\build-windows.ps1 -Output $outExe
+          $meta = (go version -m $outExe | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "go version -m failed for $outExe"
+          }
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=mygo_nowebview\s*$') {
+            throw "Built default binary missing mygo_nowebview build tag:`n$meta"
+          }
 
       - name: Verify Windows GUI build (experimental VLAN)
         shell: pwsh
@@ -144,8 +159,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "go version -m failed for $outExe"
           }
-          if ($meta -notmatch '-tags=.*experimental_vlan') {
-            throw "Built VLAN binary missing experimental_vlan build tag:`n$meta"
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,mygo_nowebview\s*$') {
+            throw "Built VLAN binary missing experimental_vlan,mygo_nowebview build tags:`n$meta"
           }
 
   linux-core-test:
@@ -227,12 +242,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libxcb-xinput0 \
-            libgtk-3-0t64 libayatana-appindicator3-1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgtk-4-1 libvulkan1 mesa-vulkan-drivers \
             dbus-x11 dbus-daemon pipewire pipewire-pulse wireplumber pulseaudio-utils desktop-file-utils
       - name: Build GUI and run headless tests
         run: |
           go vet ./cmd/ts3gui/... ./internal/gui/...
+          go vet -tags mygo_nowebview ./cmd/ts3gui/... ./internal/gui/...
           sh scripts/build-linux.sh
+          go version -m dist/linux-amd64/bin/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
           xvfb-run -a env WESPEAK_UPDATE_ARCHIVE="$PWD/dist/WeSpeak-linux-amd64.tar.gz" go test -count=1 -v -run '^TestPackagedDesktopUpdate$' ./service
           tar -xzf dist/WeSpeak-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           desktop-file-validate "$RUNNER_TEMP/share/applications/WeSpeak.desktop"
@@ -343,7 +360,7 @@ jobs:
         run: |
           host_bin="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
           CC="$host_bin/aarch64-linux-android26-clang" go vet ./voice/audio/... ./internal/androidvoice/...
-      - name: Build Android APK (mygo v0.11.1)
+      - name: Build Android APK (mygo v1.0.0-beta.16)
         run: sh scripts/build-android.sh arm64
       - name: Verify Android package signing with a disposable test key
         run: |
