@@ -14,389 +14,471 @@ import (
 	"ts3client/service"
 )
 
-func renderExperimentalVLANCard(acc ui.AccordionParts, st *store.AppStore, p *theme.Palette) {
-	v := &st.VLAN
-	status := v.Status
-
+func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *theme.Palette) {
 	// Risk confirmation dialog before first enable or enabling _vlan auto mode.
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if v.RiskDialogOpen {
-		title := "开启实验性虚拟局域网？"
-		msg := "此功能仅供 2–4 人自建可控服务器进行轻量联机测试，请勿在第三方公共服务器使用。\n\n" +
-			"• 开关仅对本机生效，不会保存到服务器；同频道成员需各自开启。\n" +
-			"• 虚拟网卡需要管理员权限与官方签名的 wintun.dll，不会自动联网下载。\n" +
-			"• 大包高吞吐模式默认关闭，仅用于自建服对比测试。\n\n是否已知晓上述风险并继续？"
-		// TODO(mygo 1.0): ui.AlertDialogWith takes a signal in 1.0, not a pointer: keep v.RiskDialogOpen in a *ui.Signal and pass it
-		// TODO(mygo 1.0): ui.AlertDialogWith is gone: ui.AlertDialog(open, title, message, ui.AlertButton{Label: …, Destructive: true, OnClick: …})
-		choice := ui.AlertDialogWith(&v.RiskDialogOpen, title, msg,
-			ui.AlertButton{Label: "取消"},
-			ui.AlertButton{Label: "我已知晓并继续"},
-		)
-		if choice == 1 {
-			st.ConfirmVLANRisk()
-		} else if choice == 0 {
+	riskOpenSig := ui.NewSignal(st.VLAN.RiskDialogOpen)
+	syncSignal(st, riskOpenSig, func() bool { return st.VLAN.RiskDialogOpen })
+	ui.Watch(riskOpenSig.Get, func(open, prev bool) {
+		if prev && !open && st.VLAN.RiskDialogOpen {
 			st.CancelVLANRisk()
+			st.Bump()
+		}
+	})
+	title := "开启实验性虚拟局域网？"
+	msg := "此功能仅供 2–4 人自建可控服务器进行轻量联机测试，请勿在第三方公共服务器使用。\n\n" +
+		"• 开关仅对本机生效，不会保存到服务器；同频道成员需各自开启。\n" +
+		"• 虚拟网卡需要管理员权限与官方签名的 wintun.dll，不会自动联网下载。\n" +
+		"• 大包高吞吐模式默认关闭，仅用于自建服对比测试。\n\n是否已知晓上述风险并继续？"
+	ui.AlertDialog(riskOpenSig, title, msg,
+		ui.AlertButton{Label: "取消", OnClick: func() {
+			st.CancelVLANRisk()
+			st.Bump()
+		}},
+		ui.AlertButton{Label: "我已知晓并继续", OnClick: func() {
+			st.ConfirmVLANRisk()
+			st.Bump()
+		}},
+	)
+
+	expandedSig := ui.NewSignal(st.VLAN.Expanded)
+	syncSignal(st, expandedSig, func() bool { return st.VLAN.Expanded })
+	ui.Watch(expandedSig.Get, func(open, _ bool) {
+		if open != st.VLAN.Expanded {
+			st.VLAN.Expanded = open
+			st.Bump()
+		}
+	})
+
+	badgeFn := func() (string, s.Color, s.Color) {
+		p := pal(st)
+		status := st.VLAN.Status
+		switch {
+		case !status.Supported:
+			return "不支持", p.TextMuted, p.Elevated
+		case status.Enabled && status.TUN.Running:
+			return fmt.Sprintf("已连接 · %d 人", len(status.Peers)), p.Talking, p.TalkingSoft
+		case status.Enabled:
+			return fmt.Sprintf("已开启 · %d 人", len(status.Peers)), p.Accent, p.AccentSoft
+		default:
+			return "未开启", p.TextMuted, p.Elevated
 		}
 	}
 
-	badgeText := "未开启"
-	badgeCol := p.TextMuted
-	badgeBG := p.Elevated
-	switch {
-	case !status.Supported:
-		badgeText = "不支持"
-	case status.Enabled && status.TUN.Running:
-		badgeText = fmt.Sprintf("已连接 · %d 人", len(status.Peers))
-		badgeCol = p.Talking
-		badgeBG = p.TalkingSoft
-	case status.Enabled:
-		badgeText = fmt.Sprintf("已开启 · %d 人", len(status.Peers))
-		badgeCol = p.Accent
-		badgeBG = p.AccentSoft
-	}
-
-	audioCollapsibleCard(acc, p, st.PhoneMode, "实验性虚拟局域网",
-		"仅用于 2–4 人自建可控服务器轻量联机，默认关闭。",
-		badgeText, badgeCol, badgeBG, &v.Expanded, func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if !status.Supported {
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	audioCollapsibleCard(acc, st, "实验性虚拟局域网",
+		func() string { return "仅用于 2–4 人自建可控服务器轻量联机，默认关闭。" },
+		badgeFn,
+		expandedSig,
+		func() {
+			ui.Show(revBool(st, func() bool { return !st.VLAN.Status.Supported }), func() {
 				ui.Text("当前平台不支持实验性虚拟局域网。").
-					Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
-				return
-			}
+					Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			}, func() {
+				// Local-only toggle + _vlan channel condition (both must hold)
+				prefSwitchRow(st,
+					"启用虚拟局域网",
+					"仅当此开关开启且所在频道名称以 _vlan 结尾时才会运行；关闭此开关或离开该频道时立即停止。",
+					func() bool { return st.VLAN.Config.AutoEnableOnVLANChannel },
+					func(on bool) { st.SetVLANEnabled(on) },
+				)
 
-			// Local-only toggle + _vlan channel condition (both must hold)
-			localOn := v.Config.AutoEnableOnVLANChannel
-			prefSwitchRow(p,
-				"启用虚拟局域网",
-				"仅当此开关开启且所在频道名称以 _vlan 结尾时才会运行；关闭此开关或离开该频道时立即停止。",
-				&localOn,
-				func() { st.SetVLANEnabled(localOn) },
-			)
-
-			ui.Column().Style(s.Gap(6)).Children(func() {
-				localBadge := "本地开关：未开启"
-				localCol := p.TextMuted
-				localBG := p.Elevated
-				if v.Config.AutoEnableOnVLANChannel {
-					localBadge = "本地开关：已开启"
-					localCol = p.Talking
-					localBG = p.TalkingSoft
-				}
-				chBadge := "频道条件：未连接"
-				chCol := p.TextMuted
-				chBG := p.Elevated
-				if status.Connected && status.CurrentChannelName != "" {
-					if status.CurrentChannelIsVLAN {
-						chBadge = "频道条件：“" + status.CurrentChannelName + "”符合 _vlan"
-						chCol = p.Talking
-						chBG = p.TalkingSoft
-					} else {
-						chBadge = "频道条件：“" + status.CurrentChannelName + "”不以 _vlan 结尾"
+				ui.Column().Style(s.Gap(6)).Children(func() {
+					localBadge := func() (string, s.Color, s.Color) {
+						p := pal(st)
+						if st.VLAN.Config.AutoEnableOnVLANChannel {
+							return "本地开关：已开启", p.Talking, p.TalkingSoft
+						}
+						return "本地开关：未开启", p.TextMuted, p.Elevated
 					}
-				}
+					chBadge := func() (string, s.Color, s.Color) {
+						p := pal(st)
+						status := st.VLAN.Status
+						if status.Connected && status.CurrentChannelName != "" {
+							if status.CurrentChannelIsVLAN {
+								return "频道条件：“" + status.CurrentChannelName + "”符合 _vlan", p.Talking, p.TalkingSoft
+							}
+							return "频道条件：“" + status.CurrentChannelName + "”不以 _vlan 结尾", p.TextMuted, p.Elevated
+						}
+						return "频道条件：未连接", p.TextMuted, p.Elevated
+					}
+					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(func() string { txt, _, _ := localBadge(); return txt }).Style(
+							s.FontSize(11.5), s.FontWeight(500),
+							s.TextColor(func() s.Color { _, c, _ := localBadge(); return c }),
+							s.Padding(3, 10), s.Radius(999),
+							s.Background(func() s.Color { _, _, bg := localBadge(); return bg }),
+						)
+						ui.Text(func() string { txt, _, _ := chBadge(); return txt }).Style(
+							s.FontSize(11.5), s.FontWeight(500),
+							s.TextColor(func() s.Color { _, c, _ := chBadge(); return c }),
+							s.Padding(3, 10), s.Radius(999),
+							s.Background(func() s.Color { _, _, bg := chBadge(); return bg }),
+						)
+					})
+					ui.Text("此开关仅保存在本机，不会写入服务器；同频道好友需各自开启后才会互通。").
+						Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				})
+
+				// Runtime utility buttons (no manual enable/disable)
 				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(localCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .Background(localBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(localBadge).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(localCol), s.Padding(3, 10), s.Radius(999), s.Background(localBG))
-					// TODO(mygo 1.0): .TextColor(chCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .Background(chBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(chBadge).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(chCol), s.Padding(3, 10), s.Radius(999), s.Background(chBG))
-				})
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("此开关仅保存在本机，不会写入服务器；同频道好友需各自开启后才会互通。").
-					Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			})
-
-			// Runtime utility buttons (no manual enable/disable)
-			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if status.Enabled {
-					ui.Button("轮换密钥").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-						st.RekeyVLAN()
+					ui.Show(revBool(st, func() bool { return st.VLAN.Status.Enabled }), func() {
+						ui.Button("轮换密钥").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+							st.RekeyVLAN()
+							st.Bump()
+						})
 					})
-				}
-				ui.Button("刷新状态").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-					st.RefreshVLANStatus()
-				})
-			})
-
-			ui.Divider()
-
-			// Fixed optimal preset summary
-			bpsKB := v.Config.FixedBytesPerSec / 1024
-			if bpsKB <= 0 {
-				bpsKB = 200
-			}
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Textf("内置优化参数：传输单元 %d 字节 · %d 包/秒 · %d KB/秒 · 最多 %d 人",
-				maxInt(v.Config.FixedMTU, 1280), maxInt(v.Config.FixedPPS, 250), bpsKB, maxInt(v.Config.FixedMaxNodes, 4)).
-				Style(s.FontSize(12), s.TextColor(p.TextMuted))
-
-			// Opt-in high-throughput jumbo mode (default false)
-			jumboOn := v.Config.AllowJumbo
-			prefSwitchRow(p,
-				"高吞吐模式（仅限自建服对比测试）",
-				"默认关闭。开启后单包吞吐约翻倍，两端开关必须一致；常规语音与私聊保持不变。",
-				&jumboOn,
-				func() { st.SetVLANAllowJumbo(jumboOn) },
-			)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if v.Config.AllowJumbo {
-				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("提示：已开启高吞吐模式，仅限自建服对比测试，请确保同频道两端同时开启或关闭。").
-					Style(s.FontSize(12), s.TextColor(p.Danger), s.Padding(8, 12), s.Radius(8), s.Background(p.DangerSoft))
-			}
-
-			// Optional LAN-discovery broadcast port allowlist (default empty = deny all)
-			ui.Column().Style(s.Gap(6)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("局域网发现端口（可选，默认全部拒绝）").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Text))
-				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
-						// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep v.BroadcastPortsInput in a *ui.Signal and pass it
-						ui.TextInput(&v.BroadcastPortsInput).
-							Placeholder("留空拒绝全部广播，例如 4445,27015").
-							Style(s.Width(s.Percent(100)))
-					})
-					ui.Button("保存端口").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-						st.SaveVLANBroadcastPorts(v.BroadcastPortsInput)
+					ui.Button("刷新状态").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+						st.RefreshVLANStatus()
+						st.Bump()
 					})
 				})
-			})
 
-			ui.Divider()
-
-			// Windows L3 virtual network adapter section
-			renderVLANTUNSection(st, p)
-
-			// Warnings & feedback
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			for _, w := range status.Warnings {
-				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.WhisperSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(w).
-					Style(s.FontSize(12), s.TextColor(p.Danger), s.Padding(8, 12), s.Radius(8), s.Background(p.WhisperSoft))
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if msg := strings.TrimSpace(v.LastError); msg != "" {
-				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(msg).Style(s.FontSize(12), s.TextColor(p.Danger))
-			} else if msg := strings.TrimSpace(status.LastError); msg != "" {
-				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(msg).Style(s.FontSize(12), s.TextColor(p.Danger))
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if note := strings.TrimSpace(v.Notice); note != "" {
-				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(note).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-			} else if note := strings.TrimSpace(status.Notice); note != "" {
-				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(note).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-			}
-
-			// Active status & ordered peer list
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if status.Enabled || len(status.Peers) > 0 {
 				ui.Divider()
-				renderVLANPeerSummary(p, status)
-			}
-		})
+
+				// Fixed optimal preset summary
+				ui.Text(revStr(st, func() string {
+					cfg := st.VLAN.Config
+					bpsKB := cfg.FixedBytesPerSec / 1024
+					if bpsKB <= 0 {
+						bpsKB = 200
+					}
+					return fmt.Sprintf("内置优化参数：传输单元 %d 字节 · %d 包/秒 · %d KB/秒 · 最多 %d 人",
+						maxInt(cfg.FixedMTU, 1280), maxInt(cfg.FixedPPS, 250), bpsKB, maxInt(cfg.FixedMaxNodes, 4))
+				})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+
+				// Opt-in high-throughput jumbo mode (default false)
+				prefSwitchRow(st,
+					"高吞吐模式（仅限自建服对比测试）",
+					"默认关闭。开启后单包吞吐约翻倍，两端开关必须一致；常规语音与私聊保持不变。",
+					func() bool { return st.VLAN.Config.AllowJumbo },
+					func(on bool) { st.SetVLANAllowJumbo(on) },
+				)
+				ui.Show(revBool(st, func() bool { return st.VLAN.Config.AllowJumbo }), func() {
+					ui.Text("提示：已开启高吞吐模式，仅限自建服对比测试，请确保同频道两端同时开启或关闭。").
+						Style(
+							s.FontSize(12),
+							fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }),
+							s.Padding(8, 12), s.Radius(8),
+							bgColor(st, func(p *theme.Palette) s.Color { return p.DangerSoft }),
+						)
+				})
+
+				// Optional LAN-discovery broadcast port allowlist (default empty = deny all)
+				portsSig := ui.NewSignal(st.VLAN.BroadcastPortsInput)
+				syncSignal(st, portsSig, func() string { return st.VLAN.BroadcastPortsInput })
+				ui.Column().Style(s.Gap(6)).Children(func() {
+					ui.Text("局域网发现端口（可选，默认全部拒绝）").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
+							ui.TextInput(portsSig).
+								Placeholder("留空拒绝全部广播，例如 4445,27015").
+								OnChange(func() {
+									st.VLAN.BroadcastPortsInput = portsSig.Peek()
+									st.Bump()
+								}).
+								Style(s.Width(s.Percent(100)))
+						})
+						ui.Button("保存端口").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+							st.VLAN.BroadcastPortsInput = portsSig.Peek()
+							st.SaveVLANBroadcastPorts(st.VLAN.BroadcastPortsInput)
+							st.Bump()
+						})
+					})
+				})
+
+				ui.Divider()
+
+				// Windows L3 virtual network adapter section
+				renderVLANTUNSection(st)
+
+				// Warnings & feedback
+				warnings := ui.NewMemoFunc(func() []string {
+					if st.Revision != nil {
+						st.Revision.Get()
+					}
+					return st.VLAN.Status.Warnings
+				}, nil)
+				ui.For(warnings, func(w string) string { return w }, func(w string) {
+					ui.Text(w).Style(
+						s.FontSize(12),
+						fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }),
+						s.Padding(8, 12), s.Radius(8),
+						bgColor(st, func(p *theme.Palette) s.Color { return p.WhisperSoft }),
+					)
+				})
+
+				ui.Show(revBool(st, func() bool {
+					return strings.TrimSpace(st.VLAN.LastError) != "" || strings.TrimSpace(st.VLAN.Status.LastError) != ""
+				}), func() {
+					ui.Text(revStr(st, func() string {
+						if msg := strings.TrimSpace(st.VLAN.LastError); msg != "" {
+							return msg
+						}
+						return strings.TrimSpace(st.VLAN.Status.LastError)
+					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
+				})
+
+				ui.Show(revBool(st, func() bool {
+					return strings.TrimSpace(st.VLAN.Notice) != "" || strings.TrimSpace(st.VLAN.Status.Notice) != ""
+				}), func() {
+					ui.Text(revStr(st, func() string {
+						if note := strings.TrimSpace(st.VLAN.Notice); note != "" {
+							return note
+						}
+						return strings.TrimSpace(st.VLAN.Status.Notice)
+					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+				})
+
+				// Active status & ordered peer list
+				ui.Show(revBool(st, func() bool {
+					return st.VLAN.Status.Enabled || len(st.VLAN.Status.Peers) > 0
+				}), func() {
+					ui.Divider()
+					renderVLANPeerSummary(st)
+				})
+			})
+		},
+	)
 }
 
-func renderVLANTUNSection(st *store.AppStore, p *theme.Palette) {
-	v := &st.VLAN
-	status := v.Status
-
+func renderVLANTUNSection(st *store.AppStore) {
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Text("虚拟网卡").Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(p.Text))
+		ui.Text("虚拟网卡").Style(s.FontSize(13.5), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if !status.TUNSupported {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Show(revBool(st, func() bool { return !st.VLAN.Status.TUNSupported }), func() {
 			ui.Text("当前构建未包含 Windows 虚拟网卡驱动支持，请使用带实验构建标签的桌面版本。").
-				Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			return
-		}
-
-		elevText := "管理员权限：未提权"
-		elevCol := p.Danger
-		elevBG := p.DangerSoft
-		if status.TUNElevated {
-			elevText = "管理员权限：已就绪"
-			elevCol = p.Talking
-			elevBG = p.TalkingSoft
-		}
-		srcText := "外部 wintun.dll"
-		if status.TUNEmbedded {
-			srcText = "已内置驱动"
-		}
-		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): .TextColor(elevCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(elevBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(elevText).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(elevCol), s.Padding(3, 10), s.Radius(999), s.Background(elevBG))
-			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(srcText).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(p.TextSecondary), s.Padding(3, 10), s.Radius(999), s.Background(p.Elevated))
-		})
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if !status.TUNElevated {
-			hint := "启动虚拟网卡需要管理员权限，请以管理员身份重新启动客户端。"
-			if st.RelaunchElevated != nil {
-				hint = "启动虚拟网卡需要管理员权限，点击下方按钮将以管理员权限重新启动客户端。"
+				Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+		}, func() {
+			elevBadge := func() (string, s.Color, s.Color) {
+				p := pal(st)
+				if st.VLAN.Status.TUNElevated {
+					return "管理员权限：已就绪", p.Talking, p.TalkingSoft
+				}
+				return "管理员权限：未提权", p.Danger, p.DangerSoft
 			}
-			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(hint).
-				Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-		}
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if status.TUNEmbedded {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("驱动已内置于程序，启用时会自动释放并校验签名到配置目录。").
-				Style(s.FontSize(12), s.TextColor(p.TextMuted))
-		} else {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("请准备官方签名的 wintun.dll（不会自动联网下载）。").
-				Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
-					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep v.WintunPathInput in a *ui.Signal and pass it
-					ui.TextInput(&v.WintunPathInput).
-						Placeholder("留空则自动查找程序目录或系统目录的 wintun.dll").
-						Style(s.Width(s.Percent(100)))
-				})
-				if st.OpenFileDialog != nil {
-					// TODO(mygo 1.0): this handler changes v.WintunPathInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					ui.Button("选择文件").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-						if path, err := st.OpenFileDialog("选择 wintun.dll", []string{"dll"}); err == nil && strings.TrimSpace(path) != "" {
-							v.WintunPathInput = path
-							st.SaveVLANWintunOptions()
-						}
+				ui.Text(func() string { txt, _, _ := elevBadge(); return txt }).Style(
+					s.FontSize(11.5), s.FontWeight(500),
+					s.TextColor(func() s.Color { _, c, _ := elevBadge(); return c }),
+					s.Padding(3, 10), s.Radius(999),
+					s.Background(func() s.Color { _, _, bg := elevBadge(); return bg }),
+				)
+				ui.Text(revStr(st, func() string {
+					if st.VLAN.Status.TUNEmbedded {
+						return "已内置驱动"
+					}
+					return "外部 wintun.dll"
+				})).Style(
+					s.FontSize(11.5), s.FontWeight(500),
+					fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }),
+					s.Padding(3, 10), s.Radius(999),
+					bgColor(st, func(p *theme.Palette) s.Color { return p.Elevated }),
+				)
+			})
+
+			ui.Show(revBool(st, func() bool { return !st.VLAN.Status.TUNElevated }), func() {
+				ui.Text(revStr(st, func() string {
+					if st.RelaunchElevated != nil {
+						return "启动虚拟网卡需要管理员权限，点击下方按钮将以管理员权限重新启动客户端。"
+					}
+					return "启动虚拟网卡需要管理员权限，请以管理员身份重新启动客户端。"
+				})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+			})
+
+			ui.Show(revBool(st, func() bool { return st.VLAN.Status.TUNEmbedded }), func() {
+				ui.Text("驱动已内置于程序，启用时会自动释放并校验签名到配置目录。").
+					Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			}, func() {
+				pathSig := ui.NewSignal(st.VLAN.WintunPathInput)
+				syncSignal(st, pathSig, func() string { return st.VLAN.WintunPathInput })
+				shaSig := ui.NewSignal(st.VLAN.WintunSHA256Input)
+				syncSignal(st, shaSig, func() string { return st.VLAN.WintunSHA256Input })
+
+				ui.Text("请准备官方签名的 wintun.dll（不会自动联网下载）。").
+					Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
+						ui.TextInput(pathSig).
+							Placeholder("留空则自动查找程序目录或系统目录的 wintun.dll").
+							OnChange(func() {
+								st.VLAN.WintunPathInput = pathSig.Peek()
+								st.Bump()
+							}).
+							Style(s.Width(s.Percent(100)))
 					})
-				}
+					ui.Show(revBool(st, func() bool { return st.OpenFileDialog != nil }), func() {
+						ui.Button("选择文件").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+							if st.OpenFileDialog == nil {
+								return
+							}
+							if path, err := st.OpenFileDialog("选择 wintun.dll", []string{"dll"}); err == nil && strings.TrimSpace(path) != "" {
+								st.VLAN.WintunPathInput = path
+								st.SaveVLANWintunOptions()
+								st.Bump()
+							}
+						})
+					})
+				})
+				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
+						ui.TextInput(shaSig).
+							Placeholder("可选：输入 SHA-256 校验值以固定驱动版本").
+							OnChange(func() {
+								st.VLAN.WintunSHA256Input = shaSig.Peek()
+								st.Bump()
+							}).
+							Style(s.Width(s.Percent(100)))
+					})
+					ui.Button("保存驱动设置").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+						st.VLAN.WintunPathInput = pathSig.Peek()
+						st.VLAN.WintunSHA256Input = shaSig.Peek()
+						st.SaveVLANWintunOptions()
+						st.Bump()
+					})
+				})
 			})
+
 			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
-					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep v.WintunSHA256Input in a *ui.Signal and pass it
-					ui.TextInput(&v.WintunSHA256Input).
-						Placeholder("可选：输入 SHA-256 校验值以固定驱动版本").
-						Style(s.Width(s.Percent(100)))
+				ui.Button(revStr(st, func() string {
+					if st.VLAN.Inspecting {
+						return "校验中…"
+					}
+					return "校验驱动"
+				})).Style(s.Height(32)).Disabled(revBool(st, func() bool {
+					return st.VLAN.Inspecting || st.VLAN.Busy
+				})).OnClick(func() {
+					st.InspectVLANWintun()
+					st.Bump()
 				})
-				ui.Button("保存驱动设置").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-					st.SaveVLANWintunOptions()
-				})
-			})
-		}
 
-		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-			checkLabel := "校验驱动"
-			if v.Inspecting {
-				checkLabel = "校验中…"
-			}
-			ui.Button(checkLabel).Style(s.Height(32)).Disabled(v.Inspecting || v.Busy).OnClick(func() {
-				st.InspectVLANWintun()
+				ui.Show(revBool(st, func() bool { return st.VLAN.Status.TUN.Running }), func() {
+					ui.Button("停止虚拟网卡").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+						st.StopVLANTUN()
+						st.Bump()
+					})
+				}, func() {
+					ui.Show(revBool(st, func() bool { return !st.VLAN.Status.TUNElevated && st.RelaunchElevated != nil }), func() {
+						ui.PrimaryButton("以管理员权限重启").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+							st.StartVLANTUN()
+							st.Bump()
+						})
+					}, func() {
+						ui.PrimaryButton("启动虚拟网卡").Style(s.Height(32)).Disabled(revBool(st, func() bool {
+							return st.VLAN.Busy || !st.VLAN.Status.Enabled || !st.VLAN.Status.TUNElevated
+						})).OnClick(func() {
+							st.StartVLANTUN()
+							st.Bump()
+						})
+					})
+				})
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if status.TUN.Running {
-				ui.Button("停止虚拟网卡").Style(s.Height(32)).Disabled(v.Busy).OnClick(func() {
-					st.StopVLANTUN()
+
+			ui.Show(revBool(st, func() bool { return st.VLAN.WintunInspected }), func() {
+				ui.Show(revBool(st, func() bool { return st.VLAN.WintunInfo.Error != "" }), func() {
+					ui.Text(revStr(st, func() string {
+						return "驱动校验未通过：" + st.VLAN.WintunInfo.Error
+					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
+				}, func() {
+					ui.Text(revStr(st, func() string {
+						info := st.VLAN.WintunInfo
+						sigLabel := "签名未通过"
+						if info.AuthenticodeValid {
+							sigLabel = "签名已通过"
+						}
+						shaShort := info.SHA256
+						if len(shaShort) > 16 {
+							shaShort = shaShort[:16] + "…"
+						}
+						return fmt.Sprintf("校验结果：%s · SHA-256 %s", sigLabel, shaShort)
+					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Talking }))
 				})
-			} else if !status.TUNElevated && st.RelaunchElevated != nil {
-				ui.PrimaryButton("以管理员权限重启").Style(s.Height(32)).
-					Disabled(v.Busy).OnClick(func() {
-					st.StartVLANTUN()
-				})
-			} else {
-				ui.PrimaryButton("启动虚拟网卡").Style(s.Height(32)).
-					Disabled(v.Busy || !status.Enabled || !status.TUNElevated).OnClick(func() {
-					st.StartVLANTUN()
-				})
-			}
+			})
 		})
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if v.WintunInspected {
-			info := v.WintunInfo
-			if info.Error != "" {
-				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("驱动校验未通过："+info.Error).
-					Style(s.FontSize(12), s.TextColor(p.Danger))
-			} else {
-				sigLabel := "签名未通过"
-				if info.AuthenticodeValid {
-					sigLabel = "签名已通过"
-				}
-				shaShort := info.SHA256
-				if len(shaShort) > 16 {
-					shaShort = shaShort[:16] + "…"
-				}
-				// TODO(mygo 1.0): .TextColor(p.Talking) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Textf("校验结果：%s · SHA-256 %s", sigLabel, shaShort).
-					Style(s.FontSize(12), s.TextColor(p.Talking))
-			}
-		}
 	})
 }
 
-func renderVLANPeerSummary(p *theme.Palette, status service.VLANStatusResp) {
+func renderVLANPeerSummary(st *store.AppStore) {
+	peers := ui.NewMemoFunc(func() []service.VLANPeerDTO {
+		if st.Revision != nil {
+			st.Revision.Get()
+		}
+		return st.VLAN.Status.Peers
+	}, nil)
+
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		ownIP := status.OwnVIP
-		if ownIP == "" {
-			ownIP = "分配中"
-		}
-		summary := fmt.Sprintf("本机地址：%s · 纪元 %d · 发送 %d / 接收 %d · 丢弃 %d",
-			ownIP, status.OwnEpoch, status.TXPackets, status.RXPackets, status.DroppedTotal)
-		// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Text(summary).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
-
-		if status.TUN.Running {
-			tunSummary := fmt.Sprintf("网卡：%s · %s · 发出 %d / 收到 %d",
-				status.TUN.AdapterName, status.TUN.Subnet, status.TUN.TXPackets, status.TUN.RXPackets)
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(tunSummary).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-		}
-
-		if len(status.Peers) == 0 {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("暂无同频道已连接成员，等待其他成员开启后自动建立连接。").
-				Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			return
-		}
-
-		ui.Column().Style(s.Gap(6)).Children(func() {
-			for _, peer := range status.Peers {
-				peerCopy := peer
-				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Row().Key(fmt.Sprintf("vlan-peer-%d-%s", peerCopy.ClientID, peerCopy.VIP)).
-					Style(s.Gap(8), s.Padding(8, 10), s.Radius(8), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Align(s.Center)).Children(func() {
-					stateLabel := "握手中"
-					stateCol := p.TextMuted
-					if peerCopy.Established {
-						stateLabel = "已连通"
-						stateCol = p.Talking
-					}
-					modeLabel := "标准分片"
-					if peerCopy.Jumbo {
-						modeLabel = "高吞吐大包"
-					}
-					vip := peerCopy.VIP
-					if vip == "" {
-						vip = fmt.Sprintf("成员 #%d", peerCopy.ClientID)
-					}
-					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(vip).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(p.Text), s.Grow(1))
-					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(modeLabel).Style(s.FontSize(11.5), s.TextColor(p.TextMuted))
-					// TODO(mygo 1.0): .TextColor(stateCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(stateLabel).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(stateCol))
-				})
+		ui.Text(revStr(st, func() string {
+			status := st.VLAN.Status
+			ownIP := status.OwnVIP
+			if ownIP == "" {
+				ownIP = "分配中"
 			}
+			return fmt.Sprintf("本机地址：%s · 纪元 %d · 发送 %d / 接收 %d · 丢弃 %d",
+				ownIP, status.OwnEpoch, status.TXPackets, status.RXPackets, status.DroppedTotal)
+		})).Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+
+		ui.Show(revBool(st, func() bool { return st.VLAN.Status.TUN.Running }), func() {
+			ui.Text(revStr(st, func() string {
+				tun := st.VLAN.Status.TUN
+				return fmt.Sprintf("网卡：%s · %s · 发出 %d / 收到 %d",
+					tun.AdapterName, tun.Subnet, tun.TXPackets, tun.RXPackets)
+			})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+		})
+
+		ui.Show(func() bool { return len(peers.Get()) == 0 }, func() {
+			ui.Text("暂无同频道已连接成员，等待其他成员开启后自动建立连接。").
+				Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+		}, func() {
+			ui.Column().Style(s.Gap(6)).Children(func() {
+				ui.For(peers, func(peer service.VLANPeerDTO) string {
+					return fmt.Sprintf("%d-%s", peer.ClientID, peer.VIP)
+				}, func(peer service.VLANPeerDTO) {
+					livePeer := func() service.VLANPeerDTO {
+						if st.Revision != nil {
+							st.Revision.Get()
+						}
+						for _, cur := range st.VLAN.Status.Peers {
+							if cur.ClientID == peer.ClientID && cur.VIP == peer.VIP {
+								return cur
+							}
+						}
+						return peer
+					}
+					ui.Row().Key(fmt.Sprintf("vlan-peer-%d-%s", peer.ClientID, peer.VIP)).Style(
+						s.Gap(8), s.Padding(8, 10), s.Radius(8),
+						bgColor(st, func(p *theme.Palette) s.Color { return p.Elevated }),
+						s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
+						s.Align(s.Center),
+					).Children(func() {
+						ui.Text(revStr(st, func() string {
+							cur := livePeer()
+							if cur.VIP != "" {
+								return cur.VIP
+							}
+							return fmt.Sprintf("成员 #%d", cur.ClientID)
+						})).Style(s.FontSize(12.5), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.Grow(1))
+						ui.Text(revStr(st, func() string {
+							if livePeer().Jumbo {
+								return "高吞吐大包"
+							}
+							return "标准分片"
+						})).Style(s.FontSize(11.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						ui.Text(revStr(st, func() string {
+							if livePeer().Established {
+								return "已连通"
+							}
+							return "握手中"
+						})).Style(
+							s.FontSize(11.5), s.FontWeight(500),
+							s.TextColor(func() s.Color {
+								p := pal(st)
+								if livePeer().Established {
+									return p.Talking
+								}
+								return p.TextMuted
+							}),
+						)
+					})
+				})
+			})
 		})
 	})
 }

@@ -34,6 +34,7 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 
 	// 2. Expanded, disconnected
 	st.VLAN.Expanded = true
+	st.Bump()
 	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 
 	// 3. Expanded, active with peers, warnings, jumbo banner, embedded TUN info
@@ -72,5 +73,6 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 
 	// 4. Risk confirmation dialog open
 	st.VLAN.RiskDialogOpen = true
+	st.Bump()
 	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 }

@@ -12,11 +12,12 @@ import (
 func TestHostMessageModalPhoneAndDesktop(t *testing.T) {
 	for _, width := range []int{360, 1280} {
 		st := newMobileTestStore(t, true)
-		tester := ui.NewTester(func() { AppView(st) }, width, 780)
+		tester := ui.NewTester(func() { AppView(st) }, float32(width), 780)
 		tester.Frame()
 
 		// 1. modalquit with empty message shows fallback copy and closes via Back/Escape.
 		st.OpenHostMessageModal("", "MaintSrv", "", true, false)
+		st.Bump()
 		tester.Frame()
 		advanceFrames(tester, 180*time.Millisecond)
 		assertWithinWidth(t, tester, "服务器已断开连接", float32(width))
@@ -36,6 +37,7 @@ func TestHostMessageModalPhoneAndDesktop(t *testing.T) {
 		// 2. modal with BBCode + DeferredPrivilegeKey opens PrivilegeKeyModal after dismissal.
 		sessID := st.ActiveSessionID
 		st.OpenHostMessageModal(sessID, "RulesSrv", "[b]欢迎使用[/b] [url=https://example.org]规则[/url]", false, true)
+		st.Bump()
 		tester.Frame()
 		advanceFrames(tester, 180*time.Millisecond)
 		assertWithinWidth(t, tester, "服务器公告", float32(width))
@@ -80,6 +82,7 @@ func TestHostButtonFallbackLinkAndSafety(t *testing.T) {
 	// Unsafe scheme must never render a clickable link or invoke OpenExternalURL.
 	opened = nil
 	sess.Server.HostButtonURL = "javascript:alert(1)"
+	st.Bump()
 	tester.Frame()
 	if err := tester.Click("帮助中心"); err == nil {
 		t.Fatal("unsafe HostButtonURL should not remain clickable")

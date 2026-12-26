@@ -12,9 +12,10 @@ import (
 func TestPrivilegeKeyDismissalClearsInput(t *testing.T) {
 	for _, width := range []int{360, 1280} {
 		st := newMobileTestStore(t, true)
-		tester := ui.NewTester(func() { AppView(st) }, width, 780)
+		tester := ui.NewTester(func() { AppView(st) }, float32(width), 780)
 		tester.Frame()
 		st.OpenPrivilegeKeyModal("", true)
+		st.Bump()
 		tester.Frame()
 		advanceFrames(tester, 180*time.Millisecond)
 		assertWithinWidth(t, tester, "兑换权限密钥", float32(width))

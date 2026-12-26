@@ -29,7 +29,7 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 		st.Bootstrap()
 		st.PhoneMode = width < 640
 		const height = 700
-		view := ui.NewTester(func() { AudioView(st) }, width, height)
+		view := ui.NewTester(func() { AudioView(st) }, float32(width), height)
 		view.Frame()
 		const label = "回声消除开关"
 		hide := func() {
@@ -44,7 +44,7 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 		expandProcessing := func() {
 			t.Helper()
 			if secBox, ok := view.Find("声音处理"); ok && secBox.Y+secBox.H >= height {
-				view.Scroll(float32(width)/2, height/2, 0, secBox.Y-height/2)
+				view.Scroll(ui.Point{X: float32(width) / 2, Y: height / 2}, 0, secBox.Y-height/2)
 				view.Frame()
 			}
 			if err := view.Click("声音处理"); err != nil {
@@ -67,7 +67,7 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 			t.Fatal("missing switch")
 		}
 		if box.Y+box.H >= height {
-			view.Scroll(float32(width)/2, height/2, 0, box.Y-height/2)
+			view.Scroll(ui.Point{X: float32(width) / 2, Y: height / 2}, 0, box.Y-height/2)
 			view.Frame()
 		}
 		if box, ok = view.Find(label); !ok || box.W <= 0 || box.X < 0 || box.X+box.W > float32(width) || box.Y < 0 || box.Y+box.H > height {
@@ -95,6 +95,7 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 		}
 
 		st.Voice.EchoCancellationSupported = false
+		st.Bump()
 		view.Frame()
 		hide()
 	}
