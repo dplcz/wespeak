@@ -1512,6 +1512,10 @@ func (s *AppStore) SubmitChannelEditorModal() {
 	}
 	sessID, initial := m.SessionID, m.initial
 	editing, name := m.Editing, strings.TrimSpace(m.Name)
+	submitted := *m
+	submitted.initial = nil
+	submitted.Submitting = false
+	submitted.Error = ""
 	create := m.createRequest(req)
 	m.Submitting = true
 	m.Error = ""
@@ -1544,24 +1548,27 @@ func (s *AppStore) SubmitChannelEditorModal() {
 			if sameModal {
 				if editing && err == nil {
 					s.ChannelEditorModal.Error = ""
+					submitted.Name = name
 					if strings.TrimSpace(s.ChannelEditorModal.Name) == name {
 						s.ChannelEditorModal.Name = name
 					}
 					if req.Password != nil {
-						s.ChannelEditorModal.HasPassword = (*req.Password != "")
+						hasPW := *req.Password != ""
+						submitted.HasPassword = hasPW
+						submitted.Password = ""
+						submitted.ClearPassword = false
+						s.ChannelEditorModal.HasPassword = hasPW
 						if s.ChannelEditorModal.Password == *req.Password {
 							s.ChannelEditorModal.Password = ""
 						}
-						if s.ChannelEditorModal.ClearPassword {
+						if !hasPW && s.ChannelEditorModal.ClearPassword {
 							s.ChannelEditorModal.ClearPassword = false
 						}
 					}
-					snap := s.ChannelEditorModal
-					snap.Submitting = false
-					snap.Error = ""
-					snap.initial = nil
-					s.ChannelEditorModal.initial = &snap
-					s.MarkFormSaved(FormKeyChannelEditor)
+					s.ChannelEditorModal.initial = &submitted
+					if !s.ChannelEditorModal.HasUnsavedChanges() {
+						s.MarkFormSaved(FormKeyChannelEditor)
+					}
 				} else if editing {
 					// Partial update: keep modal open and preserve dirty state so user can review/retry.
 					s.ChannelEditorModal.Error = "部分设置已保存，图标或订阅权限未全部保存：" + theme.FriendlyError(err)

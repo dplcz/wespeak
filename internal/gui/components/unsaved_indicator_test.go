@@ -259,6 +259,47 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 	if view.HasText("未保存修改") || !view.HasText("已保存") {
 		t.Fatalf("expected 已保存 pill after save, texts=%v", view.Texts())
 	}
+
+	// Regression: edits made while EditChannel is in flight must stay dirty after save returns.
+	var nonDefault service.ChannelDTO
+	for _, item := range st.Session().OrderedChannels() {
+		if !item.IsDefault {
+			nonDefault = item
+			break
+		}
+	}
+	if nonDefault.ID == 0 {
+		t.Fatal("expected a non-default channel in mock server")
+	}
+	st.OpenEditChannelModal(nonDefault)
+	st.ChannelEditorModal.Name = "First In-Flight"
+	st.ChannelEditorModal.Password = "newpw"
+	view.Frame()
+	if err := view.Click("保存修改"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate user continuing to edit before the async dispatch lands.
+	st.ChannelEditorModal.Name = "Second Unsaved"
+	st.ChannelEditorModal.ClearPassword = true
+	deadline := time.After(3 * time.Second)
+	for st.ChannelEditorModal.Submitting {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for in-flight EditChannel dispatch")
+		}
+	}
+	view.Frame()
+	if !st.ChannelEditorModal.Open || !st.ChannelEditorModal.HasUnsavedChanges() {
+		t.Fatalf("in-flight edit should stay dirty after save completes: %+v", st.ChannelEditorModal)
+	}
+	if st.ChannelEditorModal.Name != "Second Unsaved" || !st.ChannelEditorModal.ClearPassword || !st.ChannelEditorModal.HasPassword || st.ChannelEditorModal.Password != "" {
+		t.Fatalf("in-flight edits or password flags corrupted: %+v", st.ChannelEditorModal)
+	}
+	if !view.HasText("未保存修改") || view.HasText("已保存") {
+		t.Fatalf("expected 未保存修改 (not 已保存) when in-flight edits exist, texts=%v", view.Texts())
+	}
 }
 
 func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
