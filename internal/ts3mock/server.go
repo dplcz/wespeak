@@ -110,6 +110,7 @@ type Server struct {
 	lastChatMsg           string
 	lastPokeMsg           string
 	mail                  mockMailbox
+	ops                   mockOpsState
 	lastMoveCpw           string
 	subscribedAll         bool
 	dropPackets           atomic.Bool
@@ -1354,6 +1355,13 @@ func (m *Server) serve() {
 			case "messagelist", "messageget", "messageadd", "messageupdateflag", "messagedel":
 				code := m.handleMailLocked(cmd, curUID, curClientID)
 				sendAckAndErr(code, code.Description())
+
+			case "clientchatclosed",
+				"complainlist", "complainadd", "complaindel", "complaindelall",
+				"servertemppasswordlist", "servertemppasswordadd", "servertemppassworddel",
+				"logview", "bandelall":
+				code, msg, extra := m.handleOpsLocked(cmd, curUID, curNick)
+				sendAckAndErrExtra(code, msg, extra)
 			case "channelmove":
 				row := cmd.First()
 				cid := uint64(row.GetInt("cid"))
