@@ -37,6 +37,7 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 	ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 760).Frame()
 
 	// 3. Expanded, active with peers, warnings, jumbo banner, embedded TUN info
+	st.RelaunchElevated = func() error { return nil }
 	st.VLAN.Config.AllowJumbo = true
 	st.VLAN.Config.AutoEnableOnVLANChannel = true
 	st.VLAN.Status = service.VLANStatusResp{

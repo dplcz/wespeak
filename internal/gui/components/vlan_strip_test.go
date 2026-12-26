@@ -52,6 +52,7 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 	ui.NewTester(func(c *ui.Context) { ChatStage(c, st) }, 1200, 760).Frame()
 
 	// 2. Active VLAN with metrics, warnings, sparkline, and popover open
+	st.RelaunchElevated = func() error { return nil }
 	st.VLAN.Status = service.VLANStatusResp{
 		Supported:            true,
 		TUNSupported:         true,

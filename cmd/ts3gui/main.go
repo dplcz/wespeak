@@ -95,6 +95,8 @@ func main() {
 			st.OnRecordingHotkeyChanged = nil
 			st.OnThemeDirty = nil
 			st.OpenExternalURL = nil
+			st.RelaunchWithConfigDir = nil
+			st.RelaunchElevated = nil
 			st.RelaunchAfterUpdate = nil
 			st.QuitAfterUpdate = nil
 			saveWindowSize()
@@ -358,6 +360,15 @@ func main() {
 			}
 			mygo.RunOnMain(beginGracefulQuit)
 			return nil
+		}
+		if canRelaunchElevated() {
+			st.RelaunchElevated = func() error {
+				if err := relaunchElevated(resolvedConfigDir); err != nil {
+					return err
+				}
+				mygo.RunOnMain(beginGracefulQuit)
+				return nil
+			}
 		}
 		st.RelaunchAfterUpdate = func(exePath string) error {
 			args := []string{"-wait-pid", strconv.Itoa(os.Getpid())}

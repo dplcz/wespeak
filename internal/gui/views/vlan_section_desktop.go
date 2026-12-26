@@ -233,7 +233,11 @@ func renderVLANTUNSection(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 		})
 
 		if !status.TUNElevated {
-			ui.Text(c, "启动虚拟网卡需要管理员权限，请以管理员身份重新启动客户端。").
+			hint := "启动虚拟网卡需要管理员权限，请以管理员身份重新启动客户端。"
+			if st.RelaunchElevated != nil {
+				hint = "启动虚拟网卡需要管理员权限，点击下方按钮将以管理员权限重新启动客户端。"
+			}
+			ui.Text(c, hint).
 				FontSize(12).TextColor(p.TextSecondary)
 		}
 
@@ -281,6 +285,11 @@ func renderVLANTUNSection(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 			if status.TUN.Running {
 				if ui.Button(c, "停止虚拟网卡").Height(32).Disabled(v.Busy).Clicked() {
 					st.StopVLANTUN()
+				}
+			} else if !status.TUNElevated && st.RelaunchElevated != nil {
+				if ui.PrimaryButton(c, "以管理员权限重启").Height(32).
+					Disabled(v.Busy).Clicked() {
+					st.StartVLANTUN()
 				}
 			} else {
 				if ui.PrimaryButton(c, "启动虚拟网卡").Height(32).

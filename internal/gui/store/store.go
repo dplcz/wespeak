@@ -666,6 +666,7 @@ type AppStore struct {
 	OpenFolder               func(path string)
 	OpenExternalURL          func(rawURL string)
 	RelaunchWithConfigDir    func(dir string) error
+	RelaunchElevated         func() error
 	RelaunchAfterUpdate      func(exePath string) error
 	QuitAfterUpdate          func()
 

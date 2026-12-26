@@ -253,8 +253,16 @@ func VLANStatusPopoverContent(c *ui.Context, st *store.AppStore) {
 			if !status.TUNElevated {
 				msg = "当前未以管理员身份运行，虚拟网卡未启动。"
 			}
-			ui.Text(c, msg).FontSize(11.5).TextColor(p.Danger).
-				Padding(6, 10).Radius(8).Background(p.DangerSoft)
+			ui.Column(c).Gap(6).Padding(8, 10).Radius(8).Background(p.DangerSoft).Children(func() {
+				ui.Text(c, msg).FontSize(11.5).TextColor(p.Danger)
+				if !status.TUNElevated && st.RelaunchElevated != nil {
+					ui.Row(c).Children(func() {
+						if ui.PrimaryButton(c, "以管理员权限重启").Height(26).Disabled(st.VLAN.Busy).Clicked() {
+							st.StartVLANTUN()
+						}
+					})
+				}
+			})
 		}
 
 		// Per-peer live list (sorted by service)

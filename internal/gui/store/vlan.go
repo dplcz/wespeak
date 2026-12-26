@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"ts3client/service"
 )
+
+// ErrElevationCancelled is returned by RelaunchElevated when the user cancels the OS elevation prompt (e.g. Windows UAC).
+var ErrElevationCancelled = errors.New("elevation cancelled")
 
 const (
 	vlanPollInterval  = 1 * time.Second
@@ -228,8 +232,14 @@ func (s *AppStore) RekeyVLAN() {
 }
 
 // StartVLANTUN starts the Windows virtual network adapter using current settings.
+// When the client is not elevated and an elevated relaunch hook is available, it triggers
+// an OS-elevated relaunch instead of failing with an admin-privilege error.
 func (s *AppStore) StartVLANTUN() {
 	if s == nil || s.App == nil || s.App.VLAN == nil || s.VLAN.Busy {
+		return
+	}
+	if !s.VLAN.Status.TUNElevated && s.RelaunchElevated != nil {
+		s.RelaunchElevatedForVLAN()
 		return
 	}
 	s.VLAN.Busy = true
@@ -247,6 +257,39 @@ func (s *AppStore) StartVLANTUN() {
 			}
 			s.VLAN.Status = st
 			s.VLAN.Notice = st.Notice
+		})
+	}()
+}
+
+// RelaunchElevatedForVLAN restarts the desktop client with Administrator privileges so the
+// Windows virtual network adapter can be started.
+func (s *AppStore) RelaunchElevatedForVLAN() {
+	if s == nil || s.VLAN.Busy {
+		return
+	}
+	relaunch := s.RelaunchElevated
+	if relaunch == nil {
+		s.VLAN.LastError = "当前平台不支持自动提权重启，请以管理员身份手动启动客户端。"
+		return
+	}
+	s.VLAN.Busy = true
+	s.VLAN.LastError = ""
+	s.VLAN.Notice = "正在请求管理员权限并重新启动客户端…"
+	go func() {
+		err := relaunch()
+		s.DispatchUI(func() {
+			if err == nil {
+				s.VLAN.Notice = "已获管理员授权，正在重新启动客户端…"
+				return
+			}
+			s.VLAN.Busy = false
+			if errors.Is(err, ErrElevationCancelled) {
+				s.VLAN.LastError = ""
+				s.VLAN.Notice = "已取消管理员授权，当前客户端保持运行。"
+				return
+			}
+			s.VLAN.Notice = ""
+			s.VLAN.LastError = "无法以管理员权限重启客户端：" + err.Error()
 		})
 	}()
 }
