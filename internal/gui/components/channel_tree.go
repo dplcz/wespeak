@@ -516,6 +516,18 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 			ui.Icon(c, theme.IconLock).Size(11, 11).TextColor(p.Away).Tooltip("需要密码").Shrink(0)
 		}
 
+		if st.VLAN.Status.Supported && isVLANChannelName(ch.Name) {
+			vlanCol := p.TextMuted
+			vlanBG := p.Elevated
+			vlanTip := "虚拟局域网频道（名称以 _vlan 结尾）"
+			if isCurrent && st.VLAN.Status.Enabled {
+				_, vlanCol, vlanBG = vlanQualityMeta(p, st.VLAN.Status)
+				vlanTip = "当前频道已启用虚拟局域网"
+			}
+			ui.Text(c, "VLAN").FontSize(9.5).FontWeight(600).TextColor(vlanCol).
+				Padding(1, 5).Radius(999).Background(vlanBG).Tooltip(vlanTip).Shrink(0)
+		}
+
 		if members > 0 {
 			ui.Textf(c, "%d", members).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).
 				Padding(1, 5).Radius(999).Background(p.Elevated).Shrink(0)

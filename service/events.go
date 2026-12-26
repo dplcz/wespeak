@@ -32,6 +32,7 @@ const (
 	EventAudioLevel                 = "ts3:voice:audio_level"
 	EventVoiceDevice                = "ts3:voice:device"
 	EventBluetoothAudioStateChanged = "ts3:bluetooth_audio:state_changed"
+	EventVLANStateChanged           = "ts3:vlan:state_changed"
 	EventIdentityMiningProgress     = "ts3:identity:mining_progress"
 	EventUpdateProgress             = "ts3:update:progress"
 )
@@ -255,6 +256,10 @@ type VoiceDeviceEvent struct {
 
 type BluetoothAudioStateChangedEvent struct {
 	Status BluetoothAudioStatusDTO `json:"status"`
+}
+
+type VLANStateChangedEvent struct {
+	Status VLANStatusResp `json:"status"`
 }
 
 type IdentityMiningProgressEvent struct {

@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0–3 实测通过，Phase 4 拍板 **`Go — 路线 A`（保留 `WhisperDataPlane`）**；加固项与最终人工复核完成（`-tun` 切频道迁 IP 通过；其他软件局域网广播发现通过，Minecraft `4445` 未触发发现），准备提交建 PR 合并并进入桌面端接入  
+> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入（`feat/vlan-desktop-gui`）已完成双机实测与静音/闭麦回归，准备提交建 PR 合并  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
@@ -199,7 +199,10 @@ type DataPlane interface {
 | [client/voice.go](../client/voice.go) | 微改 | 在 `handleVoicePacket` 进入 `v.HandleIncomingVoice` 前置 `c.vlan.TryConsumeWhisper(...)` 分流 |
 | `client/vlan.go` | 新增 | 封装启用/停用/状态查询/统计快照 API 与事件 |
 | `internal/ts3mock/` | 扩展 | 支持 `plugincmd -> notifyplugincmd` 路由与 `VoiceWhisper(NP=0)` 按 `ClientIds` 定向转发，支撑离线端到端测试 |
-| `cmd/ts3vlan/`（Phase 0–3 决策已确认） | 新增 | 独立实验入口（避免提前将实验 DTO 固化进 `service/` 契约，并严格遵守 `cmd/ts3cli` `TestCLIConsumesOnlyServicePackage` 门禁）；提供 `on|off|status|ping|bench|fwd ...` 子命令及 Phase 3 `-tun` 开关（`-wintun` / `-wintun-sha256` / `-bcast-ports` / `-tun-mtu` / `-tun-mss` / 默认关闭的实验 `-jumbo`） |
+| `cmd/ts3vlan/`（Phase 0–3 决策已确认） | 新增 | 独立实验入口（避免提前将实验 DTO 固化进 `service/` 契约，并严格遵守 `cmd/ts3cli` `TestCLIConsumesOnlyServicePackage` 门禁）；提供 `on|off|status|ping|bench|fwd ...` 子命令及 Phase 3 `-tun` 开关（`-wintun` / `-wintun-sha256` / `-bcast-ports` / `-tun-mtu` / `-tun-mss` / 默认关闭的实验 `-jumbo`）；非 `-debug` 模式下亦向 `stderr` 输出 `WARNING:` 告警 |
+| `internal/vlan/wintun_embed_*.go` & `scripts/build-ts3gui-vlan.ps1` | 新增 | `windows && experimental_vlan && embed_wintun && (amd64 || arm64)` 可选内嵌官方签名 `wintun.dll`（不入库）；打包脚本校验 PE 架构与 Authenticode 并通过 `-ldflags` 钉扎 SHA-256，编译后清理暂存副本；运行时原子释放至 `<configDir>/WeSpeak/wintun/<sha256[:12]>/wintun.dll` |
+| `storage/settings.go` / `service/vlan_service.go` | 新增/微改 | 持久化 `VLANSettings`（风险确认、自动启用、高吞吐、广播端口、外部 `wintun.dll` 路径与校验选项），向桌面端暴露受契约测试守护的 `VLANService` 与 `EventVLANStateChanged`（移动端零内部类型泄漏） |
+| `internal/gui/{store/vlan.go,views/vlan_section_*.go,components/vlan_strip.go}` | 新增/微改 | 沿用 desktop/mobile build tag 拆分：设置页实验卡片（默认折叠 + 风险弹窗）、频道树 `_vlan` 角标、顶栏徽标、频道内提醒条与 330 px 质量监控浮层 |
 
 > [!TIP]
 > 实验功能默认关闭（`Config.VLAN.Enabled == false`），未开启时 `handleVoicePacket` 仅多一次 `c.vlan != nil` 指针判断，**零热路径开销、零行为回归**。
@@ -353,6 +356,31 @@ type DataPlane interface {
 > - Windows 防火墙：`WeSpeakVLAN` 默认会被识别为“未识别/公用网络”，若 `ping` 或游戏连接被拦，需在防火墙放行该虚拟接口的 ICMPv4 与目标端口。
 > - 限速推荐：常规/低速 TCP/UDP 保持默认 `60 pps / 32 KB/s`；Minecraft 等中低负载联机可设 `-pps 250 -bps 204800`（合规分片）或 `-jumbo -pps 250 -bps 327680`（两端须同时开启 `-jumbo`，不一致会在日志输出告警）。
 > - PR 复核结果（2026-12-26）：`-tun` 切频道迁 IP（`10.244.<old>.x` → `10.244.<new>.x`）已通过，`prime256v1` 签名握手已通过；局域网广播发现在其他软件中通过（Minecraft `4445` 暂未触发，后续桌面端阶段按需排查）。
+
+### 6.7 桌面端 GUI 接入与实测（2026-12-26，`feat/vlan-desktop-gui`）
+
+- **双条件自动开关（无手动启停按钮，不持久化到服务端）**：
+  - `VLAN 激活 ⟺ 本地启用（已确认风险 && 自动启用） && 当前频道名以 _vlan 结尾（去首尾空白、不区分大小写）`。
+  - 默认 `AcceptedRisk=false`、`AutoEnableOnVLANChannel=false`、`AllowJumbo=false`、`BroadcastPorts` 为空（默认拒绝全部广播）。
+- **固定最优参数预设（隐藏底层调优参数）**：
+  - 公共常量：`MTU=1280`、`TCPMSS=1220`（自动 `MTU-60`）、`250 pps`、`YieldToVoice=false`、`MaxNodes=4`、`BroadcastPPS=5`。
+  - 标准模式（默认）：`AllowFrag=true`、`AllowJumbo=false`、`204800 B/s`（`200 KB/s`）。
+  - 高吞吐模式（默认关闭，显著告警“仅限自建服对比测试、两端需一致”）：`AllowFrag=false`、`AllowJumbo=true`、`327680 B/s`（`320 KB/s`）。
+- **内置 `wintun.dll` 打包与方案 A 释放**：
+  - 仅在 `-tags "experimental_vlan,embed_wintun"` 且目标为 `windows/(amd64|arm64)` 时编译内嵌；仓库不提交 `wintun.dll` 或 `internal/vlan/embedded/`。
+  - 构建命令：
+    ```powershell
+    .\scripts\build-ts3gui-vlan.ps1 -WintunPath .\wintun.dll -Arch amd64 -Output .\dist\ts3gui-vlan.exe
+    ```
+  - 脚本校验 PE 架构与 Authenticode 签名、通过 `-ldflags` 钉扎 SHA-256 并在 `finally` 中删除暂存副本；运行时原子释放至 `<configDir>/WeSpeak/wintun/<sha256[:12]>/wintun.dll`，复用时重校 SHA-256，加载前执行 Authenticode 与 SHA-256 校验；非嵌入构建回退为 exe 同目录 / `System32` / 手动选择。
+  - 已接入 `WintunSetLogger` 诊断回调（通过 `kernel32!lstrlenW` 安全拷贝 UTF-16，卸载前注销 `WintunSetLogger(0)`），在创建网卡/会话失败时透出底层日志。
+- **频道内提醒与通道质量监控**：
+  - 频道树 `_vlan` 徽标、顶栏状态徽标、频道内提醒条及 330 px 监控浮层（每 2 s `DataPing` 探测 RTT/丢包、60 点 RTT 折线图、速率与丢弃增量、`网卡与更多统计` 诊断计数）；首次无探测样本时显示“探测中”，避免刚握手误闪“通道良好”。
+- **静音/闭麦 100% 丢包根因与修复**：
+  - 现象：双机接入 `_vlan` 后，只要任一方点击关闭麦克风或关闭扬声器/耳麦，即触发双向 `100%` 丢包、`ping` 不通。
+  - 根因：闭源 `ts3server` 在 `client_input_muted=1` 或 `client_output_muted=1` 时会静默丢弃 `VoiceWhisper` 帧。
+  - 修复：`_vlan` 激活期间将静音与闭麦严格保持在客户端本地 `voice.Engine`（阻断本地采集发送与播放混音），服务端标志维持 `0`，并忽略服务端回显的 `false` 防止误取消静音/闭麦；UI 标注“本机静音”/“本机闭麦”/“本机静音/闭麦”，离开 `_vlan` 或停用后自动恢复服务端标志。
+- **验收状态**：双机实测与静音/闭麦回归均已通过；待按需排查项保留至 Batch 2（无麦/无扬声器硬件 `client_input_hardware=0`/`client_output_hardware=0` 行为确认、Minecraft `4445` 广播发现、桌面端端口转发与测速面板）。
 
 ---
 

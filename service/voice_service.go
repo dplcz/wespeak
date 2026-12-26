@@ -93,8 +93,10 @@ func (s *VoiceService) SetInputMuted(ctx context.Context, req SetMuteReq) (Voice
 	next := !sess.cli.VoiceStatus().InputMuted
 	if req.Muted != nil {
 		next = *req.Muted
-	} else if me, ok := sess.cli.Book().OwnClient(); ok {
-		next = !me.InputMuted
+	} else if !sess.cli.VLANInputMuteKeptLocal() && !sess.cli.VoiceStatus().Running {
+		if me, ok := sess.cli.Book().OwnClient(); ok {
+			next = !me.InputMuted
+		}
 	}
 	if err := sess.cli.SetInputMuted(ctx, next); err != nil {
 		return VoiceStatusDTO{}, mapError(err)
@@ -111,8 +113,10 @@ func (s *VoiceService) SetOutputMuted(ctx context.Context, req SetMuteReq) (Voic
 	next := !sess.cli.VoiceStatus().OutputMuted
 	if req.Muted != nil {
 		next = *req.Muted
-	} else if me, ok := sess.cli.Book().OwnClient(); ok {
-		next = !me.OutputMuted
+	} else if !sess.cli.VLANOutputMuteKeptLocal() && !sess.cli.VoiceStatus().Running {
+		if me, ok := sess.cli.Book().OwnClient(); ok {
+			next = !me.OutputMuted
+		}
 	}
 	if err := sess.cli.SetOutputMuted(ctx, next); err != nil {
 		return VoiceStatusDTO{}, mapError(err)

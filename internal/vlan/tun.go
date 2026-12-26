@@ -55,12 +55,23 @@ type TUNConfig struct {
 	AdapterName         string
 	WintunPath          string
 	WintunSHA256        string
+	ExtractDir          string
 	AllowUnsignedWintun bool
 	MTU                 int
 	TCPMSS              int
 	BroadcastPorts      []uint16
 	BroadcastPPS        float64
 	OnLog               func(format string, args ...any)
+}
+
+// WintunInfo summarizes pre-flight verification status for the Windows Wintun DLL and process elevation.
+type WintunInfo struct {
+	Path              string
+	SHA256            string
+	Embedded          bool
+	AuthenticodeValid bool
+	Elevated          bool
+	Error             string
 }
 
 func (c *TUNConfig) applyDefaults(mgrMTU int, allowFrag, allowJumbo bool) {

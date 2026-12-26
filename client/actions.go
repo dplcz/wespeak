@@ -841,7 +841,22 @@ func (c *Client) SetAway(ctx context.Context, away bool, message string) error {
 }
 
 // SetInputMuted toggles our microphone mute status (syncs local voice TX and server clientupdate).
+// While experimental VLAN is active, ts3server silently drops outgoing VoiceWhisper packets when
+// client_input_muted=1, so muting is enforced strictly locally in voice.Engine and synced to the
+// server when VLAN stops.
 func (c *Client) SetInputMuted(ctx context.Context, muted bool) error {
+	if c.isVLANEnabled() {
+		if c.voice != nil {
+			c.voice.SetInputMuted(muted)
+		}
+		c.setVLANServerMuteDeferred(muted)
+		if me, ok := c.Book().OwnClient(); ok && me.InputMuted {
+			_ = c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+				InputMuted: protocol.Ptr(false),
+			})
+		}
+		return nil
+	}
 	prev := false
 	if c.voice != nil {
 		prev = c.voice.Status().InputMuted
@@ -866,7 +881,22 @@ func (c *Client) SetInputMuted(ctx context.Context, muted bool) error {
 // SetOutputMuted toggles our speaker/headphone mute (deafen) status.
 // Per official TS3 semantics, OutputMuted locally silences playback and blocks TX transmission
 // without modifying the server's client_input_muted flag.
+// While experimental VLAN is active, ts3server also drops VoiceWhisper packets when
+// client_output_muted=1, so deafen is enforced strictly locally in voice.Engine and synced to
+// the server when VLAN stops.
 func (c *Client) SetOutputMuted(ctx context.Context, muted bool) error {
+	if c.isVLANEnabled() {
+		if c.voice != nil {
+			c.voice.SetOutputMuted(muted)
+		}
+		c.setVLANServerOutputMuteDeferred(muted)
+		if me, ok := c.Book().OwnClient(); ok && me.OutputMuted {
+			_ = c.SendMessageAndWait(ctx, &protocol.ClientUpdate{
+				OutputMuted: protocol.Ptr(false),
+			})
+		}
+		return nil
+	}
 	prev := false
 	if c.voice != nil {
 		prev = c.voice.Status().OutputMuted

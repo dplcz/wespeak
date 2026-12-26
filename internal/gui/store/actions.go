@@ -3108,6 +3108,7 @@ func (s *AppStore) stopStatsPolling() {
 // Shutdown cancels background polling, mining, debouncers, and mic test cleanly.
 func (s *AppStore) Shutdown() {
 	s.stopStatsPolling()
+	s.stopVLANPolling()
 	s.clearHostMessageModalImages()
 	for _, sess := range s.Sessions {
 		sess.clearHostMedia()

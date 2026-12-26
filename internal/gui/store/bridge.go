@@ -248,7 +248,8 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 				service.EventPoke,
 				service.EventClientTalkingChanged,
 				service.EventUpdateProgress,
-				service.EventBluetoothAudioStateChanged:
+				service.EventBluetoothAudioStateChanged,
+				service.EventVLANStateChanged:
 				if timer != nil {
 					timer.Stop()
 					timer = nil
@@ -667,8 +668,16 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 					s.PlayCue(sounds.CueTalkPowerRevoked)
 				}
 			}
-			s.Voice.InputMuted = p.Client.InputMuted
-			s.Voice.OutputMuted = p.Client.OutputMuted
+			ownCh, hasOwnCh := s.OwnChannel()
+			keepLocalMute := s.VLAN.Status.Enabled || s.VLAN.Status.InputMuteLocalOnly ||
+				(hasOwnCh && s.VLAN.Config.AcceptedRisk && s.VLAN.Config.AutoEnableOnVLANChannel &&
+					strings.HasSuffix(strings.ToLower(strings.TrimSpace(ownCh.Name)), "_vlan"))
+			if !keepLocalMute || p.Client.InputMuted {
+				s.Voice.InputMuted = p.Client.InputMuted
+			}
+			if !keepLocalMute || p.Client.OutputMuted {
+				s.Voice.OutputMuted = p.Client.OutputMuted
+			}
 			s.notifyTrayDirty()
 		}
 
@@ -864,6 +873,13 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		s.ApplyBluetoothAudioEvent(p)
+
+	case service.EventVLANStateChanged:
+		p, ok := ev.Payload.(service.VLANStateChangedEvent)
+		if !ok {
+			return
+		}
+		s.ApplyVLANEvent(p)
 	}
 }
 

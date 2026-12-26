@@ -49,6 +49,9 @@ func ChatStage(c *ui.Context, st *store.AppStore) {
 		// Optional server HostBanner (collapsible, safe http/https image + click URL)
 		HostBannerStrip(c, st, p, sess)
 
+		// In-channel experimental VLAN reminder & live quality monitoring strip
+		VLANChannelStrip(c, st, p)
+
 		// Chat tab bar + independent Activity Feed toggle
 		chatTabBar(c, st, p, sess)
 
@@ -100,6 +103,11 @@ func channelTopBar(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *st
 								ui.Text(c, "语音已加密").FontSize(11).FontWeight(500).TextColor(p.Encrypted).SingleLine()
 							}
 						})
+					}
+					if hasCh {
+						VLANTopBarBadge(c, st, p, ch.Name)
+					} else if st.VLAN.Status.Enabled {
+						VLANTopBarBadge(c, st, p, "")
 					}
 				})
 				if hasCh && strings.TrimSpace(ch.Topic) != "" {

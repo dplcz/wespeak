@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -14,6 +15,34 @@ import (
 	"ts3client/internal/packet"
 	"ts3client/internal/vlan"
 	"ts3client/protocol"
+)
+
+var (
+	// ErrVLANDisabled is returned when a VLAN operation is invoked while VLAN is disabled.
+	ErrVLANDisabled = vlan.ErrDisabled
+	// ErrVLANTUNUnsupported is returned when L3 TUN is requested without Windows Wintun support.
+	ErrVLANTUNUnsupported = vlan.ErrTUNUnsupported
+	// ErrVLANTUNRequiresAdmin is returned when opening Wintun without Administrator privileges.
+	ErrVLANTUNRequiresAdmin = vlan.ErrTUNRequiresAdmin
+	// ErrVLANWintunVerification is returned when wintun.dll fails SHA-256 or Authenticode verification.
+	ErrVLANWintunVerification = vlan.ErrWintunVerification
+)
+
+const (
+	// VLANOptimalMTU is the empirically verified Windows L3 TUN MTU (1280 B).
+	VLANOptimalMTU = vlan.FragMTU
+	// VLANOptimalPPS is the empirically verified packet rate limit for lightweight gaming (250 pps).
+	VLANOptimalPPS = 250
+	// VLANOptimalFragBPS is the empirically verified byte rate limit for compliant fragmented mode (200 KB/s).
+	VLANOptimalFragBPS = 204800
+	// VLANOptimalJumboBPS is the empirically verified byte rate limit for experimental jumbo mode (320 KB/s).
+	VLANOptimalJumboBPS = 327680
+	// VLANDefaultBroadcastPPS bounds controlled UDP LAN-discovery broadcast replication.
+	VLANDefaultBroadcastPPS = vlan.DefaultTUNBroadcastPPS
+	// VLANMaxNodes is the default soft limit for Route A small-server peer meshes.
+	VLANMaxNodes = vlan.DefaultMaxNodes
+	// vlanWarningLimit caps the retained recent WARNING lines exposed in VLANStatus.
+	vlanWarningLimit = 8
 )
 
 // VLANConfig configures the experimental FEAT-029 channel VLAN overlay (default disabled).
@@ -57,8 +86,10 @@ type VLANPeerInfo struct {
 	HasGroupKey bool              `json:"hasGroupKey"`
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
-	Jumbo       bool              `json:"jumbo,omitempty"`
-	LastSeen    time.Time         `json:"lastSeen"`
+	Jumbo        bool              `json:"jumbo,omitempty"`
+	LastSeen     time.Time         `json:"lastSeen"`
+	RTTMs        float64           `json:"rttMs,omitempty"`
+	ProbeLossPct float64           `json:"probeLossPct,omitempty"`
 }
 
 // VLANStatus summarizes experimental VLAN state and security/traffic counters.
@@ -90,6 +121,7 @@ type VLANStatus struct {
 	KeepalivesSent      uint64         `json:"keepalivesSent"`
 	ExpiredPeers        uint64         `json:"expiredPeers"`
 	RekeyCount          uint64         `json:"rekeyCount"`
+	Warnings            []string       `json:"warnings,omitempty"`
 }
 
 // VLANBenchConfig configures a WVL1 DataPing benchmark comparing payload sizes (default 440B vs 1280B).
@@ -184,11 +216,23 @@ type VLANTUNConfig struct {
 	AdapterName         string
 	WintunPath          string
 	WintunSHA256        string
+	ExtractDir          string
 	AllowUnsignedWintun bool
 	MTU                 int
 	TCPMSS              int
 	BroadcastPorts      []uint16
 	BroadcastPPS        float64
+}
+
+// VLANWintunInfo summarizes pre-flight Wintun DLL verification and elevation state.
+type VLANWintunInfo struct {
+	Supported         bool   `json:"supported"`
+	Embedded          bool   `json:"embedded"`
+	Elevated          bool   `json:"elevated"`
+	Path              string `json:"path,omitempty"`
+	SHA256            string `json:"sha256,omitempty"`
+	AuthenticodeValid bool   `json:"authenticodeValid"`
+	Error             string `json:"error,omitempty"`
 }
 
 // VLANTUNStatus captures Phase 3 L3 TUN runtime state and security/drop counters.
@@ -220,12 +264,232 @@ type VLANTUNStatus struct {
 	RXErrors               uint64   `json:"rxErrors"`
 }
 
+const (
+	vlanProbeTimeout     = 3 * time.Second
+	vlanProbeWindow      = 10
+	vlanProbePayloadSize = 32
+)
+
+type vlanPeerProbeState struct {
+	pending   map[uint32]time.Time
+	outcomes  [vlanProbeWindow]bool
+	count     int
+	next      int
+	lastRTTMs float64
+}
+
+func (ps *vlanPeerProbeState) record(ok bool) {
+	ps.outcomes[ps.next] = ok
+	ps.next = (ps.next + 1) % vlanProbeWindow
+	if ps.count < vlanProbeWindow {
+		ps.count++
+	}
+}
+
+func (ps *vlanPeerProbeState) prune(now time.Time) {
+	for seq, sentAt := range ps.pending {
+		if now.Sub(sentAt) > vlanProbeTimeout {
+			delete(ps.pending, seq)
+			ps.record(false)
+		}
+	}
+}
+
+func (ps *vlanPeerProbeState) lossPct() float64 {
+	if ps.count == 0 {
+		return 0
+	}
+	lost := 0
+	for i := 0; i < ps.count; i++ {
+		if !ps.outcomes[i] {
+			lost++
+		}
+	}
+	return float64(lost) * 100.0 / float64(ps.count)
+}
+
 type vlanState struct {
-	mgr       *vlan.Manager
-	relay     *vlan.AppRelay
-	tun       *vlan.TUNBridge
-	maintStop chan struct{}
-	maintDone chan struct{}
+	mgr                      *vlan.Manager
+	relay                    *vlan.AppRelay
+	tun                      *vlan.TUNBridge
+	maintStop                chan struct{}
+	maintDone                chan struct{}
+	warnings                 []string
+	peerRTT                  map[protocol.ClientId]*vlanPeerProbeState
+	serverMuteDeferred       bool
+	serverOutputMuteDeferred bool
+}
+
+func (c *Client) isVLANEnabled() bool {
+	mgr := c.getVLANManager()
+	return mgr != nil && mgr.Enabled()
+}
+
+// VLANInputMuteKeptLocal reports whether local microphone mute is currently kept client-side
+// instead of sending client_input_muted=1 to ts3server (which drops VoiceWhisper VLAN traffic).
+func (c *Client) VLANInputMuteKeptLocal() bool {
+	c.mu.Lock()
+	v := c.vlan.serverMuteDeferred
+	c.mu.Unlock()
+	return v
+}
+
+// VLANOutputMuteKeptLocal reports whether local speaker mute (deafen) is currently kept client-side
+// instead of sending client_output_muted=1 to ts3server (which drops VoiceWhisper VLAN traffic).
+func (c *Client) VLANOutputMuteKeptLocal() bool {
+	c.mu.Lock()
+	v := c.vlan.serverOutputMuteDeferred
+	c.mu.Unlock()
+	return v
+}
+
+func (c *Client) setVLANServerMuteDeferred(v bool) {
+	c.mu.Lock()
+	c.vlan.serverMuteDeferred = v
+	c.mu.Unlock()
+}
+
+func (c *Client) setVLANServerOutputMuteDeferred(v bool) {
+	c.mu.Lock()
+	c.vlan.serverOutputMuteDeferred = v
+	c.mu.Unlock()
+}
+
+func (c *Client) takeVLANServerMutesDeferred() (input, output bool) {
+	c.mu.Lock()
+	input = c.vlan.serverMuteDeferred
+	output = c.vlan.serverOutputMuteDeferred
+	c.vlan.serverMuteDeferred = false
+	c.vlan.serverOutputMuteDeferred = false
+	c.mu.Unlock()
+	return input, output
+}
+
+func (c *Client) keepServerMutesClearedForVLAN(ctx context.Context) {
+	me, ok := c.Book().OwnClient()
+	if !ok {
+		return
+	}
+	update := &protocol.ClientUpdate{}
+	needSend := false
+	if me.InputMuted {
+		if c.voice != nil && !c.voice.Status().InputMuted {
+			c.voice.SetInputMuted(true)
+		}
+		c.setVLANServerMuteDeferred(true)
+		update.InputMuted = protocol.Ptr(false)
+		needSend = true
+	}
+	if me.OutputMuted {
+		if c.voice != nil && !c.voice.Status().OutputMuted {
+			c.voice.SetOutputMuted(true)
+		}
+		c.setVLANServerOutputMuteDeferred(true)
+		update.OutputMuted = protocol.Ptr(false)
+		needSend = true
+	}
+	if needSend {
+		_ = c.SendMessageAndWait(ctx, update)
+	}
+}
+
+func (c *Client) restoreServerMutesAfterVLAN(ctx context.Context) {
+	inDeferred, outDeferred := c.takeVLANServerMutesDeferred()
+	update := &protocol.ClientUpdate{}
+	needSend := false
+	if inDeferred && (c.voice == nil || c.voice.Status().InputMuted) {
+		update.InputMuted = protocol.Ptr(true)
+		needSend = true
+	}
+	if outDeferred && (c.voice == nil || c.voice.Status().OutputMuted) {
+		update.OutputMuted = protocol.Ptr(true)
+		needSend = true
+	}
+	if needSend {
+		_ = c.SendMessageAndWait(ctx, update)
+	}
+}
+
+func (c *Client) recordVLANProbeSent(target protocol.ClientId, seq uint32, now time.Time) {
+	c.mu.Lock()
+	if c.vlan.peerRTT == nil {
+		c.vlan.peerRTT = make(map[protocol.ClientId]*vlanPeerProbeState)
+	}
+	ps := c.vlan.peerRTT[target]
+	if ps == nil {
+		ps = &vlanPeerProbeState{pending: make(map[uint32]time.Time)}
+		c.vlan.peerRTT[target] = ps
+	}
+	ps.prune(now)
+	if ps.pending == nil {
+		ps.pending = make(map[uint32]time.Time)
+	}
+	ps.pending[seq] = now
+	c.mu.Unlock()
+}
+
+func (c *Client) recordVLANProbePong(from protocol.ClientId, seq uint32, rtt time.Duration) {
+	c.mu.Lock()
+	ps := c.vlan.peerRTT[from]
+	if ps == nil {
+		c.mu.Unlock()
+		return
+	}
+	if _, ok := ps.pending[seq]; !ok {
+		// Ignore DataPong belonging to external probes such as RunVLANBench.
+		c.mu.Unlock()
+		return
+	}
+	delete(ps.pending, seq)
+	ps.record(true)
+	if rtt > 0 {
+		ps.lastRTTMs = float64(rtt) / float64(time.Millisecond)
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) clearVLANProbeStats() {
+	c.mu.Lock()
+	c.vlan.peerRTT = nil
+	c.mu.Unlock()
+}
+
+func (c *Client) recordVLANLog(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if strings.Contains(msg, "WARNING:") {
+		trimmed := strings.TrimSpace(msg)
+		c.mu.Lock()
+		next := make([]string, 0, len(c.vlan.warnings)+1)
+		for _, w := range c.vlan.warnings {
+			if w != trimmed {
+				next = append(next, w)
+			}
+		}
+		next = append(next, trimmed)
+		if len(next) > vlanWarningLimit {
+			next = next[len(next)-vlanWarningLimit:]
+		}
+		c.vlan.warnings = next
+		c.mu.Unlock()
+	}
+	c.cfg.Logger.Printf("%s", msg)
+}
+
+func (c *Client) clearVLANWarnings() {
+	c.mu.Lock()
+	c.vlan.warnings = nil
+	c.mu.Unlock()
+}
+
+func (c *Client) snapshotVLANWarnings() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.vlan.warnings) == 0 {
+		return nil
+	}
+	out := make([]string, len(c.vlan.warnings))
+	copy(out, c.vlan.warnings)
+	return out
 }
 
 type clientVLANHost struct {
@@ -380,6 +644,10 @@ func (c *Client) notifyVLANDisconnected() {
 	if mgr != nil {
 		mgr.OnDisconnected()
 	}
+	c.clearVLANWarnings()
+	c.clearVLANProbeStats()
+	c.setVLANServerMuteDeferred(false)
+	c.setVLANServerOutputMuteDeferred(false)
 }
 
 func (c *Client) startVLANMaintenance(mgr *vlan.Manager) {
@@ -590,12 +858,12 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 		OnOwnVIPChanged: func(_ netip.Addr) {
 			if tun := c.getVLANTUN(); tun != nil {
 				if err := tun.SyncInterface(); err != nil {
-					c.cfg.Logger.Printf("[vlan-tun] sync after IP conflict failed: %v", err)
+					c.recordVLANLog("[vlan-tun] sync after IP conflict failed: %v", err)
 				}
 			}
 		},
 		OnLog: func(format string, args ...any) {
-			c.cfg.Logger.Printf(format, args...)
+			c.recordVLANLog(format, args...)
 		},
 	}
 	if onPayload != nil {
@@ -607,7 +875,11 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 			onPayload(from, vipStr, uint8(pType), payload)
 		}
 	}
-	c.vlan.mgr = vlan.NewManager(mgrCfg, host, dp)
+	mgr := vlan.NewManager(mgrCfg, host, dp)
+	mgr.AddDataPongListener(func(from protocol.ClientId, seq uint32, rtt time.Duration) {
+		c.recordVLANProbePong(from, seq, rtt)
+	})
+	c.vlan.mgr = mgr
 	return c.vlan.mgr
 }
 
@@ -640,6 +912,21 @@ func (c *Client) dispatchVLANAsync(fn func(ctx context.Context, mgr *vlan.Manage
 	}()
 }
 
+// ConfigureVLAN updates VLANConfig while VLAN is disabled and resets the cached manager
+// so updated parameters take effect on the next EnableVLAN without reconnecting to TS3.
+func (c *Client) ConfigureVLAN(cfg VLANConfig) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if (c.vlan.mgr != nil && c.vlan.mgr.Enabled()) || c.vlan.tun != nil || c.vlan.relay != nil {
+		return errors.New("vlan: cannot reconfigure while VLAN is enabled")
+	}
+	c.cfg.VLAN = cfg
+	c.vlan.mgr = nil
+	c.vlan.warnings = nil
+	c.vlan.peerRTT = nil
+	return nil
+}
+
 // EnableVLAN enables the experimental channel VLAN overlay in the current channel,
 // broadcasts a signed hello, and starts background keepalive / stale-peer eviction / auto-rekey.
 func (c *Client) EnableVLAN(ctx context.Context) error {
@@ -648,6 +935,9 @@ func (c *Client) EnableVLAN(ctx context.Context) error {
 		return err
 	}
 	c.startVLANMaintenance(mgr)
+	// ts3server silently drops VoiceWhisper packets while client_input_muted=1 or client_output_muted=1.
+	// Preserve local mute/deafen in voice.Engine and keep server flags at 0 while VLAN is active.
+	c.keepServerMutesClearedForVLAN(ctx)
 	return nil
 }
 
@@ -668,14 +958,45 @@ func (c *Client) DisableVLAN(ctx context.Context) error {
 	if relay != nil {
 		_ = relay.Close()
 	}
-	if mgr == nil {
-		return nil
+	c.clearVLANWarnings()
+	c.clearVLANProbeStats()
+	var err error
+	if mgr != nil {
+		err = mgr.Disable(ctx)
 	}
-	return mgr.Disable(ctx)
+	c.restoreServerMutesAfterVLAN(ctx)
+	return err
 }
 
 // VLANTUNSupported reports whether this binary was built with Windows Wintun L3 TUN support.
 func VLANTUNSupported() bool { return vlan.TUNSupported() }
+
+// VLANTUNIsElevated reports whether the current process holds Administrator privileges for Wintun.
+func VLANTUNIsElevated() bool { return vlan.TUNIsElevated() }
+
+// VLANTUNEmbedded reports whether this binary bundles an embedded wintun.dll payload.
+func VLANTUNEmbedded() bool { return vlan.WintunEmbedded() }
+
+// InspectWintunDLL performs a pre-flight check of elevation, wintun.dll location/extraction,
+// SHA-256 digest, and Authenticode signature status without loading the DLL.
+func InspectWintunDLL(cfg VLANTUNConfig) VLANWintunInfo {
+	info := vlan.InspectWintun(vlan.TUNConfig{
+		AdapterName:         cfg.AdapterName,
+		WintunPath:          cfg.WintunPath,
+		WintunSHA256:        cfg.WintunSHA256,
+		ExtractDir:          cfg.ExtractDir,
+		AllowUnsignedWintun: cfg.AllowUnsignedWintun,
+	})
+	return VLANWintunInfo{
+		Supported:         vlan.TUNSupported(),
+		Embedded:          info.Embedded,
+		Elevated:          info.Elevated,
+		Path:              info.Path,
+		SHA256:            info.SHA256,
+		AuthenticodeValid: info.AuthenticodeValid,
+		Error:             info.Error,
+	}
+}
 
 // StartVLANTUN opens the platform L3 TUN device (Wintun on Windows with -tags experimental_vlan)
 // and bridges IPv4 traffic into the active VLAN session.
@@ -688,13 +1009,14 @@ func (c *Client) StartVLANTUN(cfg VLANTUNConfig) error {
 		AdapterName:         cfg.AdapterName,
 		WintunPath:          cfg.WintunPath,
 		WintunSHA256:        cfg.WintunSHA256,
+		ExtractDir:          cfg.ExtractDir,
 		AllowUnsignedWintun: cfg.AllowUnsignedWintun,
 		MTU:                 cfg.MTU,
 		TCPMSS:              cfg.TCPMSS,
 		BroadcastPorts:      append([]uint16(nil), cfg.BroadcastPorts...),
 		BroadcastPPS:        cfg.BroadcastPPS,
 		OnLog: func(format string, args ...any) {
-			c.cfg.Logger.Printf(format, args...)
+			c.recordVLANLog(format, args...)
 		},
 	}
 	dev, err := vlan.OpenTUN(tcfg)
@@ -788,6 +1110,32 @@ func (c *Client) SendVLANDataPing(target protocol.ClientId, payloadSize int) (ui
 		return 0, vlan.ErrDisabled
 	}
 	return mgr.SendDataPing(target, payloadSize)
+}
+
+// ProbeVLANPeers sends one lightweight 32 B DataPing to each established peer
+// so VLANStatus can report per-peer RTT and sliding-window probe loss.
+func (c *Client) ProbeVLANPeers() error {
+	mgr := c.getVLANManager()
+	if mgr == nil || !mgr.Enabled() {
+		return vlan.ErrDisabled
+	}
+	now := time.Now()
+	st := mgr.Stats()
+	var firstErr error
+	for _, p := range st.Peers {
+		if !p.Established {
+			continue
+		}
+		seq, err := mgr.SendDataPing(p.ClientID, vlanProbePayloadSize)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		c.recordVLANProbeSent(p.ClientID, seq, now)
+	}
+	return firstErr
 }
 
 // RunVLANBench runs a sequential DataPing benchmark (default 440B vs 1280B) against target.
@@ -901,21 +1249,39 @@ func (c *Client) VLANStatus() VLANStatus {
 		return VLANStatus{}
 	}
 	st := mgr.Stats()
+	now := time.Now()
 	peers := make([]VLANPeerInfo, len(st.Peers))
+	activeSet := make(map[protocol.ClientId]bool, len(st.Peers))
+	c.mu.Lock()
 	for i, p := range st.Peers {
+		activeSet[p.ClientID] = true
+		var rttMs, lossPct float64
+		if ps := c.vlan.peerRTT[p.ClientID]; ps != nil {
+			ps.prune(now)
+			rttMs = ps.lastRTTMs
+			lossPct = ps.lossPct()
+		}
 		peers[i] = VLANPeerInfo{
-			ClientID:    p.ClientID,
-			UID:         p.UID,
-			VIP:         p.VIP,
-			Established: p.Established,
-			Epoch:       p.Epoch,
-			HasGroupKey: p.HasGroupKey,
-			MTU:         p.MTU,
-			Frag:        p.Frag,
-			Jumbo:       p.Jumbo,
-			LastSeen:    p.LastSeen,
+			ClientID:     p.ClientID,
+			UID:          p.UID,
+			VIP:          p.VIP,
+			Established:  p.Established,
+			Epoch:        p.Epoch,
+			HasGroupKey:  p.HasGroupKey,
+			MTU:          p.MTU,
+			Frag:         p.Frag,
+			Jumbo:        p.Jumbo,
+			LastSeen:     p.LastSeen,
+			RTTMs:        rttMs,
+			ProbeLossPct: lossPct,
 		}
 	}
+	for id := range c.vlan.peerRTT {
+		if !activeSet[id] {
+			delete(c.vlan.peerRTT, id)
+		}
+	}
+	c.mu.Unlock()
 	return VLANStatus{
 		Enabled:             st.Enabled,
 		ChannelID:           st.ChannelID,
@@ -944,5 +1310,6 @@ func (c *Client) VLANStatus() VLANStatus {
 		KeepalivesSent:      st.KeepalivesSent,
 		ExpiredPeers:        st.ExpiredPeers,
 		RekeyCount:          st.RekeyCount,
+		Warnings:            c.snapshotVLANWarnings(),
 	}
 }

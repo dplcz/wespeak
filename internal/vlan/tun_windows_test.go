@@ -92,6 +92,15 @@ func TestVerifyWintunDLLAndPathChecks(t *testing.T) {
 	if err := verifyWintunDLL(dummy, wantHex, false); !errors.Is(err, ErrWintunVerification) {
 		t.Fatalf("expected unsigned dummy binary rejected by WinVerifyTrustEx, got %v", err)
 	}
+
+	info := InspectWintun(TUNConfig{WintunPath: dummy, WintunSHA256: wantHex, AllowUnsignedWintun: false})
+	if info.SHA256 != wantHex || info.AuthenticodeValid || info.Error == "" {
+		t.Fatalf("unexpected InspectWintun(unsigned) result: %+v", info)
+	}
+	infoAllow := InspectWintun(TUNConfig{WintunPath: dummy, WintunSHA256: wantHex, AllowUnsignedWintun: true})
+	if infoAllow.SHA256 != wantHex || infoAllow.Error != "" {
+		t.Fatalf("unexpected InspectWintun(allowUnsigned) result: %+v", infoAllow)
+	}
 }
 
 func TestUnmanagedMemoryCopyHelpers(t *testing.T) {
