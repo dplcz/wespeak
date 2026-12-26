@@ -105,21 +105,21 @@
   * 完整加密 UDP 握手：AES-128-EAX、P-256 身份（LibTomCrypt DER）、异步可取消 Hashcash 安全等级挖矿、ECDSA 证明、RSA Puzzle 及固定官方根公钥的 ECQV 证书链验证。
   * 声明驱动代码生成（`cmd/tsgen`）：覆盖 16 组枚举、196 个错误码、249 项权限常量、228 条 S2C/C2S 消息及线程安全的 `book/` 内存状态树。
   * QuickLZ 1.5.0 压缩、双通道 Selective Repeat ARQ、60 秒滑动窗口延迟/抖动/丢包统计、指数退避自动重连（保留断线前频道与会话缓存的频道密码哈希），以及服务端 `HostMessage`（`log`/`modal`/`modalquit`）与 `HostBanner`/`HostButton`。
-  * 完整管理与社交功能：权限密钥兑换/增删查、踢出/封禁/移动/发言权管控、服务器组与频道组分配、频道增删改排序、服务器参数编辑、封禁列表、客户端数据库与成员检索、离线消息收发、TCP `30033` 头像上传与自定义图标缓存。
+  * 完整管理与社交功能：权限密钥兑换/增删查、踢出/封禁/移动/发言权管控、服务器组与频道组分配、频道增删改排序、服务器参数编辑、封禁列表（含 `bandelall` 接口）、客户端数据库与成员检索、离线消息收发、投诉、临时密码、服务端日志查看与 `SendChatClosed` 服务层接口（`FEAT-026`），以及 TCP `30033` 头像上传与自定义图标。
 * **纯 Go 实时语音引擎与手机蓝牙音频接收（`voice/`）**
   * 纯 Go `gopus`（`OpusVoice` 48 kHz 单声道 / `OpusMusic` 48 kHz 立体声，支持 FEC/PLC）、纯 Go `rnnoise-go` 神经网络降噪（音乐频道自动旁路）以及桌面端可选纯 Go 双滤波器 **PBFDAF 软件回声消除（AEC）**。
   * 自动神经网络+信噪比 VAD（60 ms 前导防吃字、500 ms 尾音保持）、手动门限、按住说话（PTT）、持续发送、发射增益/限幅/慢速 AGC、`NP=0`/`NP=1` 密语路由、自适应抖动缓冲与**每用户 0%–400% 独立音量混音**。
   * 基于无锁 SPSC 环形缓冲的原生音频驱动：**WASAPI**（Windows）、**Core Audio / Audio Queue**（macOS）、**PulseAudio / PipeWire**（Linux `libpulse`）及 **AAudio** 硬件 AEC/NS（Android）。
   * **手机蓝牙音频接收（A2DP Sink，`voice/btaudio/`）**：Windows 10/11 零 CGO WinRT `AudioPlaybackConnection`，支持基于 `AudioPolicyConfig` 的单会话输出路由唤醒（解决重连无声且不中断全机音频）；Linux 通过 BlueZ D-Bus 接入。
 * **跨端共享原生 GPU 界面与 Android 客户端（`internal/gui/` · `cmd/ts3gui/` · `cmd/ts3android/`）**
-  * 5 大核心共享视图（工作区、书签、身份与挖矿、音频与离线试麦、设置），深/浅/跟随系统主题、虚拟化频道树与管理员拖拽移动排序、`Ctrl+K` 快捷命令面板、多服务器保留标签页与流量统计、29 类无损压缩内嵌提示音。
+  * 5 大核心共享视图（工作区、书签、身份与挖矿、音频与离线试麦、设置），音频与通用设置采用多级可展开结构（`UI-006`、`UI-007`），编辑表单支持未保存状态提示（`UI-005`），深/浅/跟随系统主题、虚拟化频道树与管理员拖拽移动排序、`Ctrl+K` 快捷命令面板、多服务器保留标签页与流量统计、断线保留已加载头像/图标与手动重连自动回原频道（`BUG-010`）、头像/图标/BBCode 有界 LRU 磁盘缓存（`FEAT-023`）以及 29 类无损压缩内嵌提示音。
   * 安全 BBCode 渲染与输入补全（防 SSRF 远程图片加载、`↑`/`↓` 已发消息回溯）、限时身份二维码跨端同步（桌面展示 → Android 离线 ZXing 扫码）、系统托盘、全局热键与跨平台 `HoldKeyMonitor`（Windows/macOS/X11/Wayland Portal），以及 Ed25519 签名校验的应用内更新器。
-  * Android 竖屏响应式界面，集成 `WeSpeakCallService` 前台保活通话服务、`AudioManager` 音频焦点/路由、`NetworkCallback` 切网快重连，以及轮转日志与崩溃报告一键导出。
+  * Android 竖屏响应式界面，集成通话态音频路由一键快捷切换（`FEAT-022`）、`WeSpeakCallService` 前台保活通话服务、`AudioManager` 音频焦点/路由、`NetworkCallback` 切网快重连，以及轮转日志与崩溃报告一键导出。
 * **实验性频道虚拟局域网（`FEAT-029`，仅桌面端与 CLI — `internal/vlan/` · `cmd/ts3vlan/`）**
   * 面向 2–4 人自建 TS3 服务端，无需额外开放端口：采用 `prime256v1` 签名的 `plugincmd` 控制面 + 端到端加密 `VoiceWhisper`（`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 64 位防重放窗口）数据面，按频道自动分配 `10.244.<cid%250>.x/24` 隔离地址。
-  * 桌面端采用双条件自动接入（本地显式确认开启 + 频道名以 `_vlan` 结尾），提供 2 秒实时 `DataPing` 延迟/丢包浮层；独立工具 `cmd/ts3vlan` 支持免驱动 TCP (SACK)/UDP 端口转发及可选零 CGO Windows Wintun L3 虚拟网卡。
+  * 桌面端采用双条件自动接入（本地显式确认开启 + 频道名以 `_vlan` 结尾），提供 2 秒实时 `DataPing` 延迟/丢包浮层、Windows 无管理员权限启动网卡时的提权重启引导，以及虚拟网卡未启动时隐藏通道指标的提示态；独立工具 `cmd/ts3vlan` 支持免驱动 TCP (SACK)/UDP 端口转发及可选零 CGO Windows Wintun L3 虚拟网卡。
 * **本地持久化与交互式终端（`storage/` · `cmd/ts3cli/`）**
-  * 零依赖 JSON 原子持久化（`identities.json`、`bookmarks.json`、`settings.json`），兼容官方 TS3 `.ini` 身份文件双向导入导出；纯 `service/` 驱动的 `ts3cli` 覆盖离线管理、在线 REPL、实时电平表（`/voice meter`）与链路诊断（`/stats`）。
+  * 零依赖 JSON 原子持久化（`identities.json`、`bookmarks.json`、`settings.json`），兼容官方 TS3 `.ini` 身份文件双向导入导出，已提供基于标准库的 `PassphraseProtector`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与原子迁移接口（`FEAT-027`，默认保持明文兼容）；纯 `service/` 驱动的 `ts3cli` 覆盖离线管理、在线 REPL、实时电平表（`/voice meter`）与链路诊断（`/stats`）。
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
@@ -314,11 +314,11 @@ _更多设计与细节请查阅项目文档：_
 - [x] 跨端共享原生 GPU 桌面界面、Android 客户端（前台保活、二维码扫码导入）与交互式 CLI
 - [x] 服务端 `HostMessage`/`HostBanner`/`HostButton`、安全 BBCode、头像与自定义图标、客户端数据库、离线消息及 Ed25519 签名更新器
 - [x] 零分配包/加解密热路径（`TASK-012`）与实验性频道 VLAN（`FEAT-029`，GUI 与 `cmd/ts3vlan`）
-- [ ] Android 通话态音频路由一键快捷切换按钮（`FEAT-022`）
-- [ ] 头像、自定义图标与 BBCode 远程图片持久化磁盘 LRU 缓存（`FEAT-023`）
+- [x] Android 通话态音频路由一键快捷切换按钮（`FEAT-022`，待真机验证）
+- [x] 头像、自定义图标与 BBCode 远程图片持久化磁盘 LRU 缓存（`FEAT-023`，待完整验证）
 - [ ] 完整服务器/频道分组与权限矩阵管理界面（`FEAT-024`）
-- [ ] 补齐剩余社交与运维协议：投诉、临时密码、服务端日志查看（`FEAT-026`）
-- [ ] `storage.SecretProtector` 主密码或系统凭据库（Keyring）加密实现（`FEAT-027`）
+- [x] 补齐剩余社交与运维协议：投诉、临时密码、服务端日志查看、`bandelall` 与 `SendChatClosed`（`FEAT-026`，服务层接口，待实服验证）
+- [x] `storage.SecretProtector` 主密码 AES-256-GCM 加密与迁移接口（`FEAT-027`，默认明文兼容，GUI 入口待接入）
 - [ ] macOS Developer ID 签名公证（`TASK-003`）与 `mygo v1.0` 架构升级（`TASK-006`）
 
 完整待办事项与验证清单请见 [open issues](https://github.com/dplcz/wespeak/issues) 与 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。

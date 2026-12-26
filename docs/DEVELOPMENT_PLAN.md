@@ -25,27 +25,28 @@
 
 ---
 
-## 2. 当前基线（Milestone 0 ~ Milestone 6 — 已发布 `v0.2.1`，`main` 合入至 PR #29）
+## 2. 当前基线（Milestone 0 ~ Milestone 6 — 已发布 `v0.2.3`，准备发布 `v0.2.4` / PR #36）
 
-截至 **`v0.2.1`**（PR #10–#23）及后续 **`main` 合入至 PR #29**（`57edd8e`，含 PR #24–#29），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD、下压式限幅及 PR #28 零分配双滤波 PBFDAF + 回声感知 RES/NLP 桌面软件 AEC）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的跨端共享界面（`internal/gui/`）、Windows/macOS/Linux 原生桌面端与 Android 客户端（`cmd/ts3android/`，详见 [`ANDROID_INTEGRATION_PLAN.md`](ANDROID_INTEGRATION_PLAN.md)）。PR #20–#29 的核心特性与修复（`BUG-006`–`008`、`FEAT-015`、`FEAT-017`–`021`）均已通过实机验收（详见 [`ISSUE_TRACKER.md`](ISSUE_TRACKER.md)）；`fix/stage0-transport-security` 分支正在收口 Stage 0 传输安全加固（`BUG-009`、禁用握手后 `FakeKey` 回退、重组/分片/Puzzle 上界及 `Ping`/`Pong` `SharedMac` 校验）。Windows、Linux、macOS 与 Android 四端均已实机测试通过；29 个内嵌 `.wav` 提示音已无损压缩为 `.wav.z` 并完整入库。
+截至 **`v0.2.3`**（`97b88de`，PR #10–#33）及后续 **`main` 合入至 PR #36**（`b896598`），已完成 M0 握手登录基线、M1 协议代码生成/传输层完备化、M2 Book 状态树同步/高层客户端 SDK、M3 本地持久化存储（含 PR #34 可选 `PassphraseProtector` AES-256-GCM 加密与迁移，默认保持明文兼容）、M4 纯 Go 零 CGO 实时语音通话子系统（含纯 Go RNNoise 神经网络降噪、Automatic/Manual VAD、下压式限幅及 PR #28 零分配双滤波 PBFDAF + 回声感知 RES/NLP 桌面软件 AEC）、M5 面向 `egoist/mygo` 的纯 DTO 服务门面层（`service/`，已扩至 10 大服务域并含 PR #34 社交/运维协议收口）与 `cmd/ts3cli` 全面迁移，以及 M6 基于 `github.com/egoist/mygo` 的跨端共享界面（`internal/gui/`）、Windows/macOS/Linux 原生桌面端与 Android 客户端（`cmd/ts3android/`，详见 [`ANDROID_INTEGRATION_PLAN.md`](ANDROID_INTEGRATION_PLAN.md)）。PR #30–#33 已完成传输证书链与安全加固（`BUG-009`）、包/加解密热路径零分配优化（`TASK-012`）及实验性频道 VLAN（`FEAT-029`，Windows 发行版自 `v0.2.3` 起默认内置官方签名 Wintun `0.14.1` 并默认关闭）；PR #34–#36 新增 Android 音频路由快捷切换、头像/图标/BBCode 磁盘 LRU 缓存、未保存变更提示、音频与通用设置多级折叠菜单、断线保留头像/图标与手动重连回原频道、Windows VLAN 提权重启及未启动网卡状态隐藏（以上新增项状态与验收进度详见 [`ISSUE_TRACKER.md`](ISSUE_TRACKER.md)）。29 个内嵌 `.wav` 提示音已无损压缩为 `.wav.z` 并完整入库。
 
 | 模块 | 路径 | 当前能力 |
 |---|---|---|
-| 加解密与身份 | `internal/crypto/` | AES-128-EAX（16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 双向编解码、异步可取消 Hashcash 安全等级提升（带进度回调与单调进度保留）、ECDSA 证明、TS3 `.ini` 身份双向混淆/反混淆（严格对齐 §4.5）、TS3 3.1+ ECQV License 证书链校验与派生、RSA Puzzle 求解、会话密钥缓存、密码 SHA1+Base64 哈希与 `UIDFromOmega` |
+| 加解密与身份 | `internal/crypto/` | AES-128-EAX（`EAX*To` 池化零逃逸优化，16B/8B Tag）、P-256 身份生成与 LibTomCrypt DER 双向编解码、异步可取消 Hashcash 安全等级提升（带进度回调与单调进度保留）、ECDSA 证明、TS3 `.ini` 身份双向混淆/反混淆（严格对齐 §4.5）、固定官方根公钥的 TS3 3.1+ ECQV License 证书链与有效期嵌套校验（`BUG-009`）、可取消有界 RSA Puzzle 求解、会话密钥缓存（近 3 代 `genID` 自动淘汰）、密码 SHA1+Base64 哈希与 `UIDFromOmega` |
 | 压缩算法 | `internal/quicklz/` | QuickLZ 1.5.0 Level 1 压缩与解压（完整兼容 C2S/S2C 压缩标志） |
-| 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
+| 底层封包 | `internal/packet/` | C2S(13B)/S2C(11B) 包头（`EncodeTo`/`ParseS2CTo` 热路径 `0 B/op`）、9 种包类型、标志位（`UE`/`CP`/`NP`/`FR`）、`Init0..4` & `Init127`、命令分片切分 |
 | 命令解析 | `internal/command/` | TS3 参数转义/反转义、`|` 多行响应解析、有序命令构造器、`IsLow` 标记、`return_code` 注入、`Command.String()/Bytes()` 往返序列化 |
 | 离线测试模拟 | `internal/ts3mock/` | 纯 Go 本地 TS3 3.1+ UDP 协议模拟服务器（支持分片/压缩命令、多会话重连、`notifyconnectioninfo`/`notifyserverconnectioninfo`、`524`/权限错误注入及双向加密语音）与可控模拟音频设备后端，支撑离线并发与恢复压测 |
 | 协议代码生成 | `cmd/tsgen/` | 纯 Go 零依赖 TOML+CSV 生成器（支持 `-target protocol` 与 `-target book`，`go generate ./...` 幂等，`TestGeneratorIdempotent` 双向守护） |
 | 强类型协议层 | `protocol/` | 自动生成 16 组枚举/Bitflags、196 个错误码（`*TS3Error` 支持 `errors.Is` 与 `524` `FloodRetryAfter()` 解析）、249 个权限常量、228 条 S2C/C2S 消息及统一 `DecodeS2C(cmd)`（兼容负数 `IconId`、`-1` 无符号配额与未知字段跳过） |
-| 传输层 | `transport/` | UDP 收发循环、握手状态机（日志已脱敏远端 IP，透出服务器公钥与 UID）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、零分配 60s 滑动窗口上下行码率（1s/1m 分流）、滚动 Ping 抖动（`PingDeviation`）与超时 Ping 清理防泄露、`SetConnectionInfo` 完整指标上报、静默心跳超时检测与 `initserver` 先投递保障 |
+| 传输层 | `transport/` | UDP 收发循环、握手状态机（默认拒绝非官方 `root`、禁用握手后 `FakeKey` 回退、重组/分片上界与日志密码脱敏）、`Command`/`CommandLow` 双通道收发与 ARQ、加密及明文（`SharedMac` 校验）S2C `Ack`/`AckLow` 与 `Ping`/`Pong`、`Voice`/`VoiceWhisper` 独立 `PId`/`GenId` 16-bit 回绕收发与加密/明文自动切换、零分配 60s 滑动窗口上下行码率（1s/1m 分流）、滚动 Ping 抖动（`PingDeviation`）与超时 Ping 清理防泄露、`SetConnectionInfo` 完整指标上报、静默心跳超时检测与 `initserver` 先投递保障 |
 | 状态镜像层 | `book/` | 混合式代码生成（11 个实体深拷贝模型 + 29 条 `MessagesToBook` 同步规则）+ 并发安全 `RWMutex` 包装、前驱链表 `Order` 维护与有序频道树构建、频道订阅状态跟踪（§4.8）、语音加密有效状态判定与运行时 `IsTalking`/`IsWhispering` 扩展 |
-| 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志设置持久化；预留 `SecretProtector` 加密扩展点 |
+| 本地持久化层 | `storage/` | 纯 Go 零依赖 JSON 原子落盘（默认便携 `<exe>/data`，`go-build`/只读目录自动回退 `os.UserConfigDir()/gots3client`，支持 `-config-dir` / `TS3CLIENT_CONFIG_DIR` 覆盖）；多身份 CRUD、默认身份、TS3 `.ini` 双向导入导出与 UID 校验、异步可取消安全等级提升；书签与每用户音量/音频/快捷键/日志/VLAN 设置持久化；`SecretProtector` 默认 `PlaintextProtector`，已实现标准库 `PassphraseProtector`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与 `Store.MigrateSecretProtector`（`FEAT-027`，待接入 GUI 入口） |
 | 实时语音子系统 | `voice/` | `voice/protocol`（Voice & `NP=0`/`NP=1` Whisper 编解码、加密判定、300ms 说话超时跟踪）；`voice/codec`（纯 Go `github.com/thesyncim/gopus` 封装 `OpusVoice`/`OpusMusic`、品质码率映射、In-Band FEC、PLC 与软限幅）；`voice/pipeline`（16-bit `VId` 回绕自适应 Jitter Buffer、多路立体声混音器、纯 Go RNNoise 降噪、Automatic/Manual VAD、TX 增益与下压限幅/AGC、PTT/持续发送/Whisper 路由）；`voice/audio`（跨平台抽象接口 + 零锁 SPSC 环缓冲/帧池/重采样器 + Windows WASAPI + macOS Core Audio + Linux libpulse）；`voice.Engine` 协调器（受 `wg` 追踪的防重入设备失效自动恢复） |
 | 高层客户端 SDK | `client/` | 完整 `Connect` 编排（含 `channellistfinished` + 自身入场等待 + 自动全频道订阅）、频道切换与密码哈希、三类文本聊天与 `Poke`、自身状态与语音硬件/静音联动、按需异步通知等待查询（`FetchClientConnectionInfo`/`FetchServerConnectionInfo`/`FetchChannelDescription`/`FetchClientVariables`/`FetchServerVariables`）、语音生命周期与频道加密/编解码热切换、防抖合并及带 `524` 退避重试的硬件上报、非阻塞多订阅者强类型事件总线、指数退避自动重连与重连后 `Book`/`Voice`/静音状态重建 |
-| 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ 7 大纯 JSON `camelCase` DTO 服务（`ConnectionService`/`ChannelService`/`ChatService`/`VoiceService`/`IdentityService`/`BookmarkService`/`AudioDeviceService`，M6 增补 `StartMicTest`/`StopMicTest` 离线试麦、`PlaySound` 本地提示音与 `ConfigDir`）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
+| 服务门面层 | `service/` | 面向 `egoist/mygo` 的纯 Go 零 UI 依赖服务门面：`service.App` 顶层协调器（单会话管理并预留 `SessionID`、支持跨会话反复连断、非阻塞多订阅者事件总线 + 20Hz 音频电平节流 + 背压下挥发事件优先丢弃）+ **10 大纯 JSON `camelCase` DTO 服务**（`Connection`/`Channel`/`Chat`/`Voice`/`Identity`/`Bookmark`/`AudioDevice`/`BluetoothAudio`/`VLAN`/`Update`，含离线试麦、提示音、头像/图标、管理/投诉/临时密码/`logview`/`bandelall`/`SendChatClosed` 等）+ 统一 `*service.Error` 错误码与 `524` `RetryAfterMs` 映射 + 反射契约门禁测试 |
+| 实验性频道 VLAN | `internal/vlan/` & `cmd/ts3vlan/` | 桌面与 CLI 专用（移动端排除，`FEAT-029`）：`prime256v1` 签名 `plugincmd` 控制面 + E2EE `VoiceWhisper`（`X25519` + `HKDF-SHA256` + `AES-256-GCM`）数据面、原子整包限速、独立 `cmd/ts3vlan`（端口转发与可选 Windows Wintun L3 TUN）；桌面端支持双条件自动接入、Windows 发行版默认内嵌签名 Wintun `0.14.1`（默认关闭）及提权重启（`0f45134`） |
 | 交互式终端与调试工具 | `cmd/ts3cli/` & `cmd/ts3login/` | `cmd/ts3cli` 已全面迁移为纯 `service/` 消费端（AST 静态导入单测守护零核心层耦合），覆盖全部离线管理子命令（`devices`/`identity`/`bookmark`/`settings`）、书签/持久化/一次性身份连接与完整在线 REPL（频道树、聊天/戳一戳、改状态、全套语音/RNNoise/VAD/PTT/Whisper 控制，以及新增 `/stats` `/net` 连接统计查询）；保留 `cmd/ts3login` 用于底层排查 |
-| 原生桌面客户端 | `cmd/ts3gui/` | 基于 `github.com/egoist/mygo`（`v0.11.1`）的 100% 纯 Go 零 CGO Native UI 桌面端：含 5 大视图（工作区/书签/身份/音频/设置）、自绘标题栏/频道树/多标签聊天/三态详情栏/语音底座/GPU 试麦电平条/延迟曲线/`Ctrl+K` 面板、16ms 批合并 `EventBridge` 与独立 20Hz `AudioLevelSignal`、系统托盘、全局快捷键、跨平台零 CGO `HoldKeyMonitor` 按住热键、29 类本地事件提示音，以及 AST 边界/去技术黑话文案/无 GPU 渲染契约测试 |
+| 跨端共享 GUI 与入口 | `internal/gui/`、`cmd/ts3gui/` & `cmd/ts3android/` | 基于 `github.com/egoist/mygo`（`v0.11.1`）的跨端原生 GPU UI（桌面端 `CGO_ENABLED=0`，Android 端 `CGO_ENABLED=1`）：含 5 大视图（工作区/书签/身份/音频/设置，音频与通用设置采用多级可展开结构）、未保存变更提示、自绘标题栏/频道树（含头像与图标、断线保留与重连回原频道）/多标签聊天（BBCode 渲染与补全、`HostBanner`/`HostButton`）/三态详情栏/语音底座/GPU 试麦电平条/延迟曲线/`Ctrl+K` 面板、Android 音频路由快捷切换、`<configDir>/cache/` 有界 LRU 磁盘图片缓存、系统托盘、全局快捷键与跨平台 `HoldKeyMonitor`、29 类本地事件提示音、VLAN 频道提示与监控浮层，以及 AST 边界/文案/无 GPU 渲染契约测试 |
 
 ### 2.1 M0~M6 实测结论与避坑记录（后续里程碑须知）
 1. **真实 TS3 `3.13.7` 下发明文 `Ack`/`AckLow`**：虽然 `ts3protocol.md` §3.2.3 称 Ack 加密，但实测真实 TS3 `3.13.7` 服务端下发的 S2C `Ack` 带 `FlagUnencrypted (0x80)`、`MAC == SharedMac` 与 2 字节明文 `PId`；`transport/` 已同时兼容加密与 `SharedMac` 校验的明文 Ack（含单测与真机 `len(pending) == 0` 断言）。
@@ -115,12 +116,18 @@ ts3client/
 │   ├── tsgen/                 # [M1] 从 tsdeclarations 生成 protocol/ 与 book/ 代码
 │   ├── ts3login/              # [M0] 最小握手登录调试工具（保留用于底层排查）
 │   ├── ts3cli/                # [M2~M5] 完整无界面交互终端（覆盖状态、聊天、语音、书签）
-│   └── ts3gui/                # [M6] 基于 egoist/mygo 的纯 Go 零 CGO 原生桌面 GUI（主体已落地）
+│   ├── ts3vlan/               # [FEAT-029] 实验性频道 VLAN 独立 CLI（探测、基准、转发、Windows TUN）
+│   ├── ts3gui/                # [M6] 基于 egoist/mygo 的纯 Go 零 CGO 原生桌面 GUI 入口
+│   └── ts3android/            # [M6] 基于 egoist/mygo 的 Android 移动端薄入口
 ├── internal/
+│   ├── gui/                   # [M6] 桌面与 Android 共享视图/组件/状态/主题/提示音
+│   ├── androidvoice/          # [M6] Android Kotlin 前台通话保活与扫码插件
+│   ├── vlan/                  # [FEAT-029] 实验性频道 VLAN 核心包（移动端排除）
 │   ├── command/               # [M0] TS3 命令行编解码与转义
 │   ├── crypto/                # [M0] EAX / P-256 / Hashcash / ECQV License / RSA Puzzle
 │   ├── packet/                # [M0] UDP 报文头与包结构
-│   └── quicklz/               # [M0] QuickLZ 1.5.0 Level 1
+│   ├── quicklz/               # [M0] QuickLZ 1.5.0 Level 1
+│   └── ts3mock/               # [M5+] 本地纯 Go TS3 3.1+ 仿真服务端与模拟音频后端
 ├── transport/                 # [M0+M1+M4] UDP 传输、握手、ARQ、CommandLow、Voice 收发通道
 ├── protocol/                  # [M1] 自动生成的枚举、错误码、权限与强类型消息
 ├── book/                      # [M2] 并发安全状态树与 MessagesToBook 自动状态同步引擎
@@ -282,13 +289,13 @@ ts3client/
 **目标**：以极薄表现层接入 [`github.com/egoist/mygo`](https://github.com/egoist/mygo)（详见 [`docs/M6_GUI_DESIGN.md`](M6_GUI_DESIGN.md)），构建 100% 纯 Go、零 CGO、零 WebView 的现代轻量桌面 TeamSpeak 3 客户端。
 
 - **已完成交付（`45b9ac1`）**
-  1. **纯 Go `mygo` Native UI 架构与状态中心（`cmd/ts3gui/internal/{store,theme}/`）**：
+  1. **纯 Go `mygo` Native UI 架构与状态中心（`internal/gui/{store,theme}/`）**：
      - 采用 `github.com/egoist/mygo v0.11.1` 原生 GPU 绘制，进程内直接强类型调用 `service.App.*`，零 IPC 序列化与前端构建链；
      - 实现 `AppStore`、`EventBridge`（16ms 批量合并频道/成员增量事件 + 独立 20Hz `AudioLevelSignal` 局部重绘）、`gui_prefs.json` 界面偏好持久化，以及深/浅色语义 Token、嵌入式 SVG 图标与去技术化中文文案表。
-  2. **完整 5 大视图与核心交互组件（`cmd/ts3gui/internal/{views,components}/`）**：
+  2. **完整 5 大视图与核心交互组件（`internal/gui/{views,components}/`）**：
      - 覆盖未连接欢迎页/已连接三栏工作区（`workspace_view`）、书签页（`bookmarks_view`）、身份与安全等级提升页（`identities_view`）、音频与试麦设置页（`audio_view`）、通用设置页（`settings_view`）；
      - 配套自绘无边框标题栏、左侧导航栏、虚拟化频道树、多标签聊天与频道动态分离舞台、三态上下文详情栏（成员独立音量 0%~400% / 频道 / 服务器）、底部语音底座、GPU 实时试麦电平条、网络延迟气泡、`Ctrl+K` 快捷命令面板及各类业务弹窗。
-  3. **原生桌面集成与本地提示音（`cmd/ts3gui/internal/{desktop,sounds}/` + `service/`）**：
+  3. **原生桌面集成与本地提示音（`internal/gui/{desktop,sounds}/` + `service/`）**：
      - 系统托盘、`mygo.GlobalShortcut` 切换型热键与 `HoldKeyMonitor` 按住说话和密语。Windows 使用虚拟键，macOS 通过 Quartz 读取已授权键位，Linux 使用 X11 键鼠或 Wayland 系统授权快捷键。无授权时仅处理当前窗口支持的按键。
      - 在 `service/` 增量扩展 `AudioDeviceService.StartMicTest`/`StopMicTest`（`service/mic_tester.go` 离线试麦与可选耳返）、`AudioDeviceService.PlaySound`（`service/sound_player.go` 本地 WAV 提示音播放，提前落地 M7 Sound Pack 基础能力）与 `ConfigDir` 字段；
      - 同步修复 `transport/` Ping 丢包统计与握手细节（`ping_loss_test.go`）及 `voice/pipeline/` Jitter Buffer 丢包恢复（`jitter_loss_test.go`）。
@@ -298,18 +305,18 @@ ts3client/
 - **M6 验收与后续跟进**
   - `*.wav` 提示音资产与 `.gitignore` 例外规则（`!internal/gui/sounds/assets/*.wav`）已入库并随仓库构建验证通过（`TASK-002` 已闭环）。
   - Windows、Linux、macOS 与 Android 四端均已实机测试通过并随 `v0.2.0` 发布（详见 [`docs/ISSUE_TRACKER.md`](ISSUE_TRACKER.md)）。
-  - 后续工程化演进（macOS Developer ID 签名与公证 `TASK-003`、跨平台 `latest.json` 自更新 `TASK-004`、Android Release Keystore 正式签名与保活指南 `TASK-011`、`mygo v1.0` 迁移 `TASK-006`、`ci.yml` 移除 `continue-on-error: true` `TASK-001`）统一在 [`docs/ISSUE_TRACKER.md`](ISSUE_TRACKER.md) 跟踪。
+  - 后续工程化演进（macOS Developer ID 签名与公证 `TASK-003`、跨平台 `latest.json` 自更新 `TASK-004`、Android Release Keystore 正式签名与保活指南 `TASK-011`、`mygo v1.0` 迁移 `TASK-006`、macOS CI 稳定性观察 `TASK-001`）统一在 [`docs/ISSUE_TRACKER.md`](ISSUE_TRACKER.md) 跟踪。
 
 ---
 
 ### Milestone 7（远期扩展，按需迭代）
 
-以下功能不在当前“基本功能”前置阻塞范围内，待 GUI 成型或有明确需求时逐步补齐：
-- **文件与图标传输（TCP FileTransfer，默认端口 30033）**：用户头像、服务器/频道图标本地缓存、频道文件浏览器上传与下载。
-- **服务器管理与权限系统**：在线兑换权限密钥（`FEAT-001`）及第一批成员管控/频道增删改（`FEAT-007` / `FEAT-008`）已合入 `v0.2.0`（待真实 TS3 `3.13.7` 回归）；服务器组与频道组编辑、权限密钥生成/列表/删除、服务器信息编辑、封禁列表、投诉与完整权限矩阵保留在 M7。
-- **多服务器标签页**：同时维持多个 `client.Client` 实例与独立语音焦点切换。
-- **高级音频 DSP 与音效包扩展**：回声消除（AEC）、自定义外部提示音包切换（纯 Go RNNoise 降噪已于 M4 完成，内置基础提示音播放已于 M6 提前落地）。
-- **历史协议兼容**：旧版 TS3 `< 3.1` 握手实测验证与 TeaSpeak 等第三方服务端细化适配。
+以下部分能力已逐步落地，其余待按需迭代（最新状态以 [`ISSUE_TRACKER.md`](ISSUE_TRACKER.md) 为准）：
+- **文件与图标传输（TCP FileTransfer，默认端口 30033）**：用户头像、自定义图标及有界 LRU 磁盘图片缓存（`FEAT-010`/`011`/`023`）已合入；通用频道文件浏览器（`FEAT-012`）保持搁置待评估。
+- **服务器管理与权限系统**：成员管控、频道增删改排序、成员分组分配、权限密钥增删改查兑换、服务器信息与封禁列表、客户端数据库与离线消息、投诉/临时密码/`logview`/`bandelall`/`SendChatClosed`（`FEAT-026`，待实服验证）已合入；完整服务器/频道组与权限矩阵编辑 UI（`FEAT-024`）为下一阶段重点。
+- **多服务器并发会话**：多标签连接与切换已落地，并发多 `client.Client` 会话与统一语音焦点仲裁（`FEAT-025`）仍为搁置状态。
+- **安全与高级音频 DSP / 音效包**：纯 Go RNNoise 降噪（M4）、桌面双滤波 PBFDAF 软件 AEC（`FEAT-020`）、`PassphraseProtector` 本地凭据加密与迁移 API（`FEAT-027`，待接入 GUI 主密码入口）已合入；外部自定义音效包（`FEAT-028`）保持搁置。
+- **历史协议兼容**：旧版 TS3 `< 3.1` 握手实测验证与旧编解码提示（`TASK-013`）保持搁置。
 
 ---
 

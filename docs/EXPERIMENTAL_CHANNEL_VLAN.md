@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入已完成双机实测与静音/闭麦回归并合入 `main`（[PR #33](https://github.com/dplcz/wespeak/pull/33)，`a085e59`）  
+> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入已合入 `main`（[PR #33](https://github.com/dplcz/wespeak/pull/33)，`a085e59`），Windows 发行版自 `v0.2.3`（`97b88de`）起默认内置官方签名 Wintun `0.14.1`（默认关闭），并补充提权重启（`0f45134`）与未启动网卡提示态（[PR #35](https://github.com/dplcz/wespeak/pull/35)，`c7cdd1e`）  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
@@ -381,6 +381,10 @@ type DataPlane interface {
   - 根因：闭源 `ts3server` 在 `client_input_muted=1` 或 `client_output_muted=1` 时会静默丢弃 `VoiceWhisper` 帧。
   - 修复：`_vlan` 激活期间将静音与闭麦严格保持在客户端本地 `voice.Engine`（阻断本地采集发送与播放混音），服务端标志维持 `0`，并忽略服务端回显的 `false` 防止误取消静音/闭麦；UI 标注“本机静音”/“本机闭麦”/“本机静音/闭麦”，离开 `_vlan` 或停用后自动恢复服务端标志。
 - **验收状态**：双机实测与静音/闭麦回归均已通过；待按需排查项保留至 Batch 2（无麦/无扬声器硬件 `client_input_hardware=0`/`client_output_hardware=0` 行为确认、Minecraft `4445` 广播发现、桌面端端口转发与测速面板）。
+- **后续发行与交互打磨（`v0.2.3`–`v0.2.4`）**：
+  - `97b88de`（`v0.2.3`）：GitHub Release Windows 构建（`release.yml` + `scripts/build-windows.ps1`）默认内置 `experimental_vlan` 与官方签名 Wintun `0.14.1`（校验 zip/dll SHA-256 与 Authenticode），默认关闭、可在设置页显式启用。
+  - `0f45134`（`v0.2.4`）：Windows 桌面端非管理员权限启动虚拟网卡时提供「以管理员权限重启」一键提权入口。
+  - `b40f20f` / `c7cdd1e`（PR #35，`v0.2.4`）：设置页 VLAN 卡片并入多级可展开菜单（默认折叠）；当本地已启用 VLAN 且位于 `_vlan` 频道但虚拟网卡未启动时，顶栏显示 `VLAN · 网卡未启动`，频道条与浮层隐藏虚拟 IP、节点数、RTT、丢包、速率及详细统计，改为未启动引导提示并提供提权重启/启动网卡与前往设置按钮。
 
 ---
 
