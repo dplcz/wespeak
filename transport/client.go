@@ -1337,7 +1337,7 @@ func commandLogPreview(cmd *command.Command, raw string) string {
 	for _, row := range cmd.Rows {
 		for _, field := range row {
 			key := strings.ToLower(field.Key)
-			if key == "ftkey" || key == "privilegekey" || strings.Contains(key, "token") || strings.HasSuffix(key, "password") {
+			if key == "ftkey" || key == "privilegekey" || key == "pw" || key == "pw_clear" || key == "tcpw" || strings.Contains(key, "token") || strings.HasSuffix(key, "password") {
 				return cmd.Name + " [redacted]"
 			}
 		}
