@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"ts3client/internal/gui/components"
 	"ts3client/internal/gui/sounds"
 	"ts3client/internal/gui/store"
 	"ts3client/internal/gui/theme"
@@ -333,8 +334,13 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 
 				ui.Divider(c)
 
+				mirrorDirty := strings.TrimSpace(st.UpdateMirrorInput) != strings.TrimSpace(st.Prefs.UpdateMirrorPrefix)
 				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, "下载加速地址（可选）").FontSize(13).FontWeight(500).TextColor(p.Text)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "下载加速地址（可选）").FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0)
+						components.UnsavedStatusPill(c, st, store.FormKeyUpdateMirror, mirrorDirty)
+					})
+					components.UnsavedAccentBar(c, st, store.FormKeyUpdateMirror, mirrorDirty)
 					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Grow(1).MinWidth(180).Children(func() {
 							ui.TextInput(c, &st.UpdateMirrorInput).
@@ -342,11 +348,14 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 								WidthPercent(100)
 						})
 						if ui.Button(c, "保存").Disabled(busy).Height(32).Clicked() {
-							st.SaveUpdateMirrorPrefix(st.UpdateMirrorInput)
+							if st.SaveUpdateMirrorPrefix(st.UpdateMirrorInput) {
+								st.MarkFormSaved(store.FormKeyUpdateMirror)
+							}
 						}
 						if strings.TrimSpace(st.UpdateMirrorInput) != "" || st.Prefs.UpdateMirrorPrefix != "" {
 							if ui.Button(c, "清空").Disabled(busy).Height(32).Clicked() {
 								st.ClearUpdateMirrorPrefix()
+								st.MarkFormSaved(store.FormKeyUpdateMirror)
 							}
 						}
 					})

@@ -146,11 +146,24 @@ func TestClientDBModalInteraction(t *testing.T) {
 			openByUID()
 			m.Description = "new description | 中文"
 			frame()
+			check("未保存修改")
+			srv.InjectPermissionDenied("clientdbedit")
+			click("保存")
+			finish()
+			if m.Error == "" || m.Description != "new description | 中文" || m.Selected.Description == m.Description {
+				t.Fatalf("expected error preserving dirty edits: %+v", m)
+			}
+			check("未保存修改")
+			srv.InjectPermissionDenied("")
 			click("保存")
 			finish()
 			if m.Selected == nil || m.Selected.Description != m.Description || m.Error != "" {
 				t.Fatalf("save failed: %+v", m)
 			}
+			if view.HasText("未保存修改") {
+				t.Fatalf("expected unsaved indicator cleared after save, texts=%v", view.Texts())
+			}
+			check("已保存")
 			m.GroupID = 7
 			frame()
 			for _, action := range []struct{ button, cmd string }{{"加入组", "servergroupaddclient"}, {"移出组", "servergroupdelclient"}} {

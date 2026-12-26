@@ -400,16 +400,20 @@ func privilegeKeysModal(c *ui.Context, st *store.AppStore) {
 func serverEditModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ServerEditModal
+	wasOpen := m.Open
 
 	ui.Modal(c, &m.Open, func() {
+		dirty := m.SyncDirty()
 		advancedModalBody(c, 450, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, theme.IconServer).Size(18, 18).TextColor(p.Accent)
-				ui.Text(c, "编辑服务器设置").FontSize(17).Bold().Grow(1)
+				ui.Text(c, "编辑服务器设置").FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
+				UnsavedStatusPill(c, st, store.FormKeyServerEdit, dirty)
 				if m.Loading {
-					ui.Text(c, "同步中…").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, "同步中…").FontSize(12).TextColor(p.TextMuted).Shrink(0)
 				}
 			})
+			UnsavedAccentBar(c, st, store.FormKeyServerEdit, dirty)
 
 			ui.Segmented(c, &m.Page, "常规", "外观", "分组", "版本", "防刷屏").FillEqually()
 			adminPage(c, m.Page, func() {
@@ -509,6 +513,7 @@ func serverEditModal(c *ui.Context, st *store.AppStore) {
 
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					st.ClearFormSaved(store.FormKeyServerEdit)
 					*m = store.ServerEditModalState{}
 				}
 				submitLbl := "保存设置"
@@ -521,6 +526,9 @@ func serverEditModal(c *ui.Context, st *store.AppStore) {
 			})
 		})
 	})
+	if wasOpen && !m.Open {
+		st.ClearFormSaved(store.FormKeyServerEdit)
+	}
 }
 
 func bansModal(c *ui.Context, st *store.AppStore) {

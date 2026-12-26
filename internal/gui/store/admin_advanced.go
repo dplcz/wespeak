@@ -6,9 +6,296 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"weak"
 
 	"ts3client/service"
 )
+
+// Form keys for shared unsaved-change and saved-confirmation UI feedback.
+const (
+	FormKeyServerEdit    = "server-edit"
+	FormKeyChannelEditor = "channel-editor"
+	FormKeyClientDBDesc  = "clientdb-desc"
+	FormKeyBookmark      = "bookmark"
+	FormKeyProfile       = "profile"
+	FormKeyUpdateMirror  = "update-mirror"
+)
+
+// IdentityFormKey returns the scoped feedback key for a specific identity record.
+func IdentityFormKey(id string) string {
+	return "identity:" + id
+}
+
+// BookmarkFormSnapshot captures the persisted baseline fields of BookmarkModalState.
+type BookmarkFormSnapshot struct {
+	EditingID        string
+	Name             string
+	Address          string
+	Nickname         string
+	IdentityID       string
+	DefaultChannel   string
+	AutoSubscribeAll bool
+	Notes            string
+}
+
+// Snapshot extracts the comparable baseline fields from m.
+func (m BookmarkModalState) Snapshot() BookmarkFormSnapshot {
+	return BookmarkFormSnapshot{
+		EditingID:        m.EditingID,
+		Name:             strings.TrimSpace(m.Name),
+		Address:          strings.TrimSpace(m.Address),
+		Nickname:         strings.TrimSpace(m.Nickname),
+		IdentityID:       m.IdentityID,
+		DefaultChannel:   strings.TrimSpace(m.DefaultChannel),
+		AutoSubscribeAll: m.AutoSubscribeAll,
+		Notes:            strings.TrimSpace(m.Notes),
+	}
+}
+
+// DirtyComparedTo reports whether m has edits relative to base (including newly typed secrets).
+func (m BookmarkModalState) DirtyComparedTo(base BookmarkFormSnapshot) bool {
+	if m.ServerPassword != "" || m.ChannelPassword != "" || m.DefaultToken != "" {
+		return true
+	}
+	cur := m.Snapshot()
+	cur.EditingID = base.EditingID
+	return cur != base
+}
+
+// ProfileFormSnapshot captures the persisted baseline fields of ProfileModalState.
+type ProfileFormSnapshot struct {
+	Nickname         string
+	Description      string
+	ChannelCommander bool
+	Away             bool
+	AwayMessage      string
+}
+
+// Snapshot extracts the comparable baseline fields from m.
+func (m ProfileModalState) Snapshot() ProfileFormSnapshot {
+	return ProfileFormSnapshot{
+		Nickname:         strings.TrimSpace(m.Nickname),
+		Description:      m.Description,
+		ChannelCommander: m.ChannelCommander,
+		Away:             m.Away,
+		AwayMessage:      m.AwayMessage,
+	}
+}
+
+// DirtyComparedTo reports whether m has edits relative to base.
+func (m ProfileModalState) DirtyComparedTo(base ProfileFormSnapshot) bool {
+	return m.Snapshot() != base
+}
+
+type formFeedbackEntry struct {
+	seq        uint64
+	active     bool
+	resetGen   uint64
+	submitting bool
+	submitGen  uint64
+	snapshot   any
+}
+
+var (
+	formFeedbackMu  sync.Mutex
+	formFeedbackMap = make(map[weak.Pointer[AppStore]]map[string]formFeedbackEntry)
+)
+
+func pruneDeadFormFeedbackLocked() {
+	for k := range formFeedbackMap {
+		if k.Value() == nil {
+			delete(formFeedbackMap, k)
+		}
+	}
+}
+
+func (s *AppStore) formFeedbackEntryLocked(form string, create bool) (map[string]formFeedbackEntry, formFeedbackEntry) {
+	key := weak.Make(s)
+	m := formFeedbackMap[key]
+	if m == nil && create {
+		pruneDeadFormFeedbackLocked()
+		m = make(map[string]formFeedbackEntry)
+		formFeedbackMap[key] = m
+	}
+	if m == nil {
+		return nil, formFeedbackEntry{}
+	}
+	return m, m[form]
+}
+
+// MarkFormSaved records a successful save event so editors can clear dirty state and show brief confirmation.
+func (s *AppStore) MarkFormSaved(form string) {
+	s.MarkFormSavedWithSnapshot(form, nil)
+}
+
+// MarkFormSavedWithSnapshot records a successful save along with the persisted baseline snapshot.
+func (s *AppStore) MarkFormSavedWithSnapshot(form string, snapshot any) {
+	if s == nil || form == "" {
+		return
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	m, entry := s.formFeedbackEntryLocked(form, true)
+	entry.seq++
+	entry.active = true
+	entry.snapshot = snapshot
+	m[form] = entry
+}
+
+// ClearFormSaved hides any active saved confirmation and advances the reset generation.
+func (s *AppStore) ClearFormSaved(form string) {
+	if s == nil || form == "" {
+		return
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	m, entry := s.formFeedbackEntryLocked(form, true)
+	entry.active = false
+	entry.snapshot = nil
+	entry.resetGen++
+	entry.submitting = false
+	entry.submitGen++
+	m[form] = entry
+}
+
+// FormSavedState returns the monotonic save sequence, active flag, reset generation, and optional saved snapshot.
+func (s *AppStore) FormSavedState(form string) (seq uint64, active bool, resetGen uint64, snapshot any) {
+	if s == nil || form == "" {
+		return 0, false, 0, nil
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	_, entry := s.formFeedbackEntryLocked(form, false)
+	if !entry.active {
+		return entry.seq, false, entry.resetGen, nil
+	}
+	return entry.seq, true, entry.resetGen, entry.snapshot
+}
+
+// BeginFormSubmit marks form as submitting and returns a generation token if not already submitting.
+func (s *AppStore) BeginFormSubmit(form string) (uint64, bool) {
+	if s == nil || form == "" {
+		return 0, false
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	m, entry := s.formFeedbackEntryLocked(form, true)
+	if entry.submitting {
+		return 0, false
+	}
+	entry.submitting = true
+	entry.submitGen++
+	m[form] = entry
+	return entry.submitGen, true
+}
+
+// FinishFormSubmit clears the submitting flag if token still matches; returns whether it matched.
+func (s *AppStore) FinishFormSubmit(form string, token uint64) bool {
+	if s == nil || form == "" {
+		return false
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	m, entry := s.formFeedbackEntryLocked(form, false)
+	if m == nil || entry.submitGen != token {
+		return false
+	}
+	entry.submitting = false
+	m[form] = entry
+	return true
+}
+
+// IsFormSubmitting reports whether form currently has a save request in flight.
+func (s *AppStore) IsFormSubmitting(form string) bool {
+	if s == nil || form == "" {
+		return false
+	}
+	formFeedbackMu.Lock()
+	defer formFeedbackMu.Unlock()
+	_, entry := s.formFeedbackEntryLocked(form, false)
+	return entry.submitting
+}
+
+// HasUnsavedChanges reports whether the channel editor differs from its loaded/saved snapshot.
+func (m ChannelEditorModalState) HasUnsavedChanges() bool {
+	if m.initial == nil {
+		return false
+	}
+	old := *m.initial
+	capText := func(raw string) string {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return "-1"
+		}
+		return s
+	}
+	quality := func(v float64) uint8 { return uint8(min(max(int(v+0.5), 0), 10)) }
+	return strings.TrimSpace(m.Name) != strings.TrimSpace(old.Name) ||
+		m.Topic != old.Topic ||
+		m.Description != old.Description ||
+		m.Password != "" ||
+		m.ClearPassword != old.ClearPassword ||
+		m.ChannelType != old.ChannelType ||
+		m.Codec != old.Codec ||
+		quality(m.Quality) != quality(old.Quality) ||
+		capText(m.MaxClientsStr) != capText(old.MaxClientsStr) ||
+		m.PhoneticName != old.PhoneticName ||
+		strings.TrimSpace(m.IconIDStr) != strings.TrimSpace(old.IconIDStr) ||
+		strings.TrimSpace(m.NeededTalkPowerStr) != strings.TrimSpace(old.NeededTalkPowerStr) ||
+		strings.TrimSpace(m.NeededSubscribePowerStr) != strings.TrimSpace(old.NeededSubscribePowerStr) ||
+		m.IsDefault != old.IsDefault ||
+		strings.TrimSpace(m.MaxFamilyClientsStr) != strings.TrimSpace(old.MaxFamilyClientsStr) ||
+		strings.TrimSpace(m.DeleteDelayStr) != strings.TrimSpace(old.DeleteDelayStr) ||
+		m.Encryption != old.Encryption
+}
+
+// HasUnsavedChanges reports whether the server editor differs from its loaded/saved snapshot.
+// When constructed without an initial snapshot, it falls back to the explicit Dirty flag.
+func (m ServerEditModalState) HasUnsavedChanges() bool {
+	if m.initial == nil {
+		return m.Dirty
+	}
+	old := *m.initial
+	return strings.TrimSpace(m.Name) != strings.TrimSpace(old.Name) ||
+		m.WelcomeMessage != old.WelcomeMessage ||
+		m.HostMessage != old.HostMessage ||
+		m.HostMessageMode != old.HostMessageMode ||
+		m.Password != "" ||
+		m.ClearPassword != old.ClearPassword ||
+		strings.TrimSpace(m.MaxClientsStr) != strings.TrimSpace(old.MaxClientsStr) ||
+		strings.TrimSpace(m.SecurityLevelStr) != strings.TrimSpace(old.SecurityLevelStr) ||
+		strings.TrimSpace(m.HostBannerURL) != strings.TrimSpace(old.HostBannerURL) ||
+		strings.TrimSpace(m.HostBannerGfxURL) != strings.TrimSpace(old.HostBannerGfxURL) ||
+		strings.TrimSpace(m.HostBannerIntervalStr) != strings.TrimSpace(old.HostBannerIntervalStr) ||
+		m.HostBannerMode != old.HostBannerMode ||
+		m.HostButtonTooltip != old.HostButtonTooltip ||
+		strings.TrimSpace(m.HostButtonURL) != strings.TrimSpace(old.HostButtonURL) ||
+		strings.TrimSpace(m.HostButtonGfxURL) != strings.TrimSpace(old.HostButtonGfxURL) ||
+		strings.TrimSpace(m.IconIDStr) != strings.TrimSpace(old.IconIDStr) ||
+		m.VoiceEncryptionMode != old.VoiceEncryptionMode ||
+		strings.TrimSpace(m.DefaultServerGroupStr) != strings.TrimSpace(old.DefaultServerGroupStr) ||
+		strings.TrimSpace(m.DefaultChannelGroupStr) != strings.TrimSpace(old.DefaultChannelGroupStr) ||
+		strings.TrimSpace(m.DefaultChannelAdminGroupStr) != strings.TrimSpace(old.DefaultChannelAdminGroupStr) ||
+		strings.TrimSpace(m.MinClientVersionStr) != strings.TrimSpace(old.MinClientVersionStr) ||
+		strings.TrimSpace(m.MinAndroidVersionStr) != strings.TrimSpace(old.MinAndroidVersionStr) ||
+		strings.TrimSpace(m.MinIOSVersionStr) != strings.TrimSpace(old.MinIOSVersionStr) ||
+		strings.TrimSpace(m.AntifloodTickStr) != strings.TrimSpace(old.AntifloodTickStr) ||
+		strings.TrimSpace(m.AntifloodCommandStr) != strings.TrimSpace(old.AntifloodCommandStr) ||
+		strings.TrimSpace(m.AntifloodIPStr) != strings.TrimSpace(old.AntifloodIPStr) ||
+		strings.TrimSpace(m.AntifloodPluginStr) != strings.TrimSpace(old.AntifloodPluginStr) ||
+		strings.TrimSpace(m.ComplainCountStr) != strings.TrimSpace(old.ComplainCountStr) ||
+		strings.TrimSpace(m.ComplainAutobanStr) != strings.TrimSpace(old.ComplainAutobanStr) ||
+		strings.TrimSpace(m.ComplainRemoveStr) != strings.TrimSpace(old.ComplainRemoveStr)
+}
+
+// SyncDirty updates and returns m.Dirty when an initial snapshot exists; otherwise it returns m.Dirty unchanged.
+func (m *ServerEditModalState) SyncDirty() bool {
+	if m.initial != nil {
+		m.Dirty = m.HasUnsavedChanges()
+	}
+	return m.Dirty
+}
 
 // Numeric inputs keep their text while editing. A blank optional number is
 // omitted, whereas a typed zero is an explicit reset.

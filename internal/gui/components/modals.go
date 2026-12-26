@@ -139,10 +139,47 @@ func QuickConnectFormBody(c *ui.Context, st *store.AppStore) {
 	})
 }
 
+type bookmarkLocalKey struct{}
+
+type bookmarkModalLocal struct {
+	wasOpen      bool
+	editingID    string
+	lastSeq      uint64
+	lastResetGen uint64
+	baseline     store.BookmarkFormSnapshot
+}
+
 func bookmarkModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.BookmarkModal
+	wasOpen := m.Open
+	local := ui.Local(c.Root(), bookmarkLocalKey{}, func() bookmarkModalLocal {
+		return bookmarkModalLocal{}
+	})
 	ui.Modal(c, &m.Open, func() {
+		seq, active, resetGen, rawSnap := st.FormSavedState(store.FormKeyBookmark)
+		if !local.wasOpen || resetGen != local.lastResetGen {
+			local.wasOpen = true
+			local.editingID = m.EditingID
+			local.lastSeq = seq
+			local.lastResetGen = resetGen
+			local.baseline = m.Snapshot()
+		}
+		if active && seq != local.lastSeq {
+			local.lastSeq = seq
+			local.editingID = m.EditingID
+			if savedSnap, ok := rawSnap.(store.BookmarkFormSnapshot); ok {
+				local.baseline = savedSnap
+			} else {
+				local.baseline = m.Snapshot()
+			}
+		} else if m.EditingID != local.editingID {
+			local.editingID = m.EditingID
+			local.baseline = m.Snapshot()
+		}
+		dirty := m.DirtyComparedTo(local.baseline)
+		submitting := st.IsFormSubmitting(store.FormKeyBookmark)
+
 		cols := 2
 		if st.PhoneMode {
 			cols = 1
@@ -152,7 +189,11 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 			if m.EditingID != "" {
 				title = "编辑书签"
 			}
-			ui.Text(c, title).FontSize(17).Bold()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, title).FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
+				UnsavedStatusPill(c, st, store.FormKeyBookmark, dirty)
+			})
+			UnsavedAccentBar(c, st, store.FormKeyBookmark, dirty)
 
 			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
 				labeledField(c, p, "书签名称", func() {
@@ -228,15 +269,25 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 			}
 
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, "取消").Disabled(submitting).Clicked() {
 					m.Open = false
+					local.wasOpen = false
+					st.ClearFormSaved(store.FormKeyBookmark)
 				}
-				if ui.PrimaryButton(c, "保存书签").Clicked() {
+				saveLbl := "保存书签"
+				if submitting {
+					saveLbl = "正在保存…"
+				}
+				if ui.PrimaryButton(c, saveLbl).Disabled(submitting).Clicked() {
 					st.SubmitBookmarkModal()
 				}
 			})
 		})
 	})
+	if wasOpen && !m.Open {
+		local.wasOpen = false
+		st.ClearFormSaved(store.FormKeyBookmark)
+	}
 }
 
 func channelPasswordModal(c *ui.Context, st *store.AppStore) {
@@ -508,7 +559,9 @@ func moveClientModal(c *ui.Context, st *store.AppStore) {
 func channelEditorModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelEditorModal
+	wasOpen := m.Open
 	ui.Modal(c, &m.Open, func() {
+		dirty := m.HasUnsavedChanges()
 		advancedModalBody(c, 430, func() {
 			title := "新建频道"
 			submitLbl := "创建频道"
@@ -518,7 +571,11 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 			} else if m.ParentID != 0 {
 				title = "新建子频道"
 			}
-			ui.Text(c, title).FontSize(17).Bold()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, title).FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
+				UnsavedStatusPill(c, st, store.FormKeyChannelEditor, dirty)
+			})
+			UnsavedAccentBar(c, st, store.FormKeyChannelEditor, dirty)
 			if !m.Editing && m.ParentName != "" {
 				ui.Text(c, "所属上级频道："+m.ParentName).FontSize(12.5).TextColor(p.TextSecondary)
 			}
@@ -605,6 +662,7 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+					st.ClearFormSaved(store.FormKeyChannelEditor)
 					*m = store.ChannelEditorModalState{}
 				}
 				if m.Submitting {
@@ -616,6 +674,9 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 			})
 		})
 	})
+	if wasOpen && !m.Open {
+		st.ClearFormSaved(store.FormKeyChannelEditor)
+	}
 }
 
 func channelDeleteModal(c *ui.Context, st *store.AppStore) {
@@ -743,12 +804,54 @@ func moveChannelModal(c *ui.Context, st *store.AppStore) {
 	})
 }
 
+type profileLocalKey struct{}
+
+type profileModalLocal struct {
+	wasOpen      bool
+	avatarPtr    *store.AvatarDraft
+	lastSeq      uint64
+	lastResetGen uint64
+	baseline     store.ProfileFormSnapshot
+}
+
 func profileModal(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ProfileModal
+	wasOpen := m.Open
+	local := ui.Local(c.Root(), profileLocalKey{}, func() profileModalLocal {
+		return profileModalLocal{}
+	})
 	ui.Modal(c, &m.Open, func() {
+		seq, active, resetGen, rawSnap := st.FormSavedState(store.FormKeyProfile)
+		if !local.wasOpen || local.avatarPtr != m.Avatar || resetGen != local.lastResetGen {
+			reopened := local.wasOpen && local.avatarPtr != m.Avatar
+			local.wasOpen = true
+			local.avatarPtr = m.Avatar
+			local.baseline = m.Snapshot()
+			if reopened {
+				st.ClearFormSaved(store.FormKeyProfile)
+				seq, active, resetGen, rawSnap = st.FormSavedState(store.FormKeyProfile)
+			}
+			local.lastSeq = seq
+			local.lastResetGen = resetGen
+		}
+		if active && seq != local.lastSeq {
+			local.lastSeq = seq
+			if savedSnap, ok := rawSnap.(store.ProfileFormSnapshot); ok {
+				local.baseline = savedSnap
+			} else {
+				local.baseline = m.Snapshot()
+			}
+		}
+		dirty := m.DirtyComparedTo(local.baseline)
+		submitting := st.IsFormSubmitting(store.FormKeyProfile)
+
 		modalBody(c, st, 400, 12, func() {
-			ui.Text(c, "个人资料与状态").FontSize(17).Bold()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "个人资料与状态").FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
+				UnsavedStatusPill(c, st, store.FormKeyProfile, dirty)
+			})
+			UnsavedAccentBar(c, st, store.FormKeyProfile, dirty)
 			profileAvatar(c, st, p)
 			labeledField(c, p, "昵称", func() {
 				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
@@ -773,15 +876,25 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, "取消").Disabled(submitting).Clicked() {
 					m.Open = false
+					local.wasOpen = false
+					st.ClearFormSaved(store.FormKeyProfile)
 				}
-				if ui.PrimaryButton(c, "保存").Disabled(m.Avatar.Pending()).Clicked() {
+				saveLbl := "保存"
+				if submitting {
+					saveLbl = "正在保存…"
+				}
+				if ui.PrimaryButton(c, saveLbl).Disabled(submitting || m.Avatar.Pending()).Clicked() {
 					st.SubmitProfileModal()
 				}
 			})
 		})
 	})
+	if wasOpen && !m.Open {
+		local.wasOpen = false
+		st.ClearFormSaved(store.FormKeyProfile)
+	}
 }
 
 func pokeModal(c *ui.Context, st *store.AppStore) {
