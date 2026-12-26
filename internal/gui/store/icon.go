@@ -85,14 +85,38 @@ func (s *AppStore) IconBitmap(iconID uint32) *ui.Bitmap {
 		return nil
 	}
 	cache.loading[iconID] = true
+	configDir := s.cacheConfigDir()
+	diskKey, hasDiskKey := iconDiskKey(sess.Server.UID, iconID)
 	req := service.GetIconReq{SessionID: sess.SessionID, IconID: iconID}
 	go func() {
-		ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
-		defer cancel()
-		icon, err := s.App.Connection.GetIcon(ctx, req)
 		var bitmap *ui.Bitmap
-		if err == nil {
-			bitmap, _ = ui.DecodeBitmap(icon.PNG)
+		var dc *diskCache
+		if hasDiskKey && configDir != "" {
+			dc = newIconDiskCache(configDir)
+			if cached, ok := dc.get(diskKey); ok {
+				if bmp, valid := decodeCachedPNG(cached, iconCachedMaxDim); valid {
+					bitmap = bmp
+				} else {
+					dc.remove(diskKey)
+				}
+			}
+		}
+		if bitmap == nil {
+			if cache.ctx.Err() != nil {
+				s.DispatchUI(func() {
+					delete(cache.loading, iconID)
+				})
+				return
+			}
+			ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
+			icon, err := s.App.Connection.GetIcon(ctx, req)
+			cancel()
+			if err == nil {
+				bitmap, _ = ui.DecodeBitmap(icon.PNG)
+				if bitmap != nil && dc != nil && cache.ctx.Err() == nil {
+					_ = dc.put(diskKey, icon.PNG)
+				}
+			}
 		}
 		s.DispatchUI(func() {
 			delete(cache.loading, iconID)

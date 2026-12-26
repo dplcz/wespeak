@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -313,4 +315,153 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestBBCodeImageDiskCachePersistenceAndHostMessageReuse(t *testing.T) {
+	configDir := t.TempDir()
+	newStore := func(t *testing.T, rt roundTripFunc) (*AppStore, chan func(), func(func() bool)) {
+		t.Helper()
+		app, err := service.NewApp(service.AppOptions{
+			ConfigDir:     configDir,
+			DeviceManager: ts3mock.NewAudioDeviceManager(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close() })
+		st := NewAppStore(app)
+		t.Cleanup(st.Shutdown)
+		updates := make(chan func(), 16)
+		st.Dispatch = func(fn func()) { updates <- fn }
+		st.bbcodeImageClient = &http.Client{Transport: rt}
+		st.ActiveSessionID = "sess-bb-disk"
+		sess := st.SessionByID("sess-bb-disk")
+		sess.State = service.ConnectionStateConnected
+		wait := func(cond func() bool) {
+			t.Helper()
+			deadline := time.After(2 * time.Second)
+			for !cond() {
+				select {
+				case fn := <-updates:
+					fn()
+				case <-deadline:
+					t.Fatal("timed out waiting for dispatched BBCode image callback")
+				}
+			}
+		}
+		return st, updates, wait
+	}
+
+	const okURL = "https://cdn.example.com/persisted.png"
+	const failURL = "https://cdn.example.com/missing.png"
+	pngData := makeTestPNG(t, 64, 48)
+
+	// 1. First store fetches okURL (cached on disk) and failURL (NOT cached on disk).
+	var hits1 atomic.Int32
+	st1, _, wait1 := newStore(t, func(req *http.Request) (*http.Response, error) {
+		hits1.Add(1)
+		if req.URL.Path == "/missing.png" {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "image/png")
+		_, _ = rec.Write(pngData)
+		return rec.Result(), nil
+	})
+	_ = st1.BBCodeImage(okURL)
+	wait1(func() bool { return st1.BBCodeImage(okURL).Status == RemoteImageReady })
+	_ = st1.BBCodeImage(failURL)
+	wait1(func() bool { return st1.BBCodeImage(failURL).Status == RemoteImageFailed })
+
+	okKey, _ := bbcodeDiskKey(okURL)
+	failKey, _ := bbcodeDiskKey(failURL)
+	okPath := filepath.Join(configDir, "cache", bbcodeCacheNamespace, okKey+diskCacheExt)
+	failPath := filepath.Join(configDir, "cache", bbcodeCacheNamespace, failKey+diskCacheExt)
+	if info, err := os.Stat(okPath); err != nil || info.Size() == 0 {
+		t.Fatalf("expected persisted BBCode image at %s, err=%v", okPath, err)
+	}
+	if _, err := os.Stat(failPath); !os.IsNotExist(err) {
+		t.Fatalf("expected failed response NOT persisted to disk, err=%v", err)
+	}
+
+	// 2. Second store serves okURL for both BBCodeImage and HostMessageBBCodeImage with zero network calls.
+	var hits2 atomic.Int32
+	st2, _, wait2 := newStore(t, func(req *http.Request) (*http.Response, error) {
+		hits2.Add(1)
+		return &http.Response{StatusCode: http.StatusInternalServerError, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	if res := st2.BBCodeImage(okURL); res.Status != RemoteImageLoading {
+		t.Fatalf("expected async RemoteImageLoading for disk hit, got %v", res.Status)
+	}
+	wait2(func() bool { return st2.BBCodeImage(okURL).Status == RemoteImageReady })
+	if st2.BBCodeImage(okURL).Bitmap == nil {
+		t.Fatal("expected bitmap loaded from disk cache")
+	}
+
+	st2.markSessionDisconnected("sess-bb-disk")
+	st2.OpenHostMessageModal("", "Gate", "[img]"+okURL+"[/img]", true, false)
+	if res := st2.HostMessageBBCodeImage(okURL); res.Status != RemoteImageLoading {
+		t.Fatalf("expected async RemoteImageLoading for HostMessage disk hit, got %v", res.Status)
+	}
+	wait2(func() bool { return st2.HostMessageBBCodeImage(okURL).Status == RemoteImageReady })
+	if st2.HostMessageBBCodeImage(okURL).Bitmap == nil {
+		t.Fatal("expected HostMessageBBCodeImage bitmap reused from disk cache")
+	}
+	if hits2.Load() != 0 {
+		t.Fatalf("expected 0 network calls on disk cache hits, got %d", hits2.Load())
+	}
+
+	// Blocked URL stays blocked even if a matching file exists on disk.
+	const blockedURL = "http://127.0.0.1:8080/secret.png"
+	blockedKey, _ := bbcodeDiskKey(blockedURL)
+	if err := os.WriteFile(filepath.Join(configDir, "cache", bbcodeCacheNamespace, blockedKey+diskCacheExt), pngData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := st2.HostMessageBBCodeImage(blockedURL); res.Status != RemoteImageBlocked {
+		t.Fatalf("expected SSRF check to block loopback URL before disk cache, got %v", res.Status)
+	}
+
+	// 3. Corrupt disk file is deleted and re-fetched cleanly.
+	if err := os.WriteFile(okPath, []byte("corrupt-bbcode-image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hits3 atomic.Int32
+	st3, _, wait3 := newStore(t, func(req *http.Request) (*http.Response, error) {
+		hits3.Add(1)
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "image/png")
+		_, _ = rec.Write(pngData)
+		return rec.Result(), nil
+	})
+	_ = st3.BBCodeImage(okURL)
+	wait3(func() bool { return st3.BBCodeImage(okURL).Status == RemoteImageReady })
+	if hits3.Load() != 1 {
+		t.Fatalf("expected 1 refetch after corrupt file removal, got %d", hits3.Load())
+	}
+	repaired, err := os.ReadFile(okPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodeAndBoundImage(repaired, maxBBCodeImageRenderedW, maxBBCodeImageRenderedH); !ok {
+		t.Fatal("expected repaired BBCode disk cache file to decode cleanly")
+	}
+
+	// 4. Corrupt file whose remote now returns 404 is deleted and enters failure backoff.
+	if err := os.WriteFile(failPath, []byte("corrupt-404"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hits4 atomic.Int32
+	st4, _, wait4 := newStore(t, func(req *http.Request) (*http.Response, error) {
+		hits4.Add(1)
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	_ = st4.BBCodeImage(failURL)
+	wait4(func() bool { return st4.BBCodeImage(failURL).Status == RemoteImageFailed })
+	if _, err := os.Stat(failPath); !os.IsNotExist(err) {
+		t.Fatalf("expected corrupt failed cache file deleted, err=%v", err)
+	}
+	_ = st4.BBCodeImage(failURL)
+	if hits4.Load() != 1 {
+		t.Fatalf("expected 1 fetch with backoff after corrupt 404, got %d", hits4.Load())
+	}
 }

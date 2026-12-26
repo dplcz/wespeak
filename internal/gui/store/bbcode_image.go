@@ -7,7 +7,7 @@ import (
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"mime"
 	"net"
@@ -375,6 +375,8 @@ func (s *AppStore) fetchRemoteImageIntoCache(cache *remoteImageCache, valid func
 		return RemoteImageResult{Status: RemoteImageLoading}
 	}
 	cache.loading[safeURL] = true
+	configDir := s.cacheConfigDir()
+	diskKey, hasDiskKey := bbcodeDiskKey(safeURL)
 	client := defaultBBCodeImageClient
 	allowLoopback := false
 	if s.bbcodeImageClient != nil {
@@ -382,9 +384,36 @@ func (s *AppStore) fetchRemoteImageIntoCache(cache *remoteImageCache, valid func
 		allowLoopback = true
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(cache.ctx, BBCodeImageTimeout)
-		defer cancel()
-		img, status := fetchAndSanitizeBBCodeImage(ctx, client, safeURL, allowLoopback)
+		var img *image.NRGBA
+		var status RemoteImageStatus
+		var dc *diskCache
+		if hasDiskKey && configDir != "" {
+			dc = newBBCodeDiskCache(configDir)
+			if cached, ok := dc.get(diskKey); ok {
+				if decoded, valid := decodeAndBoundImage(cached, maxBBCodeImageRenderedW, maxBBCodeImageRenderedH); valid && decoded != nil {
+					img, status = decoded, RemoteImageReady
+				} else {
+					dc.remove(diskKey)
+				}
+			}
+		}
+		if img == nil {
+			if cache.ctx.Err() != nil {
+				s.DispatchUI(func() {
+					delete(cache.loading, safeURL)
+				})
+				return
+			}
+			ctx, cancel := context.WithTimeout(cache.ctx, BBCodeImageTimeout)
+			img, status = fetchAndSanitizeBBCodeImage(ctx, client, safeURL, allowLoopback)
+			cancel()
+			if status == RemoteImageReady && img != nil && dc != nil && cache.ctx.Err() == nil {
+				var buf bytes.Buffer
+				if err := png.Encode(&buf, img); err == nil && buf.Len() > 0 {
+					_ = dc.put(diskKey, buf.Bytes())
+				}
+			}
+		}
 		s.DispatchUI(func() {
 			delete(cache.loading, safeURL)
 			if !valid() {
