@@ -5,6 +5,7 @@ package vlan
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,13 +14,70 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const wintunLoadFlags = windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | windows.LOAD_LIBRARY_SEARCH_SYSTEM32
+const (
+	wintunLoadFlags    = windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | windows.LOAD_LIBRARY_SEARCH_SYSTEM32
+	wintunLogInfo      = 0
+	wintunLogWarn      = 1
+	wintunLogErr       = 2
+	wintunLogCap       = 8
+	wintunLogMaxUTF16  = 512
+)
+
+var (
+	procLstrlenW = windows.NewLazySystemDLL("kernel32.dll").NewProc("lstrlenW")
+
+	wintunLoggerOnce sync.Once
+	wintunLoggerCB   uintptr
+	wintunLoggerMu   sync.Mutex
+	wintunLoggerSink func(level int, msg string)
+)
+
+func readUnmanagedUTF16(ptr uintptr) string {
+	if ptr == 0 {
+		return ""
+	}
+	n, _, _ := procLstrlenW.Call(ptr)
+	if n == 0 {
+		return ""
+	}
+	if n > wintunLogMaxUTF16 {
+		n = wintunLogMaxUTF16
+	}
+	raw := make([]byte, n*2)
+	copyFromUnmanaged(raw, ptr, len(raw))
+	u16 := make([]uint16, n)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+	}
+	return strings.TrimSpace(string(utf16.Decode(u16)))
+}
+
+func ensureWintunLoggerCallback() uintptr {
+	wintunLoggerOnce.Do(func() {
+		wintunLoggerCB = syscall.NewCallback(func(level, _timestamp, msgPtr uintptr) uintptr {
+			msg := readUnmanagedUTF16(msgPtr)
+			if msg == "" {
+				return 0
+			}
+			wintunLoggerMu.Lock()
+			sink := wintunLoggerSink
+			wintunLoggerMu.Unlock()
+			if sink != nil {
+				sink(int(level), msg)
+			}
+			return 0
+		})
+	})
+	return wintunLoggerCB
+}
 
 type wintunLib struct {
 	dll windows.Handle
@@ -29,6 +87,7 @@ type wintunLib struct {
 	closeAdapter            uintptr
 	getAdapterLUID          uintptr
 	getRunningDriverVersion uintptr
+	setLogger               uintptr
 	startSession            uintptr
 	endSession              uintptr
 	getReadWaitEvent        uintptr
@@ -37,6 +96,10 @@ type wintunLib struct {
 	allocateSendPacket      uintptr
 	sendPacket              uintptr
 	path                    string
+
+	logMu  sync.Mutex
+	logs   []string
+	onLog  func(format string, args ...any)
 }
 
 func resolveWintunPath(explicit string) (string, error) {
@@ -168,15 +231,180 @@ func verifyWintunDLL(absPath, expectedSHA256 string, allowUnsigned bool) error {
 	return nil
 }
 
+// TUNIsElevated reports whether the current Windows process holds Administrator privileges.
+func TUNIsElevated() bool {
+	return windows.GetCurrentProcessToken().IsElevated()
+}
+
+// WintunEmbedded reports whether this binary bundles an embedded wintun.dll payload.
+func WintunEmbedded() bool {
+	_, _, ok := embeddedWintun()
+	return ok
+}
+
+func defaultWintunExtractDir() (string, error) {
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "WeSpeak", "wintun"), nil
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		return filepath.Join(filepath.Dir(exe), "wintun"), nil
+	}
+	return "", errors.New("cannot resolve default directory for embedded wintun.dll")
+}
+
+func extractEmbeddedWintun(extractDir string) (string, string, error) {
+	data, pinnedSHA, ok := embeddedWintun()
+	if !ok {
+		return "", "", fmt.Errorf("%w: no embedded wintun.dll in this build", ErrWintunVerification)
+	}
+	sum := sha256.Sum256(data)
+	actualSHA := hex.EncodeToString(sum[:])
+	if strings.TrimSpace(pinnedSHA) != "" {
+		want, err := normalizeSHA256Hex(pinnedSHA)
+		if err != nil {
+			return "", "", fmt.Errorf("%w: embedded pin: %v", ErrWintunVerification, err)
+		}
+		if subtle.ConstantTimeCompare([]byte(actualSHA), []byte(want)) != 1 {
+			return "", "", fmt.Errorf("%w: embedded wintun.dll SHA-256 mismatch (got %s, want %s)", ErrWintunVerification, actualSHA, want)
+		}
+	}
+
+	baseDir := strings.TrimSpace(extractDir)
+	if baseDir == "" {
+		var err error
+		baseDir, err = defaultWintunExtractDir()
+		if err != nil {
+			return "", "", fmt.Errorf("%w: %v", ErrWintunVerification, err)
+		}
+	}
+	targetDir := filepath.Join(baseDir, actualSHA[:12])
+	targetPath := filepath.Join(targetDir, "wintun.dll")
+	if ensureRegularFile(targetPath) == nil {
+		if existingSHA, err := fileSHA256Hex(targetPath); err == nil && subtle.ConstantTimeCompare([]byte(existingSHA), []byte(actualSHA)) == 1 {
+			abs, absErr := filepath.Abs(targetPath)
+			if absErr != nil {
+				return targetPath, actualSHA, nil
+			}
+			return abs, actualSHA, nil
+		}
+	}
+
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return "", "", fmt.Errorf("%w: create cache dir %q: %v", ErrWintunVerification, targetDir, err)
+	}
+	tmp, err := os.CreateTemp(targetDir, "wintun-*.tmp")
+	if err != nil {
+		return "", "", fmt.Errorf("%w: create temp file in %q: %v", ErrWintunVerification, targetDir, err)
+	}
+	tmpName := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return "", "", fmt.Errorf("%w: write embedded wintun.dll: %v", ErrWintunVerification, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", "", fmt.Errorf("%w: sync embedded wintun.dll: %v", ErrWintunVerification, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", "", fmt.Errorf("%w: close embedded wintun.dll: %v", ErrWintunVerification, err)
+	}
+	_ = os.Chmod(tmpName, 0o600)
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		// On Windows, Rename fails if targetPath exists with mismatched bytes or lock; retry once after removing.
+		if remErr := os.Remove(targetPath); remErr == nil {
+			err = os.Rename(tmpName, targetPath)
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("%w: install embedded wintun.dll to %q: %v", ErrWintunVerification, targetPath, err)
+		}
+	}
+	cleanupTmp = false
+	abs, absErr := filepath.Abs(targetPath)
+	if absErr != nil {
+		return targetPath, actualSHA, nil
+	}
+	return abs, actualSHA, nil
+}
+
+func resolveWintunPathForConfig(cfg TUNConfig) (absPath, expectedSHA string, usedEmbedded bool, err error) {
+	if strings.TrimSpace(cfg.WintunPath) != "" {
+		abs, err := resolveWintunPath(cfg.WintunPath)
+		return abs, cfg.WintunSHA256, false, err
+	}
+	if WintunEmbedded() {
+		abs, embeddedSHA, err := extractEmbeddedWintun(cfg.ExtractDir)
+		if err != nil {
+			return "", "", true, err
+		}
+		if strings.TrimSpace(cfg.WintunSHA256) != "" {
+			want, nerr := normalizeSHA256Hex(cfg.WintunSHA256)
+			if nerr != nil {
+				return "", "", true, fmt.Errorf("%w: %v", ErrWintunVerification, nerr)
+			}
+			if subtle.ConstantTimeCompare([]byte(embeddedSHA), []byte(want)) != 1 {
+				return "", "", true, fmt.Errorf("%w: embedded wintun.dll SHA-256 mismatch (got %s, want %s)", ErrWintunVerification, embeddedSHA, want)
+			}
+		}
+		return abs, embeddedSHA, true, nil
+	}
+	abs, err := resolveWintunPath("")
+	return abs, cfg.WintunSHA256, false, err
+}
+
+// InspectWintun checks process elevation, locates (or extracts if embedded) wintun.dll,
+// computes its SHA-256 digest, and verifies Authenticode signature status without loading the DLL.
+func InspectWintun(cfg TUNConfig) WintunInfo {
+	info := WintunInfo{
+		Elevated: TUNIsElevated(),
+		Embedded: WintunEmbedded(),
+	}
+	absPath, expectedSHA, usedEmbedded, err := resolveWintunPathForConfig(cfg)
+	info.Embedded = usedEmbedded || info.Embedded
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	info.Path = absPath
+	gotSHA, err := fileSHA256Hex(absPath)
+	if err != nil {
+		info.Error = fmt.Errorf("%w: hash %q: %v", ErrWintunVerification, absPath, err).Error()
+		return info
+	}
+	info.SHA256 = gotSHA
+	if strings.TrimSpace(expectedSHA) != "" {
+		want, nerr := normalizeSHA256Hex(expectedSHA)
+		if nerr != nil {
+			info.Error = fmt.Errorf("%w: %v", ErrWintunVerification, nerr).Error()
+			return info
+		}
+		if subtle.ConstantTimeCompare([]byte(gotSHA), []byte(want)) != 1 {
+			info.Error = fmt.Errorf("%w: SHA-256 mismatch for %q (got %s, want %s)", ErrWintunVerification, absPath, gotSHA, want).Error()
+			return info
+		}
+	}
+	authErr := verifyAuthenticode(absPath)
+	info.AuthenticodeValid = authErr == nil
+	if authErr != nil && !cfg.AllowUnsignedWintun {
+		info.Error = fmt.Errorf("%w: %v", ErrWintunVerification, authErr).Error()
+	}
+	return info
+}
+
 func loadWintun(cfg TUNConfig) (*wintunLib, error) {
-	absPath, err := resolveWintunPath(cfg.WintunPath)
+	absPath, expectedSHA, _, err := resolveWintunPathForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyWintunDLL(absPath, cfg.WintunSHA256, cfg.AllowUnsignedWintun); err != nil {
+	if err := verifyWintunDLL(absPath, expectedSHA, cfg.AllowUnsignedWintun); err != nil {
 		return nil, err
 	}
-	if cfg.AllowUnsignedWintun && strings.TrimSpace(cfg.WintunSHA256) == "" && cfg.OnLog != nil {
+	if cfg.AllowUnsignedWintun && strings.TrimSpace(expectedSHA) == "" && cfg.OnLog != nil {
 		cfg.OnLog("[vlan-tun] WARNING: loading wintun.dll without Authenticode check or SHA-256 pin: %s", absPath)
 	}
 
@@ -199,6 +427,7 @@ func loadWintun(cfg TUNConfig) (*wintunLib, error) {
 		{"WintunCloseAdapter", &lib.closeAdapter},
 		{"WintunGetAdapterLUID", &lib.getAdapterLUID},
 		{"WintunGetRunningDriverVersion", &lib.getRunningDriverVersion},
+		{"WintunSetLogger", &lib.setLogger},
 		{"WintunStartSession", &lib.startSession},
 		{"WintunEndSession", &lib.endSession},
 		{"WintunGetReadWaitEvent", &lib.getReadWaitEvent},
@@ -217,19 +446,71 @@ func loadWintun(cfg TUNConfig) (*wintunLib, error) {
 		}
 		*p.dst = addr
 	}
+	lib.onLog = cfg.OnLog
+	lib.installLogger()
 	return lib, nil
+}
+
+func (l *wintunLib) installLogger() {
+	if l == nil || l.setLogger == 0 {
+		return
+	}
+	wintunLoggerMu.Lock()
+	wintunLoggerSink = func(level int, msg string) {
+		lvl := "INFO"
+		switch level {
+		case wintunLogWarn:
+			lvl = "WARN"
+		case wintunLogErr:
+			lvl = "ERR"
+		}
+		line := fmt.Sprintf("%s: %s", lvl, msg)
+		l.logMu.Lock()
+		l.logs = append(l.logs, line)
+		if len(l.logs) > wintunLogCap {
+			l.logs = append([]string(nil), l.logs[len(l.logs)-wintunLogCap:]...)
+		}
+		l.logMu.Unlock()
+		if l.onLog != nil && level >= wintunLogWarn {
+			l.onLog("[vlan-tun] wintun %s", line)
+		}
+	}
+	wintunLoggerMu.Unlock()
+	_, _, _ = syscall.SyscallN(l.setLogger, ensureWintunLoggerCallback())
+}
+
+func (l *wintunLib) resetLogs() {
+	l.logMu.Lock()
+	l.logs = nil
+	l.logMu.Unlock()
+}
+
+func (l *wintunLib) lastLogsSummary() string {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	if len(l.logs) == 0 {
+		return ""
+	}
+	return strings.Join(l.logs, " | ")
 }
 
 func (l *wintunLib) close() error {
 	if l == nil || l.dll == 0 {
 		return nil
 	}
+	if l.setLogger != 0 {
+		_, _, _ = syscall.SyscallN(l.setLogger, 0)
+	}
+	wintunLoggerMu.Lock()
+	wintunLoggerSink = nil
+	wintunLoggerMu.Unlock()
 	err := windows.FreeLibrary(l.dll)
 	l.dll = 0
 	return err
 }
 
 func (l *wintunLib) create(name, tunnelType string, guid *windows.GUID) (uintptr, error) {
+	l.resetLogs()
 	namePtr, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return 0, err
@@ -244,10 +525,15 @@ func (l *wintunLib) create(name, tunnelType string, guid *windows.GUID) (uintptr
 	}
 	r1, _, errno := syscall.SyscallN(l.createAdapter, uintptr(unsafe.Pointer(namePtr)), uintptr(unsafe.Pointer(typePtr)), guidPtr)
 	if r1 == 0 {
+		detail := l.lastLogsSummary()
+		var baseErr error = errors.New("WintunCreateAdapter returned NULL")
 		if errno != 0 {
-			return 0, errno
+			baseErr = errno
 		}
-		return 0, errors.New("WintunCreateAdapter returned NULL")
+		if detail != "" {
+			return 0, fmt.Errorf("%w (%s)", baseErr, detail)
+		}
+		return 0, baseErr
 	}
 	return r1, nil
 }
@@ -270,12 +556,18 @@ func (l *wintunLib) runningDriverVersion() uint32 {
 }
 
 func (l *wintunLib) startSessionHandle(adapter uintptr, capacity uint32) (uintptr, error) {
+	l.resetLogs()
 	r1, _, errno := syscall.SyscallN(l.startSession, adapter, uintptr(capacity))
 	if r1 == 0 {
+		detail := l.lastLogsSummary()
+		var baseErr error = errors.New("WintunStartSession returned NULL")
 		if errno != 0 {
-			return 0, errno
+			baseErr = errno
 		}
-		return 0, errors.New("WintunStartSession returned NULL")
+		if detail != "" {
+			return 0, fmt.Errorf("%w (%s)", baseErr, detail)
+		}
+		return 0, baseErr
 	}
 	return r1, nil
 }

@@ -34,6 +34,10 @@ const (
 	ErrCodeAudioUnavailable     ErrorCode = "AUDIO_UNAVAILABLE"
 	ErrCodeMicrophonePermission ErrorCode = "MICROPHONE_PERMISSION"
 	ErrCodeBluetoothUnavailable ErrorCode = "BLUETOOTH_UNAVAILABLE"
+	ErrCodeVLANUnsupported      ErrorCode = "VLAN_UNSUPPORTED"
+	ErrCodeVLANRequiresAdmin    ErrorCode = "VLAN_REQUIRES_ADMIN"
+	ErrCodeVLANWintunVerify     ErrorCode = "VLAN_WINTUN_VERIFICATION_FAILED"
+	ErrCodeVLANDisabled         ErrorCode = "VLAN_DISABLED"
 	ErrCodeCanceled             ErrorCode = "CANCELED"
 	ErrCodeTimeout              ErrorCode = "TIMEOUT"
 	ErrCodeUpdateCheckFailed    ErrorCode = "UPDATE_CHECK_FAILED"
@@ -183,6 +187,14 @@ func mapError(err error) error {
 		return newError(ErrCodeAudioUnavailable, err.Error(), err)
 	case errors.Is(err, btaudio.ErrUnsupported), errors.Is(err, btaudio.ErrOpenDenied), errors.Is(err, btaudio.ErrOpenFailed), errors.Is(err, btaudio.ErrClosed):
 		return newError(ErrCodeBluetoothUnavailable, err.Error(), err)
+	case errors.Is(err, client.ErrVLANUnsupported), errors.Is(err, client.ErrVLANTUNUnsupported):
+		return newError(ErrCodeVLANUnsupported, err.Error(), err)
+	case errors.Is(err, client.ErrVLANTUNRequiresAdmin):
+		return newError(ErrCodeVLANRequiresAdmin, err.Error(), err)
+	case errors.Is(err, client.ErrVLANWintunVerification):
+		return newError(ErrCodeVLANWintunVerify, err.Error(), err)
+	case errors.Is(err, client.ErrVLANDisabled):
+		return newError(ErrCodeVLANDisabled, err.Error(), err)
 	case errors.Is(err, transport.ErrKeepaliveTimeout):
 		return newError(ErrCodeTimeout, err.Error(), err)
 	default:

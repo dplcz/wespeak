@@ -288,6 +288,7 @@ func (s *ConnectionService) Connect(ctx context.Context, req ConnectReq) (Connec
 		DebugPackets:           debugPackets,
 		AllowCustomLicenseRoot: s.app.opts.AllowCustomLicenseRoot,
 		AutoSubscribeAll:       client.Bool(autoSubscribeAll),
+		VLAN:                   buildClientVLANConfig(settings.VLAN),
 		Reconnect: client.ReconnectConfig{
 			Enabled: client.Bool(autoReconnect),
 		},

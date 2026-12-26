@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -83,6 +85,18 @@ type BluetoothAudioSettings struct {
 	WakeDelayMs    int    `json:"wake_delay_ms,omitempty"`
 }
 
+// VLANSettings stores local preferences for the experimental channel VLAN feature.
+// Nothing here is persisted to the TS3 server; risk acceptance and auto-enable default to false.
+type VLANSettings struct {
+	AcceptedRisk            bool   `json:"accepted_risk,omitempty"`
+	AutoEnableOnVLANChannel bool   `json:"auto_enable_on_vlan_channel,omitempty"`
+	AllowJumbo              bool   `json:"allow_jumbo,omitempty"`
+	BroadcastPorts          string `json:"broadcast_ports,omitempty"`
+	WintunPath              string `json:"wintun_path,omitempty"`
+	WintunSHA256            string `json:"wintun_sha256,omitempty"`
+	AllowUnsignedWintun     bool   `json:"allow_unsigned_wintun,omitempty"`
+}
+
 // Settings holds persisted application-wide preferences.
 type Settings struct {
 	SchemaVersion           int                    `json:"schema_version"`
@@ -90,6 +104,7 @@ type Settings struct {
 	Hotkeys                 HotkeySettings         `json:"hotkeys"`
 	Logging                 LoggingSettings        `json:"logging"`
 	BluetoothAudio          BluetoothAudioSettings `json:"bluetooth_audio"`
+	VLAN                    VLANSettings           `json:"vlan"`
 	DefaultMinSecurityLevel int                    `json:"default_min_security_level"`
 }
 
@@ -231,6 +246,34 @@ func (s *Settings) Validate() error {
 	}
 	if s.BluetoothAudio.WakeDelayMs < 0 || s.BluetoothAudio.WakeDelayMs > 5000 {
 		return fmt.Errorf("%w: bluetooth_audio.wake_delay_ms %d out of range [0, 5000]", ErrInvalidArgument, s.BluetoothAudio.WakeDelayMs)
+	}
+
+	s.VLAN.BroadcastPorts = strings.TrimSpace(s.VLAN.BroadcastPorts)
+	if s.VLAN.BroadcastPorts != "" {
+		for _, raw := range strings.Split(s.VLAN.BroadcastPorts, ",") {
+			tok := strings.TrimSpace(raw)
+			if tok == "" {
+				continue
+			}
+			n, err := strconv.Atoi(tok)
+			if err != nil || n < 1 || n > 65535 {
+				return fmt.Errorf("%w: invalid vlan.broadcast_ports entry %q (want 1..65535)", ErrInvalidArgument, tok)
+			}
+		}
+	}
+	s.VLAN.WintunPath = strings.TrimSpace(s.VLAN.WintunPath)
+	s.VLAN.WintunSHA256 = strings.TrimSpace(s.VLAN.WintunSHA256)
+	if s.VLAN.WintunSHA256 != "" {
+		norm := strings.ToLower(strings.TrimPrefix(s.VLAN.WintunSHA256, "sha256:"))
+		norm = strings.ReplaceAll(norm, " ", "")
+		norm = strings.ReplaceAll(norm, "-", "")
+		if len(norm) != 64 {
+			return fmt.Errorf("%w: vlan.wintun_sha256 must be 64 hex chars", ErrInvalidArgument)
+		}
+		if _, err := hex.DecodeString(norm); err != nil {
+			return fmt.Errorf("%w: invalid vlan.wintun_sha256 hex: %v", ErrInvalidArgument, err)
+		}
+		s.VLAN.WintunSHA256 = norm
 	}
 
 	if s.DefaultMinSecurityLevel < 0 || s.DefaultMinSecurityLevel > 64 {

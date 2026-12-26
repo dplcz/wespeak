@@ -304,6 +304,9 @@ func SettingsView(c *ui.Context, st *store.AppStore) {
 				})
 			}
 
+			// Experimental desktop channel VLAN card (collapsed by default)
+			renderExperimentalVLANCard(c, st, p)
+
 			// Version & manual update card
 			settingsCard(c, p, "版本与更新", func() {
 				curVer := st.App.Version()

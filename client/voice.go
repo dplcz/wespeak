@@ -188,11 +188,11 @@ func (c *Client) syncPostReconnectVoiceState(ctx context.Context) {
 	update := &protocol.ClientUpdate{}
 	needSend := false
 
-	if vs.InputMuted {
+	if vs.InputMuted && !c.isVLANEnabled() {
 		update.InputMuted = protocol.Ptr(true)
 		needSend = true
 	}
-	if vs.OutputMuted {
+	if vs.OutputMuted && !c.isVLANEnabled() {
 		update.OutputMuted = protocol.Ptr(true)
 		needSend = true
 	}

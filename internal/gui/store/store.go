@@ -588,6 +588,10 @@ type AppStore struct {
 	// Phone Bluetooth audio receiver (A2DP Sink) UI state
 	BluetoothAudio BluetoothAudioUIState
 
+	// Desktop-only experimental channel VLAN UI state
+	VLAN           VLANUIState
+	vlanPollCancel context.CancelFunc
+
 	// Isolated 20Hz audio level slot (written lock-free by EventBridge)
 	audioLevel atomic.Pointer[service.AudioLevelDTO]
 
@@ -729,6 +733,7 @@ func NewAppStore(app *service.App) *AppStore {
 	s.Palette.Placeholder = "搜索频道、成员、书签或快捷操作…"
 	s.Palette.EmptyText = "没有找到匹配项"
 	s.initBluetoothAudioSync()
+	s.initVLANSync()
 	return s
 }
 

@@ -4,9 +4,36 @@ package client
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"ts3client/protocol"
+)
+
+var (
+	// ErrVLANDisabled is retained as a stub sentinel on mobile platforms.
+	ErrVLANDisabled = errors.New("vlan: disabled")
+	// ErrVLANTUNUnsupported is retained as a stub sentinel on mobile platforms.
+	ErrVLANTUNUnsupported = ErrVLANUnsupported
+	// ErrVLANTUNRequiresAdmin is retained as a stub sentinel on mobile platforms.
+	ErrVLANTUNRequiresAdmin = errors.New("vlan: Windows L3 TUN requires Administrator privileges")
+	// ErrVLANWintunVerification is retained as a stub sentinel on mobile platforms.
+	ErrVLANWintunVerification = errors.New("vlan: wintun.dll verification failed")
+)
+
+const (
+	// VLANOptimalMTU is retained as a shared preset constant on mobile platforms.
+	VLANOptimalMTU = 1280
+	// VLANOptimalPPS is retained as a shared preset constant on mobile platforms.
+	VLANOptimalPPS = 250
+	// VLANOptimalFragBPS is retained as a shared preset constant on mobile platforms.
+	VLANOptimalFragBPS = 204800
+	// VLANOptimalJumboBPS is retained as a shared preset constant on mobile platforms.
+	VLANOptimalJumboBPS = 327680
+	// VLANDefaultBroadcastPPS is retained as a shared preset constant on mobile platforms.
+	VLANDefaultBroadcastPPS = 5
+	// VLANMaxNodes is retained as a shared preset constant on mobile platforms.
+	VLANMaxNodes = 4
 )
 
 // VLANConfig is retained as a stub type on mobile platforms where experimental VLAN is excluded.
@@ -43,8 +70,10 @@ type VLANPeerInfo struct {
 	HasGroupKey bool              `json:"hasGroupKey"`
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
-	Jumbo       bool              `json:"jumbo,omitempty"`
-	LastSeen    time.Time         `json:"lastSeen"`
+	Jumbo        bool              `json:"jumbo,omitempty"`
+	LastSeen     time.Time         `json:"lastSeen"`
+	RTTMs        float64           `json:"rttMs,omitempty"`
+	ProbeLossPct float64           `json:"probeLossPct,omitempty"`
 }
 
 // VLANStatus is retained as a stub status snapshot on mobile platforms.
@@ -76,6 +105,7 @@ type VLANStatus struct {
 	KeepalivesSent      uint64         `json:"keepalivesSent"`
 	ExpiredPeers        uint64         `json:"expiredPeers"`
 	RekeyCount          uint64         `json:"rekeyCount"`
+	Warnings            []string       `json:"warnings,omitempty"`
 }
 
 // VLANBenchConfig is retained as a stub type on mobile platforms.
@@ -170,11 +200,23 @@ type VLANTUNConfig struct {
 	AdapterName         string
 	WintunPath          string
 	WintunSHA256        string
+	ExtractDir          string
 	AllowUnsignedWintun bool
 	MTU                 int
 	TCPMSS              int
 	BroadcastPorts      []uint16
 	BroadcastPPS        float64
+}
+
+// VLANWintunInfo is retained as a stub pre-flight summary on mobile platforms.
+type VLANWintunInfo struct {
+	Supported         bool   `json:"supported"`
+	Embedded          bool   `json:"embedded"`
+	Elevated          bool   `json:"elevated"`
+	Path              string `json:"path,omitempty"`
+	SHA256            string `json:"sha256,omitempty"`
+	AuthenticodeValid bool   `json:"authenticodeValid"`
+	Error             string `json:"error,omitempty"`
 }
 
 // VLANTUNStatus is retained as a stub status snapshot on mobile platforms.
@@ -210,6 +252,11 @@ type vlanState struct{}
 
 func (*Client) isVLANWhisper([]byte) bool                                  { return false }
 func (*Client) tryConsumeVLANWhisper([]byte, time.Time) bool               { return false }
+func (*Client) isVLANEnabled() bool                                       { return false }
+func (*Client) VLANInputMuteKeptLocal() bool                              { return false }
+func (*Client) VLANOutputMuteKeptLocal() bool                             { return false }
+func (*Client) setVLANServerMuteDeferred(bool)                            {}
+func (*Client) setVLANServerOutputMuteDeferred(bool)                      {}
 func (*Client) handleVLANPluginCommand(*protocol.PluginCommand, time.Time) {}
 func (*Client) notifyVLANPeerLeft(protocol.ClientId)                       {}
 func (*Client) notifyVLANChannelChanged(protocol.ChannelId)                {}
@@ -257,8 +304,30 @@ func (*Client) RemoveVLANForward(string) error { return ErrVLANUnsupported }
 // VLANRelayStats returns an empty snapshot on mobile platforms (Android/iOS).
 func (*Client) VLANRelayStats() VLANRelayStats { return VLANRelayStats{} }
 
+// ConfigureVLAN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) ConfigureVLAN(VLANConfig) error { return ErrVLANUnsupported }
+
+// ProbeVLANPeers returns ErrVLANUnsupported on mobile platforms (Android/iOS).
+func (*Client) ProbeVLANPeers() error { return ErrVLANUnsupported }
+
 // VLANTUNSupported returns false on mobile platforms (Android/iOS).
 func VLANTUNSupported() bool { return false }
+
+// VLANTUNIsElevated returns false on mobile platforms (Android/iOS).
+func VLANTUNIsElevated() bool { return false }
+
+// VLANTUNEmbedded returns false on mobile platforms (Android/iOS).
+func VLANTUNEmbedded() bool { return false }
+
+// InspectWintunDLL returns an unsupported report on mobile platforms (Android/iOS).
+func InspectWintunDLL(VLANTUNConfig) VLANWintunInfo {
+	return VLANWintunInfo{
+		Supported: false,
+		Embedded:  false,
+		Elevated:  false,
+		Error:     ErrVLANUnsupported.Error(),
+	}
+}
 
 // StartVLANTUN returns ErrVLANUnsupported on mobile platforms (Android/iOS).
 func (*Client) StartVLANTUN(VLANTUNConfig) error { return ErrVLANUnsupported }

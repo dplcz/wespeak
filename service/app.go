@@ -70,6 +70,7 @@ type App struct {
 	Bookmark       *BookmarkService
 	AudioDevice    *AudioDeviceService
 	BluetoothAudio *BluetoothAudioService
+	VLAN           *VLANService
 	Update         *UpdateService
 
 	opts  AppOptions
@@ -181,6 +182,7 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.Bookmark = &BookmarkService{app: app}
 	app.AudioDevice = &AudioDeviceService{app: app}
 	app.BluetoothAudio = newBluetoothAudioService(app, opts.BluetoothAudioBackend)
+	app.VLAN = newVLANService(app)
 	app.Update = newUpdateService(app)
 	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
@@ -245,6 +247,9 @@ func (a *App) Close() error {
 		if err := a.BluetoothAudio.close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if a.VLAN != nil {
+		a.VLAN.close()
 	}
 	a.stopMicTest()
 	if a.soundPlayer != nil {
@@ -475,8 +480,18 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 			At:        at,
 			Payload:   ChannelTreeSnapshotEvent{Snapshot: snap},
 		})
+		if a.VLAN != nil {
+			var cid uint64
+			if me, ok := b.OwnClient(); ok {
+				cid = uint64(me.Channel)
+			}
+			a.VLAN.onChannelStateChanged(sess.id, cid)
+		}
 
 	case client.DisconnectedEvent:
+		if a.VLAN != nil {
+			a.VLAN.onDisconnected(sess.id)
+		}
 		a.bus.publish(Event{
 			Name:      EventDisconnected,
 			SessionID: sess.id,
@@ -603,6 +618,11 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 				DescriptionChanged: e.DescriptionChanged,
 			},
 		})
+		if a.VLAN != nil {
+			if me, ok := b.OwnClient(); ok && me.Channel == e.Channel.Id {
+				a.VLAN.onChannelStateChanged(sess.id, uint64(e.Channel.Id))
+			}
+		}
 
 	case client.ChannelMovedEvent:
 		if e.Channel == nil {
@@ -735,6 +755,9 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 				InvokerName:     clonePtr(e.InvokerName),
 			},
 		})
+		if a.VLAN != nil && e.Client.Id == b.OwnClientID() {
+			a.VLAN.onChannelStateChanged(sess.id, uint64(e.ToChannel))
+		}
 
 	case client.ClientUpdatedEvent:
 		if e.Client == nil {

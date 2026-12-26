@@ -178,11 +178,22 @@ type vlanNode struct {
 	doneCh    chan struct{}
 }
 
+type vlanWarningWriter struct {
+	dst io.Writer
+}
+
+func (w vlanWarningWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "WARNING:") {
+		_, _ = w.dst.Write(p)
+	}
+	return len(p), nil
+}
+
 func connectVLANNode(ctx context.Context, f commonNodeFlags, stderr io.Writer) (*vlanNode, error) {
 	if f.addr == "" {
 		return nil, errors.New("server address is required (-addr, -env, or TS3_TEST_ADDR)")
 	}
-	logger := log.New(io.Discard, "", 0)
+	logger := log.New(vlanWarningWriter{dst: stderr}, "", log.LstdFlags)
 	if f.debug {
 		logger = log.New(stderr, "", log.LstdFlags)
 	}
@@ -910,6 +921,9 @@ func runBenchCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	} else {
 		if err := resolveNodeEnv(&f, visitedFlags(fs)); err != nil {
 			return err
+		}
+		if f.jumbo {
+			fmt.Fprintf(stderr, "ts3vlan: WARNING: -jumbo enabled (experimental >500B VoiceWhisper up to %dB UDP; both peers must run self-hosted ts3server)\n", vlan.JumboWhisperWireSize)
 		}
 		nodeTX, err := connectVLANNode(ctx, f, stderr)
 		if err != nil {
