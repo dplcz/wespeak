@@ -9,4 +9,5 @@ import (
 	"ts3client/internal/gui/theme"
 )
 
-func renderExperimentalVLANCard(_ *ui.Context, _ *store.AppStore, _ *theme.Palette) {}
+func renderExperimentalVLANCard(_ *ui.Context, _ ui.AccordionParts, _ *store.AppStore, _ *theme.Palette) {
+}

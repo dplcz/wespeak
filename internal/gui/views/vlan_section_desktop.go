@@ -13,7 +13,7 @@ import (
 	"ts3client/service"
 )
 
-func renderExperimentalVLANCard(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderExperimentalVLANCard(c *ui.Context, acc ui.AccordionParts, st *store.AppStore, p *theme.Palette) {
 	v := &st.VLAN
 	status := v.Status
 
@@ -35,48 +35,30 @@ func renderExperimentalVLANCard(c *ui.Context, st *store.AppStore, p *theme.Pale
 		}
 	}
 
-	settingsCard(c, p, "实验性虚拟局域网", func() {
-		badgeText := "未开启"
-		badgeCol := p.TextMuted
-		badgeBG := p.Elevated
-		switch {
-		case !status.Supported:
-			badgeText = "不支持"
-		case status.Enabled && status.TUN.Running:
-			badgeText = fmt.Sprintf("已连接 · %d 人", len(status.Peers))
-			badgeCol = p.Talking
-			badgeBG = p.TalkingSoft
-		case status.Enabled:
-			badgeText = fmt.Sprintf("已开启 · %d 人", len(status.Peers))
-			badgeCol = p.Accent
-			badgeBG = p.AccentSoft
-		}
+	badgeText := "未开启"
+	badgeCol := p.TextMuted
+	badgeBG := p.Elevated
+	switch {
+	case !status.Supported:
+		badgeText = "不支持"
+	case status.Enabled && status.TUN.Running:
+		badgeText = fmt.Sprintf("已连接 · %d 人", len(status.Peers))
+		badgeCol = p.Talking
+		badgeBG = p.TalkingSoft
+	case status.Enabled:
+		badgeText = fmt.Sprintf("已开启 · %d 人", len(status.Peers))
+		badgeCol = p.Accent
+		badgeBG = p.AccentSoft
+	}
 
-		toggleLabel := "展开"
-		if v.Expanded {
-			toggleLabel = "收起"
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "仅用于 2–4 人自建可控服务器轻量联机，默认关闭。").
-				FontSize(12.5).TextColor(p.TextMuted).Grow(1)
-			ui.Text(c, badgeText).FontSize(11.5).FontWeight(500).TextColor(badgeCol).
-				Padding(3, 10).Radius(999).Background(badgeBG)
-			if ui.Button(c, toggleLabel).Height(28).Clicked() {
-				st.ToggleVLANExpanded()
+	audioCollapsibleCard(c, acc, p, st.PhoneMode, "实验性虚拟局域网",
+		"仅用于 2–4 人自建可控服务器轻量联机，默认关闭。",
+		badgeText, badgeCol, badgeBG, &v.Expanded, func() {
+			if !status.Supported {
+				ui.Text(c, "当前平台不支持实验性虚拟局域网。").
+					FontSize(12.5).TextColor(p.TextMuted)
+				return
 			}
-		})
-
-		if !v.Expanded {
-			return
-		}
-
-		if !status.Supported {
-			ui.Text(c, "当前平台不支持实验性虚拟局域网。").
-				FontSize(12.5).TextColor(p.TextMuted)
-			return
-		}
-
-		ui.Divider(c)
 
 		// Local-only toggle + _vlan channel condition (both must hold)
 		localOn := v.Config.AutoEnableOnVLANChannel

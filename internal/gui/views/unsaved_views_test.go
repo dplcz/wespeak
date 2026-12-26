@@ -116,6 +116,10 @@ func TestSettingsViewUpdateMirrorUnsavedIndicator(t *testing.T) {
 		SettingsView(c, st)
 	}, 1100, 2200)
 	view.Frame()
+	if err := view.Click("版本与更新"); err != nil {
+		t.Fatalf("expand 版本与更新: %v", err)
+	}
+	advanceFrames(view, 300*time.Millisecond)
 	if view.HasText("未保存修改") || view.HasText("已保存") {
 		t.Fatalf("expected clean settings view initially, texts=%v", view.Texts())
 	}
