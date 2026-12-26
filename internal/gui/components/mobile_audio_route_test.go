@@ -75,6 +75,7 @@ func TestMobileAudioRouteHiddenStates(t *testing.T) {
 	// 2. Installed providers with 0 routes: hidden.
 	st.ListAudioRoutes = func(context.Context) ([]store.AudioRouteItem, error) { return nil, nil }
 	st.SetAudioRoute = func(context.Context, string) error { return nil }
+	st.Bump()
 	view.Frame()
 	if _, ok := view.Find("扬声器"); ok {
 		t.Fatalf("expected route control hidden with empty routes, texts=%v", view.Texts())
@@ -86,6 +87,7 @@ func TestMobileAudioRouteHiddenStates(t *testing.T) {
 		{ID: "speaker", Name: "扬声器", Kind: store.AudioRouteSpeaker},
 	}
 	st.SessionByID("s1").State = service.ConnectionStateDisconnected
+	st.Bump()
 	view.Frame()
 	if _, ok := view.Find("听筒"); ok {
 		t.Fatalf("expected route control hidden when disconnected, texts=%v", view.Texts())
@@ -95,6 +97,7 @@ func TestMobileAudioRouteHiddenStates(t *testing.T) {
 	st.SessionByID("s1").State = service.ConnectionStateConnected
 	st.PhoneMode = false
 	st.AudioRoutes.PickerOpen = true
+	st.Bump()
 	settleFrames(view)
 	if _, ok := view.Find("刷新音频输出"); ok {
 		t.Fatalf("expected MobileOverlays to stay hidden outside PhoneMode, texts=%v", view.Texts())
@@ -125,7 +128,7 @@ func TestMobileAudioRouteTwoRouteToggleAndSheet(t *testing.T) {
 			view := ui.NewTester(func() {
 				MobileTopBar(st)
 				MobileOverlays(st)
-			}, width, 720)
+			}, float32(width), 720)
 			view.Frame()
 
 			checkInBounds := func(label string) {

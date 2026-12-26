@@ -213,6 +213,7 @@ func TestBBCodeRendersInChatAndInspectorAndValidatesClicks(t *testing.T) {
 	sess.Server.WelcomeMessage = `欢迎访问 [url=https://wespeak.example/welcome]官网[/url]`
 	sess.Server.HostMessage = `[color=#ff6600][b]维护公告[/b][/color]`
 	st.InspectServer()
+	st.Bump()
 
 	inspTester := ui.NewTester(func() {
 		InspectorPane(st)
@@ -235,6 +236,7 @@ func TestBBCodeRendersInChatAndInspectorAndValidatesClicks(t *testing.T) {
 	ch.Description = `[u]频道规则[/u] [img]http://127.0.0.1/internal.png[/img]`
 	sess.ChannelsByID[1] = ch
 	st.InspectChannel(ch.ID)
+	st.Bump()
 	inspTester.Frame()
 	for _, want := range []string{"频道规则", "已屏蔽不安全的图片链接"} {
 		if !inspTester.HasText(want) {
@@ -258,7 +260,7 @@ func TestBBCodeImageRenderStates(t *testing.T) {
 	}
 	bmp := ui.NewBitmap(rawImg)
 
-	state := store.RemoteImageResult{Bitmap: bmp, Status: store.RemoteImageReady}
+	state := ui.NewSignal(store.RemoteImageResult{Bitmap: bmp, Status: store.RemoteImageReady})
 	item := bbInline{
 		Kind:     bbNodeImage,
 		ImageURL: "https://cdn.example.com/banner.png",
@@ -268,7 +270,9 @@ func TestBBCodeImageRenderStates(t *testing.T) {
 	tester := ui.NewTester(func() {
 		p := st.PaletteTokens()
 		ui.Column().Style(s.Padding(8)).Children(func() {
-			renderBBImageResult(st, p, item, state, 200, 150)
+			ui.Dynamic(func() {
+				renderBBImageResult(st, p, item, state.Get(), 200, 150)
+			})
 		})
 	}, 320, 240)
 	tester.Frame()
@@ -277,7 +281,7 @@ func TestBBCodeImageRenderStates(t *testing.T) {
 	if !ok {
 		t.Fatal("expected ready linked image with RoleLink")
 	}
-	tester.ClickAt(rect.Bounds.X+rect.Bounds.W/2, rect.Bounds.Y+rect.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: rect.Bounds.X + rect.Bounds.W/2, Y: rect.Bounds.Y + rect.Bounds.H/2})
 	if len(opened) != 1 || opened[0] != "https://example.com/target" {
 		t.Fatalf("expected clicking linked image to open target URL, got %v", opened)
 	}
@@ -291,7 +295,7 @@ func TestBBCodeImageRenderStates(t *testing.T) {
 		{store.RemoteImageResult{Status: store.RemoteImageFailed}, "图片加载失败"},
 		{store.RemoteImageResult{Status: store.RemoteImageBlocked}, "已屏蔽不安全的图片链接"},
 	} {
-		state = tc.res
+		state.Set(tc.res)
 		tester.Frame()
 		if !tester.HasText(tc.want) {
 			t.Fatalf("status %v: expected text %q, got %v", tc.res.Status, tc.want, tester.Texts())
