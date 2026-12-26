@@ -70,7 +70,7 @@ func TestAudioViewAccordionDefaultCollapsedAndSummaries(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 1024, 1400)
+	view := ui.NewTester(func() { AudioView(st) }, 1024, 1400)
 	view.Frame()
 
 	// Top-level controls are always visible on first screen.
@@ -165,7 +165,7 @@ func TestAudioViewAccordionExpandCollapseAndInteractions(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 1024, 1600)
+	view := ui.NewTester(func() { AudioView(st) }, 1024, 1600)
 	view.Frame()
 
 	// 1. Speech detection section: expand -> verify controls -> keyboard collapse & reopen.
@@ -333,7 +333,7 @@ func TestAudioViewAccordionPhoneModeBounds(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 360, 2200)
+	view := ui.NewTester(func() { AudioView(st) }, 360, 2200)
 	view.Frame()
 
 	headers := []string{"说话检测细调", "声音处理"}
@@ -373,7 +373,7 @@ func TestAudioViewAccordionPhoneModeBounds(t *testing.T) {
 func TestAudioViewAccordionStateResetsOnReentry(t *testing.T) {
 	st, _ := newAudioAccordionTestStore(t)
 	st.ActivePage = store.PageAudio
-	view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 1200)
+	view := ui.NewTester(func() { AppView(st) }, 1200, 1200)
 	view.Frame()
 
 	if err := view.Click("声音处理"); err != nil {

@@ -12,6 +12,7 @@ import (
 	"ts3client/service"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // Each opening has a distinct state pointer. Closing or replacing the inbox
 // detaches late completions and drops the draft and the open message body.
 type OfflineInbox struct {

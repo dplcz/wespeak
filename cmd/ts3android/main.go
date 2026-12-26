@@ -113,8 +113,8 @@ func main() {
 
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title: "WeSpeak",
-			Content: ui.View(func(c *ui.Context) {
-				views.AppView(c, st)
+			Content: ui.View(func() {
+				views.AppView(st)
 			}),
 		})
 

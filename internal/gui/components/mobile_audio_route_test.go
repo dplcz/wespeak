@@ -61,9 +61,9 @@ func settleFrames(view *ui.Tester) {
 func TestMobileAudioRouteHiddenStates(t *testing.T) {
 	st, _ := newMobileAudioRouteTestStore(t)
 
-	view := ui.NewTester(func(c *ui.Context) {
-		MobileTopBar(c, st)
-		MobileOverlays(c, st)
+	view := ui.NewTester(func() {
+		MobileTopBar(st)
+		MobileOverlays(st)
 	}, 360, 720)
 
 	// 1. Nil providers: hidden.
@@ -122,9 +122,9 @@ func TestMobileAudioRouteTwoRouteToggleAndSheet(t *testing.T) {
 			}
 			st.AudioRoutes.Routes = slices.Clone(routes)
 
-			view := ui.NewTester(func(c *ui.Context) {
-				MobileTopBar(c, st)
-				MobileOverlays(c, st)
+			view := ui.NewTester(func() {
+				MobileTopBar(st)
+				MobileOverlays(st)
 			}, width, 720)
 			view.Frame()
 
@@ -198,9 +198,9 @@ func TestMobileAudioRouteThreePlusPickerAndError(t *testing.T) {
 	st.AudioRoutes.Routes = slices.Clone(routes)
 	st.MobileWorkspaceTab = store.MobileTabChat // route bar remains accessible during chat
 
-	view := ui.NewTester(func(c *ui.Context) {
-		MobileTopBar(c, st)
-		MobileOverlays(c, st)
+	view := ui.NewTester(func() {
+		MobileTopBar(st)
+		MobileOverlays(st)
 	}, 390, 780)
 	view.Frame()
 

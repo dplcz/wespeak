@@ -30,11 +30,11 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 	st.Navigate(store.PageSettings)
 
 	// 1. Collapsed by default
-	ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 760).Frame()
+	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 
 	// 2. Expanded, disconnected
 	st.VLAN.Expanded = true
-	ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 760).Frame()
+	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 
 	// 3. Expanded, active with peers, warnings, jumbo banner, embedded TUN info
 	st.RelaunchElevated = func() error { return nil }
@@ -68,9 +68,9 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 		SHA256:            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		AuthenticodeValid: true,
 	}
-	ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 760).Frame()
+	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 
 	// 4. Risk confirmation dialog open
 	st.VLAN.RiskDialogOpen = true
-	ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 760).Frame()
+	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
 }

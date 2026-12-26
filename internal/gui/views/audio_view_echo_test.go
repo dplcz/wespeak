@@ -29,7 +29,7 @@ func TestAudioViewEchoCancellation(t *testing.T) {
 		st.Bootstrap()
 		st.PhoneMode = width < 640
 		const height = 700
-		view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, width, height)
+		view := ui.NewTester(func() { AudioView(st) }, width, height)
 		view.Frame()
 		const label = "回声消除开关"
 		hide := func() {

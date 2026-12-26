@@ -56,9 +56,10 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 	st.Identities = []service.IdentityDTO{idA, idB}
 	st.SelectIdentity(idA.ID)
 
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		IdentitiesView(c, st)
+		IdentitiesView(st)
 	}, 1100, 760)
 	view.Frame()
 	if view.HasText("未保存修改") || view.HasText("已保存") {
@@ -111,9 +112,10 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 func TestSettingsViewUpdateMirrorUnsavedIndicator(t *testing.T) {
 	st, _ := newUnsavedViewTestStore(t)
 	defer st.WaitPrefs()
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		SettingsView(c, st)
+		SettingsView(st)
 	}, 1100, 2200)
 	view.Frame()
 	if err := view.Click("版本与更新"); err != nil {

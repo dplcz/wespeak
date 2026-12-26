@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 
@@ -30,7 +31,7 @@ func audioRouteIcon(kind store.AudioRouteKind) *ui.SVG {
 	}
 }
 
-func audioRouteColors(p *theme.Palette, kind store.AudioRouteKind) (fg, bg, border ui.Color) {
+func audioRouteColors(p *theme.Palette, kind store.AudioRouteKind) (fg, bg, border s.Color) {
 	switch kind {
 	case store.AudioRouteSpeaker:
 		return p.Accent, p.AccentSoft, p.Accent.Alpha(0.45)
@@ -45,7 +46,7 @@ func audioRouteColors(p *theme.Palette, kind store.AudioRouteKind) (fg, bg, bord
 
 // MobileAudioRouteBar renders the compact quick audio-route switcher strip for
 // active mobile calls when platform route hooks are installed and have routes.
-func MobileAudioRouteBar(c *ui.Context, st *store.AppStore) {
+func MobileAudioRouteBar(st *store.AppStore) {
 	if !st.IsSessionActive() || !st.HasAudioRoutes() {
 		return
 	}
@@ -68,26 +69,35 @@ func MobileAudioRouteBar(c *ui.Context, st *store.AppStore) {
 		tooltip = "当前使用" + fullLabel + "，点按选择音频输出"
 	}
 
-	ui.Row(c.Key("mob-audio-route-bar")).Height(38).Shrink(0).FillWidth().Padding(0, 12).Gap(8).
-		AlignItems(ui.Center).Background(p.Surface).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("mob-audio-route-bar").Style(s.Height(38), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 12), s.Gap(8), s.Align(s.Center), s.Background(p.Surface), s.BorderColor(p.BorderSubtle), s.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			btn := ui.ButtonBase(c.Key("mob-audio-route-btn")).Height(30).Padding(0, 10).Gap(5).
-				Radius(999).AlignItems(ui.Center).Shrink(0).Background(bg).Border(1, border).
-				Cursor(ui.CursorPointer).Tooltip(tooltip).Label(shortLabel)
+			// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			btn := ui.ButtonBase().Key("mob-audio-route-btn").Style(s.Height(30), s.Padding(0, 10), s.Gap(5), s.Radius(999), s.Align(s.Center), s.NoShrink(true), s.Background(bg), s.BorderWidth(1), s.BorderColor(border), s.Cursor(s.CursorPointer)).Tooltip(tooltip).Label(shortLabel)
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if btn.Hovered() && !busy {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				btn.Background(p.Hover)
 			}
 			btn.Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if busy {
-					ui.Spinner(c)
+					ui.Spinner()
 				} else {
-					ui.Icon(c, audioRouteIcon(active.Kind)).Size(14, 14).TextColor(fg).Shrink(0)
+					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(audioRouteIcon(active.Kind)).Style(s.Width(14), s.Height(14), s.TextColor(fg), s.NoShrink(true))
 				}
-				ui.Text(c, shortLabel).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+				// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(shortLabel).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if count >= 3 {
-					ui.Icon(c, theme.IconChevronD).Size(12, 12).TextColor(fg).Shrink(0)
+					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconChevronD).Style(s.Width(12), s.Height(12), s.TextColor(fg), s.NoShrink(true))
 				}
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if btn.Clicked() && !busy {
 				if count == 2 {
 					st.ToggleSpeakerRoute()
@@ -96,98 +106,118 @@ func MobileAudioRouteBar(c *ui.Context, st *store.AppStore) {
 				}
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if count == 2 {
-				pickBtn := ui.ButtonBase(c.Key("mob-audio-route-picker")).Size(28, 28).Radius(999).
-					Center().Shrink(0).Background(p.Elevated).Border(1, p.BorderSubtle).
-					Cursor(ui.CursorPointer).Tooltip("选择音频输出").Label("选择音频输出")
+				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				pickBtn := ui.ButtonBase().Key("mob-audio-route-picker").Style(s.Width(28), s.Height(28), s.Radius(999), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Cursor(s.CursorPointer)).Tooltip("选择音频输出").Label("选择音频输出")
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if pickBtn.Hovered() && !busy {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					pickBtn.Background(p.Hover)
 				}
 				pickBtn.Children(func() {
-					ui.Icon(c, theme.IconChevronD).Size(13, 13).TextColor(p.TextSecondary)
+					// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconChevronD).Style(s.Width(13), s.Height(13), s.TextColor(p.TextSecondary))
 				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				if pickBtn.Clicked() && !busy {
 					st.OpenAudioRoutePicker()
 				}
 			}
 
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case busy:
-				ui.Text(c, "正在切换…").FontSize(12).TextColor(p.TextMuted).Grow(1).MinWidth(0).SingleLine()
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("正在切换…").Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			case st.AudioRoutes.Error != "":
-				ui.Text(c, st.AudioRoutes.Error).FontSize(11.5).TextColor(p.Danger).
-					Tooltip(st.AudioRoutes.Error).Grow(1).MinWidth(0).SingleLine()
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(st.AudioRoutes.Error).Style(s.FontSize(11.5), s.TextColor(p.Danger), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(st.AudioRoutes.Error)
 			case count == 2:
 				if other, hasOther := st.AlternateAudioRoute(); hasOther {
-					ui.Text(c, "点按切至"+other.ShortLabel()).FontSize(11.5).TextColor(p.TextMuted).
-						Grow(1).MinWidth(0).SingleLine()
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("点按切至"+other.ShortLabel()).Style(s.FontSize(11.5), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				}
 			case count >= 3:
 				hint := fmt.Sprintf("%d 个可选设备", count)
 				if fullLabel != shortLabel {
 					hint = fmt.Sprintf("%s · %d 个可选", fullLabel, count)
 				}
-				ui.Text(c, hint).FontSize(11.5).TextColor(p.TextMuted).Grow(1).MinWidth(0).SingleLine()
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(hint).Style(s.FontSize(11.5), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			default:
-				ui.Text(c, fullLabel).FontSize(11.5).TextColor(p.TextMuted).Grow(1).MinWidth(0).SingleLine()
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(fullLabel).Style(s.FontSize(11.5), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			}
 		})
 }
 
 // MobileAudioRouteSheet renders the bottom sheet listing all available call audio
 // output routes with an active checkmark.
-func MobileAudioRouteSheet(c *ui.Context, st *store.AppStore) {
+func MobileAudioRouteSheet(st *store.AppStore) {
 	if st.ListAudioRoutes == nil || st.SetAudioRoute == nil {
 		st.AudioRoutes.PickerOpen = false
 		return
 	}
 	p := st.PaletteTokens()
 	bg := p.Surface
-	mobileSheet(c, &st.AudioRoutes.PickerOpen, mobile.SheetOptions{
+	mobileSheet(&st.AudioRoutes.PickerOpen, mobile.SheetOptions{
 		Detents:    []float32{0.48, 0.72},
 		Background: &bg,
 		Label:      "选择音频输出",
 	}, func() {
-		renderMobileAudioRouteSheetBody(c, st, p)
+		renderMobileAudioRouteSheetBody(st, p)
 	})
 }
 
-func renderMobileAudioRouteSheetBody(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderMobileAudioRouteSheetBody(st *store.AppStore, p *theme.Palette) {
 	active, hasActive := st.ActiveAudioRoute()
 	routes := st.AudioRoutes.Routes
 
-	ui.Column(c).Grow(1).MinHeight(0).Padding(8, 16, 16, 16).Gap(12).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "选择音频输出").FontSize(16).Bold().TextColor(p.Text).Grow(1).SingleLine()
-			mobileIconButton(c, p, "mob-route-refresh", theme.IconRefresh, "刷新音频输出", false, func() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 16, 16, 16), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("选择音频输出").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
+			mobileIconButton(p, "mob-route-refresh", theme.IconRefresh, "刷新音频输出", false, func() {
 				st.RefreshAudioRoutes()
 			})
-			if ui.Button(c, "关闭").Height(30).Clicked() {
+			// TODO(mygo 1.0): this handler changes st.AudioRoutes.PickerOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("关闭").Style(s.Height(30)).OnClick(func() {
 				st.AudioRoutes.PickerOpen = false
-			}
+			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.AudioRoutes.Error != "" {
-			ui.Text(c, st.AudioRoutes.Error).FontSize(12.5).TextColor(p.Danger)
+			// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(st.AudioRoutes.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 		}
 
-		ui.Scroll(c).Grow(1).MinHeight(0).Gap(8).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(routes) == 0 {
-				ui.Text(c, "暂无可用音频输出设备").FontSize(13).TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("暂无可用音频输出设备").Style(s.FontSize(13), s.TextColor(p.TextMuted))
 				return
 			}
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, route := range routes {
 				isActive := hasActive && route.ID == active.ID
 				isPending := st.AudioRoutes.Switching && st.AudioRoutes.PendingID == route.ID
 				rowFG, _, _ := audioRouteColors(p, route.Kind)
 
-				card := ui.ButtonBase(c.Key("mob-route-"+route.ID)).WidthPercent(100).MinHeight(48).
-					Padding(10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
-					Background(p.Elevated).Border(1, p.BorderSubtle).Cursor(ui.CursorPointer).
+				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				card := ui.ButtonBase().Key("mob-route-"+route.ID).Style(s.Width(s.Percent(100)), s.MinHeight(48), s.Padding(10, 12), s.Gap(10), s.Radius(10), s.Align(s.Center), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Cursor(s.CursorPointer)).
 					Label(route.DisplayLabel())
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if isActive {
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					card.Background(p.AccentSoft).Border(1.5, p.Accent)
 				} else if card.Hovered() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					card.Background(p.Hover)
 				}
 				card.Children(func() {
@@ -195,20 +225,25 @@ func renderMobileAudioRouteSheetBody(c *ui.Context, st *store.AppStore, p *theme
 					if isActive {
 						iconColor = p.Accent
 					}
-					ui.Icon(c, audioRouteIcon(route.Kind)).Size(18, 18).TextColor(iconColor).Shrink(0)
-					ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
-						ui.Text(c, route.DisplayLabel()).FontSize(14).FontWeight(chooseWeight(isActive, 600, 500)).
-							TextColor(p.Text).SingleLine()
+					// TODO(mygo 1.0): .TextColor(iconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(audioRouteIcon(route.Kind)).Style(s.Width(18), s.Height(18), s.TextColor(iconColor), s.NoShrink(true))
+					ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
+						// TODO(mygo 1.0): .FontWeight(chooseWeight(isActive, 600, 500)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(route.DisplayLabel()).Style(s.FontSize(14), s.FontWeight(s.Weight(chooseWeight(isActive, 600, 500))), s.TextColor(p.Text), s.SingleLine(true))
 						if isActive {
-							ui.Text(c, "当前使用").FontSize(11.5).TextColor(p.Accent).SingleLine()
+							// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("当前使用").Style(s.FontSize(11.5), s.TextColor(p.Accent), s.SingleLine(true))
 						}
 					})
 					if isPending {
-						ui.Spinner(c)
+						ui.Spinner()
 					} else if isActive {
-						ui.Icon(c, theme.IconCheck).Size(17, 17).TextColor(p.Accent).Shrink(0)
+						// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Icon(theme.IconCheck).Style(s.Width(17), s.Height(17), s.TextColor(p.Accent), s.NoShrink(true))
 					}
 				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				if card.Clicked() && !st.AudioRoutes.Switching {
 					st.SelectAudioRoute(route.ID)
 				}

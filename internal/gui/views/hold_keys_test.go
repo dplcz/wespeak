@@ -28,9 +28,11 @@ func TestFocusedHoldFallback(t *testing.T) {
 	st.Settings.Hotkeys.Whisper = "F4"
 	st.GlobalHoldKey = func(action, k string) (string, bool) { return "", action == "whisper" && k == "F4" }
 	st.WhisperPressed = true // Received from the native monitor.
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 		st.WindowActive = c.WindowActive()
-		pollFocusedHoldKeys(c, st)
+		pollFocusedHoldKeys(st)
 	}, 400, 300)
 	tester.SetWindowActive(true)
 	tester.Frame()

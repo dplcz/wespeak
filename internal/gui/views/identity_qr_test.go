@@ -17,7 +17,7 @@ import (
 func TestIdentityQRRequiresConsentAndHides(t *testing.T) {
 	st := newMobileTestStore(t, false)
 	st.ActivePage = store.PageIdentities
-	desktop := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1024, 680)
+	desktop := ui.NewTester(func() { AppView(st) }, 1024, 680)
 	desktop.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -174,7 +174,7 @@ func TestIdentityQRScanCancelAndConfirm(t *testing.T) {
 	st.ActivePage = store.PageIdentities
 	var scanned string
 	st.ScanIdentityQR = func(context.Context) (string, error) { return scanned, nil }
-	phone := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 680)
+	phone := ui.NewTester(func() { AppView(st) }, 360, 680)
 	phone.Frame()
 	click := func(label string) {
 		t.Helper()

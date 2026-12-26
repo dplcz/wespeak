@@ -251,8 +251,8 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	// Helper to build one full frame cleanly without panics or duplicate keys.
 	renderAt := func(w, h int) {
 		t.Helper()
-		tester := ui.NewTester(func(c *ui.Context) {
-			views.AppView(c, st)
+		tester := ui.NewTester(func() {
+			views.AppView(st)
 		}, w, h)
 		tester.Frame()
 	}
@@ -398,7 +398,7 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 		}
 		saveShot := func(name string, w, h int) {
 			t.Helper()
-			img := ui.Render(func(c *ui.Context) { views.AppView(c, st) }, w, h, 1.5)
+			img := ui.Render(func() { views.AppView(st) }, w, h, 1.5)
 			f, err := os.Create(filepath.Join(outDir, name+".png"))
 			if err != nil {
 				t.Fatalf("create %s: %v", name, err)

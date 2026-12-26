@@ -43,9 +43,10 @@ func TestClientDBModalInteraction(t *testing.T) {
 			sess.ApplySnapshot(snap)
 			posted := make(chan func(), 8)
 			st.Dispatch = func(f func()) { posted <- f }
-			draw := func(c *ui.Context) {
+			draw := func() {
+				c := ui.Current()
 				c.SetTheme(st.PaletteTokens().UI)
-				clientDBModal(c, st)
+				clientDBModal(st)
 			}
 			view := ui.NewTester(draw, width, 680)
 			snapshot := func(name string) {

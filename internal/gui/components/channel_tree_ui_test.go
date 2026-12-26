@@ -140,8 +140,8 @@ func TestChannelTreeShowsClientAvatarsAndInitialFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st.PhoneMode = tc.phone
-			tester := ui.NewTester(func(c *ui.Context) {
-				ChannelTreePane(c, st)
+			tester := ui.NewTester(func() {
+				ChannelTreePane(st)
 			}, tc.w, tc.h)
 			tester.Frame()
 
@@ -172,8 +172,8 @@ func TestClientContextMenuRemovesMoveEntries(t *testing.T) {
 	st, sess := newPopulatedTestStore(t)
 	sess.ClientContextMenuID = 2 // Alice
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 320, 640)
 	for range 4 {
 		tester.Frame()
@@ -202,8 +202,8 @@ func TestChannelTreeLongPressDragMovesClientAndEnforcesDelay(t *testing.T) {
 		t.Fatal("missing target channel")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 300, 600)
 	tester.Frame()
 
@@ -309,8 +309,8 @@ func TestChannelTreeDragDropOntoMemberMovesToMembersChannel(t *testing.T) {
 	}
 	sess.TreeGen++
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 300, 600)
 	tester.Frame()
 
@@ -344,8 +344,8 @@ func TestChannelTreeDragPermissionDeniedAndHintBlocking(t *testing.T) {
 		t.Fatal("missing target channel")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 300, 600)
 	tester.Frame()
 
@@ -429,8 +429,8 @@ func TestChannelTreeMobileLongPressEntersMoveMode(t *testing.T) {
 		t.Fatal("missing target channel")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 360, 700)
 	tester.Frame()
 

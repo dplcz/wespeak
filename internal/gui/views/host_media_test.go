@@ -12,7 +12,7 @@ import (
 func TestHostMessageModalPhoneAndDesktop(t *testing.T) {
 	for _, width := range []int{360, 1280} {
 		st := newMobileTestStore(t, true)
-		tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, width, 780)
+		tester := ui.NewTester(func() { AppView(st) }, width, 780)
 		tester.Frame()
 
 		// 1. modalquit with empty message shows fallback copy and closes via Back/Escape.
@@ -65,8 +65,8 @@ func TestHostButtonFallbackLinkAndSafety(t *testing.T) {
 	sess.Server.HostButtonURL = "https://example.org/docs"
 	sess.Server.HostButtonTooltip = "帮助中心"
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		components.HostButtonBadge(c, st, st.PaletteTokens(), sess, 26)
+	tester := ui.NewTester(func() {
+		components.HostButtonBadge(st, st.PaletteTokens(), sess, 26)
 	}, 200, 80)
 	tester.Frame()
 	if err := tester.Click("帮助中心"); err != nil {

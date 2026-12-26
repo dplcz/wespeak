@@ -29,7 +29,7 @@ func TestHotkeyRecording(t *testing.T) {
 	st.Prefs.ShowWindowHotkey, st.Prefs.ToggleAwayHotkey = "F1", "F2"
 	hk.ToggleInputMute, hk.ToggleOutputMute = "F3", "F4"
 	hk.PushToTalk, hk.Whisper = "F5", "F6"
-	view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 2200)
+	view := ui.NewTester(func() { AppView(st) }, 1200, 2200)
 	view.SetWindowActive(true)
 	view.Frame()
 	if err := view.Click("快捷键"); err != nil {
@@ -173,7 +173,7 @@ func TestStandaloneGlobalHotkeys(t *testing.T) {
 				}
 				return true
 			}
-			view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 2200)
+			view := ui.NewTester(func() { AppView(st) }, 1200, 2200)
 			view.SetWindowActive(true)
 			view.Frame()
 			if err := view.Click("快捷键"); err != nil {

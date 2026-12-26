@@ -3,6 +3,7 @@ package components
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -20,13 +21,15 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 	peer := sess.ClientsByID[2]
 	sess.InspectorKind, sess.InspectClientID = store.InspectClient, peer.ID
 	p := st.PaletteTokens()
-	tree := ui.NewTester(func(c *ui.Context) {
+	tree := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(p.UI)
-		ChannelTreePane(c, st)
+		ChannelTreePane(st)
 	}, 320, 640)
-	details := ui.NewTester(func(c *ui.Context) {
+	details := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(p.UI)
-		InspectorPane(c, st)
+		InspectorPane(st)
 	}, 320, 640)
 
 	check := func(step, status string) {
@@ -42,7 +45,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 			img := view.Image()
 			for _, flag := range []struct {
 				label string
-				color ui.Color
+				color s.Color
 			}{{"正在说话", p.Talking}, {"正在发送悄悄话", p.Whisper}} {
 				count := 0
 				for y := cy - radius; y <= cy+radius; y++ {

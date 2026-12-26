@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -35,34 +36,38 @@ type MenuAction struct {
 
 // ChannelTreePane renders the left sidebar column: server summary header, live filter box,
 // virtualized ui.Outline channel/member tree, and the sticky bottom VoiceDock.
-func ChannelTreePane(c *ui.Context, st *store.AppStore) {
+func ChannelTreePane(st *store.AppStore) {
 	p := st.PaletteTokens()
 	sess := st.Session()
 
-	root := ui.Column(c).Fill().MinHeight(0).Background(p.Surface)
+	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Background(p.Surface))
 	if !st.PhoneMode {
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 		root.BorderWidth(0, 1, 0, 0).BorderColor(p.BorderSubtle)
 	}
 	root.Children(func() {
 		// Server summary header
-		serverHeader(c, st, p, sess)
+		serverHeader(st, p, sess)
 
 		// Channel & member filter input
-		ui.Box(c).Padding(8, 10, 6, 10).Children(func() {
-			ui.SearchField(c, &sess.ChannelFilter).Placeholder("筛选频道或成员…").WidthPercent(100)
+		ui.Box().Style(style.Padding(8, 10, 6, 10)).Children(func() {
+			// TODO(mygo 1.0): ui.SearchField takes a signal in 1.0, not a pointer: keep sess.ChannelFilter in a *ui.Signal and pass it
+			ui.SearchField(&sess.ChannelFilter).Placeholder("筛选频道或成员…").Style(style.Width(style.Percent(100)))
 		})
 
 		if st.PhoneMode {
-			renderMobileMoveBanner(c, st, p, sess)
+			renderMobileMoveBanner(st, p, sess)
 		}
 
 		// Virtualized Channel & Member Tree (ui.Outline)
-		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 6, 6, 6).Children(func() {
-			renderChannelOutline(c, st, p, sess)
+		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Padding(0, 6, 6, 6)).Children(func() {
+			renderChannelOutline(st, p, sess)
 		})
 
 		// Sticky 72px Personal Voice Control Dock
-		VoiceDock(c, st)
+		VoiceDock(st)
 	})
 }
 
@@ -79,7 +84,7 @@ func syncClientDragState(st *store.AppStore, sess *store.SessionState) {
 	}
 }
 
-func renderMobileMoveBanner(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+func renderMobileMoveBanner(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	if sess.MobileMoveClientID == 0 {
 		return
 	}
@@ -88,21 +93,25 @@ func renderMobileMoveBanner(c *ui.Context, st *store.AppStore, p *theme.Palette,
 		sess.MobileMoveClientID = 0
 		return
 	}
-	ui.Row(c).Margin(0, 10, 6, 10).Padding(6, 10).Gap(8).Radius(8).AlignItems(ui.Center).
-		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.45)).Children(func() {
-		ui.Textf(c, "移动 %s：请选择目标频道", cl.Name).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0).SingleLine()
-		cancelBtn := ui.ButtonBase(c.Key("cancel-mobile-move")).Height(24).Padding(0, 8).Radius(6).Center().
-			Cursor(ui.CursorPointer).Background(p.Surface).Label("取消移动")
+	// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Accent.Alpha(0.45)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Style(style.Margin(0, 10, 6, 10), style.Padding(6, 10), style.Gap(8), style.Radius(8), style.Align(style.Center), style.Background(p.AccentSoft), style.BorderWidth(1), style.BorderColor(p.Accent.Alpha(0.45))).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Textf("移动 %s：请选择目标频道", cl.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+		// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		cancelBtn := ui.ButtonBase().Key("cancel-mobile-move").Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Background(p.Surface)).Label("取消移动")
 		cancelBtn.Children(func() {
-			ui.Text(c, "取消").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("取消").Style(style.FontSize(11.5), style.TextColor(p.TextSecondary), style.SingleLine(true))
 		})
-		if cancelBtn.Clicked() {
+		// TODO(mygo 1.0): this handler changes sess.MobileMoveClientID, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		cancelBtn.OnClick(func() {
 			sess.MobileMoveClientID = 0
-		}
+		})
 	})
 }
 
-func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	srv := sess.Server
 	name := srv.Name
 	if name == "" {
@@ -123,48 +132,60 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 	mobileReconnectToggle := st.PhoneMode || runtime.GOOS == "android"
 	canReconnect := mobileReconnectToggle && !canDisconnect && !isConnecting && sess.SessionID != ""
 
-	hdr := ui.Row(c).Padding(10, 10, 10, 12).Gap(6).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Cursor(ui.CursorPointer)
+	// TODO(mygo 1.0): .BorderColor(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	hdr := ui.Row().Style(style.Padding(10, 10, 10, 12), style.Gap(6), style.Align(style.Center), style.BorderColor(p.BorderSubtle), style.Cursor(style.CursorPointer), style.BorderWidth(0, 0, 1, 0))
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if hdr.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		hdr.Background(p.Hover.Alpha(0.6))
 	}
 	hdr.Children(func() {
-		titleCol := ui.Column(c).Gap(2).Grow(1).MinWidth(0)
+		titleCol := ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0))
 		titleCol.Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if bmp := st.IconBitmap(srv.IconID); bmp != nil {
-					ui.Image(c, bmp).Size(16, 16).Radius(3).Shrink(0).Label("服务器图标")
+					ui.Image(bmp).Style(style.Width(16), style.Height(16), style.Radius(3), style.NoShrink(true)).Label("服务器图标")
 				}
-				ui.Text(c, name).FontSize(14).Bold().TextColor(p.Text).SingleLine().MinWidth(0)
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(name).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Text), style.SingleLine(true), style.MinWidth(0))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if srv.VoiceEncryptionMode != service.VoiceEncryptionForcedOff {
-					ui.Icon(c, theme.IconShield).Size(13, 13).TextColor(p.Encrypted).Tooltip("支持语音加密").Shrink(0)
+					// TODO(mygo 1.0): .TextColor(p.Encrypted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconShield).Style(style.Width(13), style.Height(13), style.TextColor(p.Encrypted), style.NoShrink(true)).Tooltip("支持语音加密")
 				}
 			})
-			ui.Text(c, countText).FontSize(11.5).TextColor(p.TextMuted).FontFeatures("tnum").SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(countText).Style(style.FontSize(11.5), style.TextColor(p.TextMuted), style.FontFeatures("tnum"), style.SingleLine(true))
 		})
-		if titleCol.Clicked() {
+		titleCol.OnClick(func() {
 			st.InspectServer()
-		}
+		})
 
 		btnSize := float32(26)
 		if st.PhoneMode {
 			btnSize = 32
 		}
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			HostButtonBadge(c, st, p, sess, btnSize)
-			subBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
+		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			HostButtonBadge(st, p, sess, btnSize)
+			subBtn := ui.ButtonBase().Style(style.Width(btnSize), style.Height(btnSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)).
 				Disabled(!isConnected).Tooltip("显示全部频道成员").Label("显示全部频道成员")
 			subIconColor := p.TextMuted.Alpha(0.45)
 			if isConnected {
-				subBtn.Cursor(ui.CursorPointer)
+				// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+				subBtn.Cursor(style.CursorPointer)
 				subIconColor = p.TextSecondary
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if subBtn.Hovered() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					subBtn.Background(p.Hover)
 				}
 			}
 			subBtn.Children(func() {
-				ui.Icon(c, theme.IconEye).Size(14, 14).TextColor(subIconColor)
+				// TODO(mygo 1.0): .TextColor(subIconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconEye).Style(style.Width(14), style.Height(14), style.TextColor(subIconColor))
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if isConnected && subBtn.Clicked() {
 				st.SubscribeAllChannels()
 			}
@@ -174,67 +195,82 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 			if isBookmarked {
 				starTip = "取消收藏"
 			}
-			starBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
+			starBtn := ui.ButtonBase().Style(style.Width(btnSize), style.Height(btnSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)).
 				Disabled(!isConnected).Tooltip(starTip).Label(starTip)
 			starIcon := theme.IconStar
 			starIconColor := p.TextMuted.Alpha(0.45)
 			if isConnected {
-				starBtn.Cursor(ui.CursorPointer)
+				// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+				starBtn.Cursor(style.CursorPointer)
 				if isBookmarked {
 					starIcon = theme.IconStarFilled
 					starIconColor = p.Away
 				} else {
 					starIconColor = p.TextSecondary
 				}
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if starBtn.Hovered() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					starBtn.Background(p.Hover)
 				}
 			}
 			starBtn.Children(func() {
-				ui.Icon(c, starIcon).Size(14, 14).TextColor(starIconColor)
+				// TODO(mygo 1.0): .TextColor(starIconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(starIcon).Style(style.Width(14), style.Height(14), style.TextColor(starIconColor))
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if isConnected && starBtn.Clicked() {
 				st.ToggleCurrentServerBookmark()
 			}
 
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case canReconnect:
-				recBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
-					Cursor(ui.CursorPointer).Background(p.AccentSoft).Tooltip("重新连接").Label("重新连接")
+				// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				recBtn := ui.ButtonBase().Key("hdr-reconnect").Style(style.Width(btnSize), style.Height(btnSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Background(p.AccentSoft)).Tooltip("重新连接").Label("重新连接")
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if recBtn.Hovered() {
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 					recBtn.Border(1, p.Accent.Alpha(0.4))
 				}
 				recBtn.Children(func() {
-					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.Accent)
+					// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(p.Accent))
 				})
-				if recBtn.Clicked() {
+				recBtn.OnClick(func() {
 					st.ReconnectSessionTab(sess.SessionID)
-				}
+				})
 			case mobileReconnectToggle && isConnecting:
-				connBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
+				connBtn := ui.ButtonBase().Key("hdr-reconnect").Style(style.Width(btnSize), style.Height(btnSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)).
 					Disabled(true).Tooltip("正在连接…").Label("正在连接…")
 				connBtn.Children(func() {
-					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.TextMuted.Alpha(0.45))
+					// TODO(mygo 1.0): .TextColor(p.TextMuted.Alpha(0.45)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(p.TextMuted.Alpha(0.45)))
 				})
 			default:
 				discTip := "断开当前连接"
 				if !canDisconnect {
 					discTip = "当前已断开"
 				}
-				discBtn := ui.ButtonBase(c.Key("hdr-disconnect")).Size(btnSize, btnSize).Radius(6).Center().
+				discBtn := ui.ButtonBase().Key("hdr-disconnect").Style(style.Width(btnSize), style.Height(btnSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)).
 					Disabled(!canDisconnect).Tooltip(discTip).Label("断开当前连接")
 				discIconColor := p.TextMuted.Alpha(0.45)
 				if canDisconnect {
-					discBtn.Cursor(ui.CursorPointer)
+					// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+					discBtn.Cursor(style.CursorPointer)
 					discIconColor = p.TextSecondary
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 					if discBtn.Hovered() {
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						discBtn.Background(p.DangerSoft)
 						discIconColor = p.Danger
 					}
 				}
 				discBtn.Children(func() {
-					ui.Icon(c, theme.IconDisconnect).Size(14, 14).TextColor(discIconColor)
+					// TODO(mygo 1.0): .TextColor(discIconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconDisconnect).Style(style.Width(14), style.Height(14), style.TextColor(discIconColor))
 				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				if canDisconnect && discBtn.Clicked() {
 					st.DisconnectSessionTab(sess.SessionID)
 				}
@@ -243,16 +279,19 @@ func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *sto
 	})
 }
 
-func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+func renderChannelOutline(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	filter := strings.ToLower(strings.TrimSpace(sess.ChannelFilter))
 	roots, childrenMap, chLookup, clLookup := sess.OutlineIndex(filter)
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(roots) == 0 {
-		ui.Column(c).Fill().Center().Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
 			if filter != "" {
-				ui.Text(c, "没有找到匹配的频道或成员").FontSize(12.5).TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("没有找到匹配的频道或成员").Style(style.FontSize(12.5), style.TextColor(p.TextMuted))
 			} else {
-				ui.Text(c, "正在加载频道列表…").FontSize(12.5).TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("正在加载频道列表…").Style(style.FontSize(12.5), style.TextColor(p.TextMuted))
 			}
 		})
 		return
@@ -354,12 +393,13 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 		outline.List.DragLabel = nil
 	}
 
-	out := ui.Outline(c.Key(outlineKey), outline, roots, func(key string) []string {
+	// TODO(mygo 1.0): ui.Outline is ui.Tree in 1.0: ui.Tree(roots, key, children, func(it T, r ui.TreeRow) { … }); what is open is .Expanded(set), a *ui.Set of keys
+	out := ui.Outline(outline, roots, func(key string) []string {
 		return childrenMap[key]
 	}, func(key string) {
 		if strings.HasPrefix(key, "ch:") {
 			if ch, ok := chLookup[key]; ok {
-				renderChannelRow(c, st, p, sess, ch)
+				renderChannelRow(st, p, sess, ch)
 			}
 			return
 		}
@@ -367,12 +407,14 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 			if cl, ok := clLookup[key]; ok {
 				// Outline rows cache the tree structure, not live member state.
 				if live, present := sess.ClientsByID[cl.ID]; present {
-					renderClientRow(c, st, p, sess, live)
+					renderClientRow(st, p, sess, live)
 				}
 			}
 		}
-	}).Fill()
+	}).Key(outlineKey).
+		Style(style.Width(style.Fill), style.Height(style.Fill))
 
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	if !st.PhoneMode && out.Changed() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
 		key := outline.Item(*selectedRow)
 		if ch, ok := chLookup[key]; ok {
@@ -381,6 +423,7 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 			st.InspectClient(cl.ID)
 		}
 	}
+	// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 	if out.Submitted() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
 		key := outline.Item(*selectedRow)
 		if ch, ok := chLookup[key]; ok {
@@ -391,7 +434,7 @@ func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, s
 	}
 }
 
-func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
+func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
 	isCurrent := ch.ID == sess.OwnChannelID
 	members := len(sess.ClientsByCh[ch.ID])
 
@@ -401,16 +444,22 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 		rowH = 42
 		fontSize = 14
 	}
-	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
+	row := ui.Row().Style(style.Height(rowH), style.Grow(1), style.MinWidth(0), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
 	if isCurrent {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(p.AccentSoft.Alpha(0.75))
 	}
 	var movingCl service.ClientDTO
 	isMoveTarget := false
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !st.PhoneMode {
+		// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
 		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.SourceChannelID != ch.ID {
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
 		}
+		// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
 		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.SourceChannelID != ch.ID {
 			st.MoveClientToChannel(drag.ClientID, drag.ClientName, ch.ID, ch.Name)
 		}
@@ -419,6 +468,7 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 				// Only query PointerPosition while dragging over this row so idle rows never set flagTrackPointer.
 				zone := 0
 				bounds := row.Bounds()
+				// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 				if _, py, hasPos := row.PointerPosition(); hasPos && bounds.H > 0 {
 					switch {
 					case py < bounds.H*0.28:
@@ -433,10 +483,16 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 				sess.ChannelDragZone = zone
 				switch zone {
 				case -1:
+					// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 					row.BorderWidth(2, 0, 0, 0).BorderColor(p.Accent)
 				case 1:
+					// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 					row.BorderWidth(0, 0, 2, 0).BorderColor(p.Accent)
 				default:
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
 				}
 			}
@@ -461,10 +517,14 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 		if cl, ok := sess.ClientsByID[sess.MobileMoveClientID]; ok && sess.CanMoveClient(cl) && cl.ChannelID != ch.ID {
 			movingCl = cl
 			isMoveTarget = true
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 			row.Border(1, p.Accent.Alpha(0.45))
 		}
 	}
+	// TODO(mygo 1.0): RowClicked() is gone: use the collection's OnActivate or a row's OnClick
 	if st.PhoneMode {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): LongPressed() is gone: use .OnLongPress(func() { … })
 		if row.Clicked() || row.LongPressed() {
 			if isMoveTarget {
 				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
@@ -479,8 +539,9 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 	row.Children(func() {
 		// Custom channel icon (FEAT-011) with semantic fallback.
 		hasCustomIcon := false
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if bmp := st.IconBitmap(ch.IconID); bmp != nil {
-			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Label(ch.Name + "图标")
+			ui.Image(bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Label(ch.Name + "图标")
 			hasCustomIcon = true
 		} else {
 			icon := theme.IconChannel
@@ -502,20 +563,26 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 				icon = theme.IconShield
 				iconColor = p.Encrypted
 			}
-			ui.Icon(c, icon).Size(14, 14).TextColor(iconColor).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(iconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(iconColor), style.NoShrink(true))
 		}
 
-		nameEl := ui.Text(c, ch.Name).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
+		nameEl := ui.Text(ch.Name).Style(style.FontSize(fontSize), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 		if isCurrent {
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Bold is an attribute now: put s.FontWeight(s.Bold) in the element's Style, given a signal or a function of the state
 			nameEl.Bold().TextColor(p.Text)
 		} else {
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 			nameEl.TextColor(p.TextSecondary)
 		}
 
 		if hasCustomIcon && ch.HasPassword {
-			ui.Icon(c, theme.IconLock).Size(11, 11).TextColor(p.Away).Tooltip("需要密码").Shrink(0)
+			// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconLock).Style(style.Width(11), style.Height(11), style.TextColor(p.Away), style.NoShrink(true)).Tooltip("需要密码")
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.VLAN.Status.Supported && isVLANChannelName(ch.Name) {
 			vlanCol := p.TextMuted
 			vlanBG := p.Elevated
@@ -524,38 +591,45 @@ func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess 
 				_, vlanCol, vlanBG = vlanQualityMeta(p, st.VLAN.Status)
 				vlanTip = "当前频道已启用虚拟局域网"
 			}
-			ui.Text(c, "VLAN").FontSize(9.5).FontWeight(600).TextColor(vlanCol).
-				Padding(1, 5).Radius(999).Background(vlanBG).Tooltip(vlanTip).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(vlanCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(vlanBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("VLAN").Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(vlanCol), style.Padding(1, 5), style.Radius(999), style.Background(vlanBG), style.NoShrink(true)).Tooltip(vlanTip)
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if members > 0 {
-			ui.Textf(c, "%d", members).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).
-				Padding(1, 5).Radius(999).Background(p.Elevated).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Textf("%d", members).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(p.TextMuted), style.Padding(1, 5), style.Radius(999), style.Background(p.Elevated), style.NoShrink(true))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.PhoneMode && isMoveTarget {
-			moveBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-move-%d", ch.ID))).Height(28).Padding(0, 10).
-				Radius(7).Center().Background(p.Accent).Shrink(0).Cursor(ui.CursorPointer).Label("移到这里")
+			// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			moveBtn := ui.ButtonBase().Key(fmt.Sprintf("mob-move-%d", ch.ID)).Style(style.Height(28), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Accent), style.NoShrink(true), style.Cursor(style.CursorPointer)).Label("移到这里")
 			moveBtn.Children(func() {
-				ui.Text(c, "移到这里").FontSize(12).FontWeight(600).TextColor(p.AccentText).SingleLine()
+				// TODO(mygo 1.0): .TextColor(p.AccentText) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("移到这里").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.AccentText), style.SingleLine(true))
 			})
-			if moveBtn.Clicked() {
+			// TODO(mygo 1.0): this handler changes sess.MobileMoveClientID, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			moveBtn.OnClick(func() {
 				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
 				sess.MobileMoveClientID = 0
-			}
-		} else if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
-			joinBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-join-%d", ch.ID))).Height(28).Padding(0, 10).
-				Radius(7).Center().Background(p.AccentSoft).Shrink(0).Cursor(ui.CursorPointer).Label("加入频道")
-			joinBtn.Children(func() {
-				ui.Text(c, "加入").FontSize(12).FontWeight(600).TextColor(p.Accent).SingleLine()
 			})
-			if joinBtn.Clicked() {
+		} else if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
+			// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			joinBtn := ui.ButtonBase().Key(fmt.Sprintf("mob-join-%d", ch.ID)).Style(style.Height(28), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.Background(p.AccentSoft), style.NoShrink(true), style.Cursor(style.CursorPointer)).Label("加入频道")
+			joinBtn.Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("加入").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Accent), style.SingleLine(true))
+			})
+			joinBtn.OnClick(func() {
 				st.RequestJoinChannel(ch)
-			}
+			})
 		}
 	})
 }
 
-func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
+func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
 	isSelf := cl.ID == sess.OwnClientID
 	talk := sess.Talkers[cl.ID]
 	talking, whispering := talk.Talking, talk.Whispering
@@ -568,12 +642,15 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		fontSize = 14
 		avatarSize = 26
 	}
-	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(7).Radius(6).AlignItems(ui.Center)
+	row := ui.Row().Style(style.Height(rowH), style.Grow(1), style.MinWidth(0), style.Padding(0, 6), style.Gap(7), style.Radius(6), style.Align(style.Center))
 	dropTarget := false
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !st.PhoneMode {
+		// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
 		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
 			dropTarget = true
 		}
+		// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
 		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
 			targetName := ""
 			if ch, ok := sess.ChannelsByID[cl.ChannelID]; ok {
@@ -584,15 +661,24 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 	}
 	switch {
 	case dropTarget:
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(p.AccentSoft.Alpha(0.6)).Border(1, p.Accent.Alpha(0.6))
 	case st.PhoneMode && sess.MobileMoveClientID == cl.ID:
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(p.AccentSoft.Alpha(0.8)).Border(1, p.Accent.Alpha(0.75))
 	case whispering:
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(p.WhisperSoft)
 	case talking:
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(p.TalkingSoft)
 	}
+	// TODO(mygo 1.0): RowClicked() is gone: use the collection's OnActivate or a row's OnClick
 	if st.PhoneMode {
+		// TODO(mygo 1.0): LongPressed() is gone: use .OnLongPress(func() { … })
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if row.LongPressed() {
 			if sess.CanMoveClient(cl) {
 				sess.MobileMoveClientID = cl.ID
@@ -607,46 +693,57 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 	}
 	row.Children(func() {
 		// Compact member avatar with speaking/whispering ring and initial fallback (UI-003).
-		AvatarBadge(c, p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, avatarSize, talking, whispering)
+		AvatarBadge(p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, avatarSize, talking, whispering)
 
 		nameText := cl.Name
 		if isSelf {
 			nameText += "（我）"
 		}
-		nameEl := ui.Text(c, nameText).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
+		nameEl := ui.Text(nameText).Style(style.FontSize(fontSize), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 		if talking || whispering || isSelf {
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			nameEl.FontWeight(600).TextColor(p.Text)
 		} else if cl.IsAway {
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 			nameEl.TextColor(p.TextMuted)
 		} else {
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 			nameEl.TextColor(p.TextSecondary)
 		}
 
 		// Keep recording and commander distinct from the acoustic activity dot.
-		clientFlags(c, p, cl, false)
+		clientFlags(p, cl, false)
 		// Right concise status icons & role badge
 		if cl.IsAway {
-			ui.Icon(c, theme.IconAway).Size(12, 12).TextColor(p.Away).Tooltip("离开")
+			// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconAway).Style(style.Width(12), style.Height(12), style.TextColor(p.Away)).Tooltip("离开")
 		}
 		if cl.OutputMuted {
-			ui.Icon(c, theme.IconDeafen).Size(12, 12).TextColor(p.Danger).Tooltip("已全静音")
+			// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconDeafen).Style(style.Width(12), style.Height(12), style.TextColor(p.Danger)).Tooltip("已全静音")
 		} else if cl.InputMuted {
-			ui.Icon(c, theme.IconMicOff).Size(12, 12).TextColor(p.Danger).Tooltip("已闭麦")
+			// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconMicOff).Style(style.Width(12), style.Height(12), style.TextColor(p.Danger)).Tooltip("已闭麦")
 		}
 		if cl.TalkPowerRequesting {
-			ui.Icon(c, theme.IconHand).Size(12, 12).TextColor(p.Away).Tooltip("申请发言中")
+			// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconHand).Style(style.Width(12), style.Height(12), style.TextColor(p.Away)).Tooltip("申请发言中")
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.HasCustomUserVolume(cl.UID) {
-			ui.Icon(c, theme.IconVolume).Size(11, 11).TextColor(p.Accent).Tooltip("已自定义音量")
+			// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconVolume).Style(style.Width(11), style.Height(11), style.TextColor(p.Accent)).Tooltip("已自定义音量")
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if bmp := st.IconBitmap(cl.IconID); bmp != nil {
-			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip("成员图标").Label(cl.Name + "图标")
+			ui.Image(bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Tooltip("成员图标").Label(cl.Name + "图标")
 		}
 		type groupIconItem struct {
 			name  string
 			bmp   *ui.Bitmap
 			svg   *ui.SVG
-			color ui.Color
+			color style.Color
 		}
 		var groupIcons []groupIconItem
 		appendGroupIcon := func(name string, iconID uint32) {
@@ -667,44 +764,56 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		if cg, ok := sess.ClientChannelGroup(cl); ok {
 			appendGroupIcon(cg.Name, cg.IconID)
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(groupIcons) > 0 {
 			for _, gi := range groupIcons {
 				if gi.bmp != nil {
-					ui.Image(c, gi.bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
+					ui.Image(gi.bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Tooltip(gi.name).Label(gi.name + "图标")
 				} else {
-					ui.Icon(c, gi.svg).Size(12, 12).TextColor(gi.color).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
+					// TODO(mygo 1.0): .TextColor(gi.color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(gi.svg).Style(style.Width(12), style.Height(12), style.TextColor(gi.color), style.NoShrink(true)).Tooltip(gi.name).Label(gi.name + "图标")
 				}
 			}
 		} else if groups := sess.ClientServerGroupNames(cl); len(groups) > 0 {
 			badge := shortGroupTag(groups[0])
 			if badge != "" {
-				ui.Text(c, badge).FontSize(10).FontWeight(600).TextColor(p.TextMuted).
-					Padding(1, 5).Radius(4).Background(p.Elevated).SingleLine().Shrink(0)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(p.TextMuted), style.Padding(1, 5), style.Radius(4), style.Background(p.Elevated), style.SingleLine(true), style.NoShrink(true))
 			}
 		}
 	})
 
 	// Custom right-click context menu with embedded per-user volume control (desktop/tablet).
 	if !st.PhoneMode {
-		renderClientContextMenu(c, st, p, sess, row, cl)
+		renderClientContextMenu(st, p, sess, row, cl)
 	}
 }
 
-func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, target ui.Element, cl service.ClientDTO) {
+func renderClientContextMenu(st *store.AppStore, p *theme.Palette, sess *store.SessionState, target ui.Element, cl service.ClientDTO) {
+	c := ui.Current()
 	menuOpen := sess.ClientContextMenuID == cl.ID
-	cm := ui.ContextMenuBase(c, target, &menuOpen)
+	// TODO(mygo 1.0): ui.ContextMenuBase takes a signal in 1.0, not a pointer: keep menuOpen in a *ui.Signal and pass it
+	cm := ui.ContextMenuBase(target, &menuOpen)
 	if menuOpen {
 		sess.ClientContextMenuID = cl.ID
 	}
 
 	isSelf := cl.ID == sess.OwnClientID
 	cm.Popup(func(panel ui.Element) {
+		// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		panel.Width(232).Padding(6).Gap(2).Radius(10).
 			Background(p.Elevated).Border(1, p.Border).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.35))
+			Shadow(0, 8, 24, 0, style.RGBA(0, 0, 0, 0.35))
 
 		if isSelf {
-			renderContextMenuItems(c, p, cm, []MenuAction{
+			renderContextMenuItems(p, cm, []MenuAction{
 				{Label: "编辑个人资料与离开状态", OnSelect: func() { st.OpenProfileModal() }},
 				{Label: "查看我的详情", OnSelect: func() { st.InspectClient(cl.ID) }},
 				{Label: "管理分组…", Disabled: sess.State != service.ConnectionStateConnected, OnSelect: func() { st.OpenClientGroupsModal(cl) }},
@@ -720,41 +829,50 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			return
 		}
 
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(p, cm, []MenuAction{
 			{Label: "发送私聊消息", OnSelect: func() { st.OpenPrivateChat(cl) }},
 			{Label: "戳一戳", OnSelect: func() { st.OpenPokeModal(cl) }},
 			{Label: "设为悄悄话对象", OnSelect: func() { st.QuickSetWhisperClient(cl) }},
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// Inline per-user playback volume slider (0% ~ 400% + Reset) right inside the context menu.
 		vol := st.UserVolumeFor(cl.UID)
 		pct := math.Round(vol * 100)
-		ui.Column(c).Padding(6, 8).Gap(6).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconVolume).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-				ui.Text(c, "通话音量").FontSize(12).FontWeight(500).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f%%", pct).FontSize(12).Bold().FontFeatures("tnum").TextColor(p.Text)
-				if ui.Button(c, "复位").Disabled(!st.HasCustomUserVolume(cl.UID)).Height(22).Clicked() {
+		ui.Column().Style(style.Padding(6, 8), style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconVolume).Style(style.Width(13), style.Height(13), style.TextColor(p.TextSecondary), style.NoShrink(true))
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("通话音量").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.TextSecondary), style.Grow(1))
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Textf("%.0f%%", pct).Style(style.FontSize(12), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(p.Text))
+				ui.Button("复位").Disabled(!st.HasCustomUserVolume(cl.UID)).Style(style.Height(22)).OnClick(func() {
 					st.ResetUserVolume(cl)
-				}
+				})
 			})
-			if ui.Slider(c, &vol, 0, 4.0).WidthPercent(100).Changed() {
+			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep vol in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Slider(&vol, 0, 4.0).Style(style.Width(style.Percent(100))).Changed() {
 				st.SetUserVolume(cl, vol)
 			}
-			ui.Row(c).Children(func() {
-				ui.Text(c, "0%").FontSize(10.5).TextColor(p.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, "200%").FontSize(10.5).TextColor(p.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, "400%").FontSize(10.5).TextColor(p.TextMuted)
+			ui.Row().Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("0%").Style(style.FontSize(10.5), style.TextColor(p.TextMuted))
+				ui.Spacer()
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("200%").Style(style.FontSize(10.5), style.TextColor(p.TextMuted))
+				ui.Spacer()
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("400%").Style(style.FontSize(10.5), style.TextColor(p.TextMuted))
 			})
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(p, cm, []MenuAction{
 			{Label: "查看成员详情", OnSelect: func() { st.InspectClient(cl.ID) }},
 			{
 				Label:    "复制身份标识",
@@ -766,13 +884,13 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			},
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		talkLbl := "授予发言权"
 		if cl.TalkPowerGranted {
 			talkLbl = "撤销发言权"
 		}
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(p, cm, []MenuAction{
 			{Label: talkLbl, OnSelect: func() { st.ToggleClientTalkPower(cl) }},
 			{Label: "管理分组…", OnSelect: func() { st.OpenClientGroupsModal(cl) }},
 			{Separator: true},
@@ -787,13 +905,13 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 	}
 }
 
-func renderContextMenuItems(c *ui.Context, p *theme.Palette, cm ui.MenuParts, actions []MenuAction) {
+func renderContextMenuItems(p *theme.Palette, cm ui.MenuParts, actions []MenuAction) {
 	for _, a := range actions {
 		if a.Separator {
-			ui.Divider(c)
+			ui.Divider()
 			continue
 		}
-		item := cm.Item().Height(30).Padding(0, 10).Radius(6).AlignItems(ui.Center).Disabled(a.Disabled)
+		item := cm.Item().Height(30).Padding(0, 10).Radius(6).AlignItems(style.Center).Disabled(a.Disabled)
 		txtColor := p.Text
 		if a.Disabled {
 			txtColor = p.TextMuted
@@ -801,7 +919,8 @@ func renderContextMenuItems(c *ui.Context, p *theme.Palette, cm ui.MenuParts, ac
 			item.Background(p.Hover)
 		}
 		item.Children(func() {
-			ui.Text(c, a.Label).FontSize(12.5).TextColor(txtColor).SingleLine()
+			// TODO(mygo 1.0): .TextColor(txtColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(a.Label).Style(style.FontSize(12.5), style.TextColor(txtColor), style.SingleLine(true))
 		})
 		if item.Clicked() && !a.Disabled && a.OnSelect != nil {
 			a.OnSelect()
@@ -872,6 +991,7 @@ func renderMenuActions(m *ui.Menu, actions []MenuAction) {
 			m.Separator()
 			continue
 		}
+		// TODO(mygo 1.0): Chosen() is gone: run the code in .OnClick(func() { … })
 		if m.Item(a.Label).Disabled(a.Disabled).Chosen() && a.OnSelect != nil {
 			a.OnSelect()
 		}
@@ -919,7 +1039,7 @@ func isNoopChannelMove(sess *store.SessionState, channelID, targetParentID, targ
 }
 
 // builtinGroupIcon provides crisp vector fallbacks for standard TS3 reserved group icon IDs (100..600).
-func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, ui.Color, bool) {
+func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, style.Color, bool) {
 	switch iconID {
 	case 100: // Channel Admin
 		return theme.IconShield, p.Accent, true
@@ -930,7 +1050,7 @@ func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, ui.Color, bool)
 	case 500, 600: // Voice / Channel Voice
 		return theme.IconMic, p.Talking, true
 	default:
-		return nil, ui.Color{}, false
+		return nil, style.Color{}, false
 	}
 }
 

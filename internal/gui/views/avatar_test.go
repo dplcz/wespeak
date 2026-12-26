@@ -29,7 +29,7 @@ func TestAvatarPreviewAtPhoneAndDesktopWidths(t *testing.T) {
 			t.Fatal(err)
 		}
 		st.OpenFileDialog = func(string, []string) (string, error) { return path, nil }
-		tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, width, 780)
+		tester := ui.NewTester(func() { AppView(st) }, width, 780)
 		tester.Frame()
 		st.OpenProfileModal()
 		tester.Frame()

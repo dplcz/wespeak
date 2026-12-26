@@ -38,13 +38,13 @@ func TestOfflineInboxInteraction(t *testing.T) {
 			sess.ClientsByID[sess.OwnClientID] = service.ClientDTO{ID: sess.OwnClientID, UID: connected.Identity.UID, UnreadMessages: 5}
 			posted := make(chan func(), 4)
 			st.Dispatch = func(f func()) { posted <- f }
-			view := ui.NewTester(func(c *ui.Context) {
+			view := ui.NewTester(func() {
 				if st.PhoneMode {
-					MobileTopBar(c, st)
+					MobileTopBar(st)
 				} else {
-					TitleBar(c, st)
+					TitleBar(st)
 				}
-				offlineModal(c, st)
+				offlineModal(st)
 			}, width, 680)
 			view.Frame()
 			check := func(label string) {

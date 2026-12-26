@@ -1,6 +1,7 @@
 package components
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -10,7 +11,7 @@ import (
 // BBCodeOptions configures typography and maximum embedded image bounds for BBCodeText.
 type BBCodeOptions struct {
 	FontSize                 float32
-	TextColor                ui.Color
+	TextColor                style.Color
 	MaxImgW                  float32
 	MaxImgH                  float32
 	UseHostMessageImageCache bool
@@ -18,7 +19,7 @@ type BBCodeOptions struct {
 
 // BBCodeText safely parses and renders TS3 BBCode (bold, italic, underline, strikethrough,
 // color, size, code, noparse, quote, alignment, hr, safe http/https links, and bounded remote images).
-func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string, opts BBCodeOptions) {
+func BBCodeText(st *store.AppStore, p *theme.Palette, raw string, opts BBCodeOptions) {
 	fontSize := opts.FontSize
 	if fontSize <= 0 {
 		fontSize = 13.5
@@ -39,8 +40,11 @@ func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string,
 	if raw == "" {
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !hasBBCodeOrURL(raw) {
-		ui.Text(c, raw).FontSize(fontSize).TextColor(textColor).Selectable()
+		// TODO(mygo 1.0): .FontSize(fontSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(textColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(raw).Style(style.FontSize(fontSize), style.TextColor(textColor)).Selectable()
 		return
 	}
 
@@ -50,13 +54,13 @@ func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string,
 	}
 
 	if len(blocks) == 1 && !blocks[0].Quote && blocks[0].Align == bbAlignLeft && !blockHasNonText(blocks[0]) {
-		renderBBInlineRun(c, st, p, blocks[0].Items, fontSize, textColor, bbAlignLeft)
+		renderBBInlineRun(st, p, blocks[0].Items, fontSize, textColor, bbAlignLeft)
 		return
 	}
 
-	ui.Column(c).Gap(4).MinWidth(0).FillWidth().Children(func() {
+	ui.Column().Style(style.Gap(4), style.MinWidth(0), style.Width(style.Fill)).Children(func() {
 		for _, blk := range blocks {
-			renderBBBlock(c, st, p, blk, fontSize, textColor, maxImgW, maxImgH, opts.UseHostMessageImageCache)
+			renderBBBlock(st, p, blk, fontSize, textColor, maxImgW, maxImgH, opts.UseHostMessageImageCache)
 		}
 	})
 }
@@ -70,70 +74,75 @@ func blockHasNonText(blk bbBlock) bool {
 	return false
 }
 
-func renderBBBlock(c *ui.Context, st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor ui.Color, maxImgW, maxImgH float32, useModalCache bool) {
+func renderBBBlock(st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor style.Color, maxImgW, maxImgH float32, useModalCache bool) {
 	body := func() {
 		i := 0
 		for i < len(blk.Items) {
 			it := blk.Items[i]
 			switch it.Kind {
 			case bbNodeDivider:
-				ui.Box(c).Padding(4, 0).FillWidth().Children(func() {
-					ui.Divider(c)
+				ui.Box().Style(style.Padding(4, 0), style.Width(style.Fill)).Children(func() {
+					ui.Divider()
 				})
 				i++
 			case bbNodeImage:
-				renderBBImage(c, st, p, it, maxImgW, maxImgH, useModalCache)
+				renderBBImage(st, p, it, maxImgW, maxImgH, useModalCache)
 				i++
 			default:
 				j := i + 1
 				for j < len(blk.Items) && blk.Items[j].Kind == bbNodeText {
 					j++
 				}
-				renderBBInlineRun(c, st, p, blk.Items[i:j], fontSize, textColor, blk.Align)
+				renderBBInlineRun(st, p, blk.Items[i:j], fontSize, textColor, blk.Align)
 				i = j
 			}
 		}
 	}
 
-	alignItem := ui.Start
+	alignItem := style.Start
 	switch blk.Align {
 	case bbAlignCenter:
-		alignItem = ui.Center
+		alignItem = style.Center
 	case bbAlignRight:
-		alignItem = ui.End
+		alignItem = style.End
 	}
 
 	if blk.Quote {
-		ui.Column(c).Padding(6, 10).Gap(4).Radius(6).MinWidth(0).FillWidth().
-			AlignItems(alignItem).Background(p.Elevated).
-			BorderWidth(0, 0, 0, 3).BorderColor(p.Accent.Alpha(0.6)).
+		// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(p.Accent.Alpha(0.6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Padding(6, 10), style.Gap(4), style.Radius(6), style.MinWidth(0), style.Width(style.Fill), style.Align(alignItem), style.Background(p.Elevated), style.BorderColor(p.Accent.Alpha(0.6)), style.BorderWidth(0, 0, 0, 3)).
 			Children(body)
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if blk.Align != bbAlignLeft || blockHasNonText(blk) {
-		ui.Column(c).Gap(4).MinWidth(0).FillWidth().AlignItems(alignItem).Children(body)
+		ui.Column().Style(style.Gap(4), style.MinWidth(0), style.Width(style.Fill), style.Align(alignItem)).Children(body)
 		return
 	}
 	body()
 }
 
-func renderBBInlineRun(c *ui.Context, st *store.AppStore, p *theme.Palette, items []bbInline, baseSize float32, baseColor ui.Color, align bbAlign) {
+func renderBBInlineRun(st *store.AppStore, p *theme.Palette, items []bbInline, baseSize float32, baseColor style.Color, align bbAlign) {
 	if len(items) == 0 {
 		return
 	}
-	para := ui.RichText(c).FontSize(baseSize).TextColor(baseColor).Selectable()
+	para := ui.RichText(func() {}).Style(style.FontSize(baseSize), style.TextColor(baseColor)).Selectable()
 	switch align {
 	case bbAlignCenter:
-		para.TextAlign(ui.Center).FillWidth()
+		// TODO(mygo 1.0): .FillWidth is an attribute now: put s.Width(s.Fill) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
+		para.TextAlign(style.Center).FillWidth()
 	case bbAlignRight:
-		para.TextAlign(ui.End).FillWidth()
+		// TODO(mygo 1.0): .FillWidth is an attribute now: put s.Width(s.Fill) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
+		para.TextAlign(style.End).FillWidth()
 	}
 	para.Children(func() {
 		for _, it := range items {
 			if it.Text == "" {
 				continue
 			}
-			el := ui.Text(c, it.Text)
+			el := ui.Text(it.Text)
 			applyBBStyle(el, it.Style, baseSize, p)
 			if it.Style.LinkURL != "" {
 				safeURL, ok := store.ValidateBBCodeURL(it.Style.LinkURL)
@@ -141,15 +150,19 @@ func renderBBInlineRun(c *ui.Context, st *store.AppStore, p *theme.Palette, item
 					continue
 				}
 				if !it.Style.HasColor {
+					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 					el.TextColor(p.Accent)
 				}
-				el.Cursor(ui.CursorPointer).Focusable().Role(ui.RoleLink).Tooltip(safeURL)
+				// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+				el.Cursor(style.CursorPointer).Focusable().Role(ui.RoleLink).Tooltip(safeURL)
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if el.Hovered() {
+					// TODO(mygo 1.0): .Underline is an attribute now: put s.Underline(true) in the element's Style, given a signal or a function of the state
 					el.Underline()
 				}
-				if el.Clicked() {
+				el.OnClick(func() {
 					openSafeBBCodeURL(st, safeURL)
-				}
+				})
 			}
 		}
 	})
@@ -157,24 +170,34 @@ func renderBBInlineRun(c *ui.Context, st *store.AppStore, p *theme.Palette, item
 
 func applyBBStyle(el ui.Element, s bbSpanStyle, baseSize float32, p *theme.Palette) {
 	if s.Bold {
+		// TODO(mygo 1.0): .Bold is an attribute now: put s.FontWeight(s.Bold) in the element's Style, given a signal or a function of the state
 		el.Bold()
 	}
 	if s.Italic {
+		// TODO(mygo 1.0): .Italic is an attribute now: put s.Italic(true) in the element's Style, given a signal or a function of the state
 		el.Italic()
 	}
 	if s.Underline {
+		// TODO(mygo 1.0): .Underline is an attribute now: put s.Underline(true) in the element's Style, given a signal or a function of the state
 		el.Underline()
 	}
 	if s.Strike {
+		// TODO(mygo 1.0): .Strikethrough is an attribute now: put s.Strikethrough(true) in the element's Style, given a signal or a function of the state
 		el.Strikethrough()
 	}
 	if s.Code {
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
 		el.Font("monospace").Background(p.Elevated).Radius(4).Padding(0, 4)
 	}
 	if s.HasColor {
+		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 		el.TextColor(s.Color)
 	}
 	if s.Size > 0 {
+		// TODO(mygo 1.0): .FontSize is an attribute now: put s.FontSize(…) in the element's Style, given a signal or a function of the state
 		el.FontSize(s.Size)
 	} else if s.SizeDelta != 0 {
 		sz := baseSize + s.SizeDelta
@@ -183,21 +206,25 @@ func applyBBStyle(el ui.Element, s bbSpanStyle, baseSize float32, p *theme.Palet
 		} else if sz > maxBBFontSize {
 			sz = maxBBFontSize
 		}
+		// TODO(mygo 1.0): .FontSize is an attribute now: put s.FontSize(…) in the element's Style, given a signal or a function of the state
 		el.FontSize(sz)
 	}
 }
 
-func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32, useModalCache bool) {
+func renderBBImage(st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32, useModalCache bool) {
 	if it.Blocked || it.ImageURL == "" {
-		ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, "已屏蔽不安全的图片链接").FontSize(12).TextColor(p.TextMuted).SingleLine()
+		// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Gap(6), style.Padding(4, 8), style.Radius(6), style.Align(style.Center), style.Background(p.Elevated), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconImage).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("已屏蔽不安全的图片链接").Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 		})
 		return
 	}
 	if st == nil {
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片未加载")
+		renderBBImageFallback(st, p, it.ImageURL, "图片未加载")
 		return
 	}
 
@@ -207,60 +234,74 @@ func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInl
 	} else {
 		res = st.BBCodeImage(it.ImageURL)
 	}
-	renderBBImageResult(c, st, p, it, res, maxW, maxH)
+	renderBBImageResult(st, p, it, res, maxW, maxH)
 }
 
-func renderBBImageResult(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, res store.RemoteImageResult, maxW, maxH float32) {
+func renderBBImageResult(st *store.AppStore, p *theme.Palette, it bbInline, res store.RemoteImageResult, maxW, maxH float32) {
 	switch res.Status {
 	case store.RemoteImageReady:
 		if res.Bitmap == nil {
-			renderBBImageFallback(c, st, p, it.ImageURL, "图片加载失败")
+			renderBBImageFallback(st, p, it.ImageURL, "图片加载失败")
 			return
 		}
 		natW, natH := ui.ImageSize(res.Bitmap)
 		dw, dh := fitFloatBounds(float32(natW), float32(natH), maxW, maxH)
-		img := ui.Image(c, res.Bitmap).Size(dw, dh).Radius(6).Label("图片")
+		// TODO(mygo 1.0): .Size(dw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		img := ui.Image(res.Bitmap).Style(style.Width(dw), style.Height(dh), style.Radius(6)).Label("图片")
 		if it.Style.LinkURL != "" {
 			if safeURL, ok := store.ValidateBBCodeURL(it.Style.LinkURL); ok {
-				img.Cursor(ui.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
-				if img.Clicked() {
+				// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+				img.Cursor(style.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
+				img.OnClick(func() {
 					openSafeBBCodeURL(st, safeURL)
-				}
+				})
 			}
 		}
 	case store.RemoteImageLoading:
-		ui.Row(c).Gap(6).Padding(6, 10).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Spinner(c)
-			ui.Text(c, "正在加载图片…").FontSize(12).TextColor(p.TextMuted).SingleLine()
+		// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Gap(6), style.Padding(6, 10), style.Radius(6), style.Align(style.Center), style.Background(p.Elevated), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Spinner()
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("正在加载图片…").Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 		})
 	case store.RemoteImageTooLarge:
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片超过 2 MB 限制")
+		renderBBImageFallback(st, p, it.ImageURL, "图片超过 2 MB 限制")
 	case store.RemoteImageBlocked:
-		ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, "已屏蔽不安全的图片链接").FontSize(12).TextColor(p.TextMuted).SingleLine()
+		// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Gap(6), style.Padding(4, 8), style.Radius(6), style.Align(style.Center), style.Background(p.Elevated), style.BorderWidth(1), style.BorderColor(p.BorderSubtle)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconImage).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("已屏蔽不安全的图片链接").Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 		})
 	default:
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片加载失败")
+		renderBBImageFallback(st, p, it.ImageURL, "图片加载失败")
 	}
 }
 
-func renderBBImageFallback(c *ui.Context, st *store.AppStore, p *theme.Palette, rawURL, label string) {
+func renderBBImageFallback(st *store.AppStore, p *theme.Palette, rawURL, label string) {
 	safeURL, canOpen := store.ValidateBBCodeImageURL(rawURL)
-	pill := ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-		Background(p.Elevated).Border(1, p.BorderSubtle)
+	// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	pill := ui.Row().Style(style.Gap(6), style.Padding(4, 8), style.Radius(6), style.Align(style.Center), style.Background(p.Elevated), style.BorderWidth(1), style.BorderColor(p.BorderSubtle))
 	if canOpen {
-		pill.Cursor(ui.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		pill.Cursor(style.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if pill.Hovered() {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			pill.Background(p.Hover)
 		}
 	}
 	pill.Children(func() {
-		ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-		ui.Text(c, label).FontSize(12).TextColor(p.TextMuted).SingleLine()
+		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(theme.IconImage).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if canOpen && pill.Clicked() {
 		openSafeBBCodeURL(st, safeURL)
 	}

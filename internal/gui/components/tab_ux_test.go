@@ -33,8 +33,8 @@ func TestServerHeaderDisconnectAndNetPopoverBytesRender(t *testing.T) {
 
 	// Render ChannelTreePane (server header with encryption shield next to server name + disconnect button)
 	// in both connected and disconnected states.
-	treeTester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	treeTester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 284, 600)
 	treeTester.Frame()
 
@@ -46,8 +46,8 @@ func TestServerHeaderDisconnectAndNetPopoverBytesRender(t *testing.T) {
 
 	// Render ChatStage with NetworkStatusPopover open and "更多详情" expanded (showing cumulative bytes).
 	sess.State = service.ConnectionStateConnected
-	chatTester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	chatTester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 720, 600)
 	chatTester.Frame()
 }

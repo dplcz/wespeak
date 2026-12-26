@@ -97,8 +97,8 @@ func TestCommandPaletteItemsOrderIsDeterministic(t *testing.T) {
 	// Render CommandPalette across 20 consecutive frames (simulating 20Hz audio level repaints).
 	st.Palette.Open = true
 	st.Palette.Query = "开黑"
-	tester := ui.NewTester(func(c *ui.Context) {
-		CommandPalette(c, st)
+	tester := ui.NewTester(func() {
+		CommandPalette(st)
 	}, 900, 640)
 	for i := 0; i < 20; i++ {
 		tester.Frame()
@@ -111,8 +111,8 @@ func TestChannelTreeFilterExpandsCollapsedMatchesAndRestoresState(t *testing.T) 
 	// User collapses channel 2 ("开黑一房") in normal tree view.
 	sess.TreeOutline.Open.Remove("ch:2")
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 280, 600)
 	tester.Frame()
 
@@ -150,8 +150,8 @@ func TestWhisperModalDeterministicAcrossFrames(t *testing.T) {
 	st, sess := newPopulatedTestStore(t)
 	st.WhisperModal.Open = true
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Modals(c, st)
+	tester := ui.NewTester(func() {
+		Modals(st)
 	}, 900, 640)
 
 	// Direct clients & channels mode
@@ -183,8 +183,8 @@ func TestClientContextMenuWithInlineVolumeSliderRendersCleanly(t *testing.T) {
 	// Open right-click context menu on remote client Alice (ID=2).
 	sess.ClientContextMenuID = 2
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 320, 640)
 	for i := 0; i < 10; i++ {
 		tester.Frame()
@@ -194,8 +194,8 @@ func TestClientContextMenuWithInlineVolumeSliderRendersCleanly(t *testing.T) {
 func TestClickingDifferentUsersUpdatesInspectorImmediately(t *testing.T) {
 	st, sess := newPopulatedTestStore(t)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 280, 600)
 	tester.Frame()
 
@@ -261,8 +261,8 @@ func TestDoubleClickChannelDoesNotSendDuplicateJoinError(t *testing.T) {
 		t.Fatal("expected an unlocked non-current channel in mock server")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 280, 600)
 	tester.Frame()
 

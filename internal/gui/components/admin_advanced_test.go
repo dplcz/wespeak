@@ -15,10 +15,11 @@ func TestAdvancedAdminPages(t *testing.T) {
 			st, sess := newPopulatedTestStore(t)
 			st.PhoneMode = width < 500
 			st.OpenEditChannelModal(sess.ChannelsByID[2])
-			view := ui.NewTester(func(c *ui.Context) {
+			view := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(st.PaletteTokens().UI)
-				channelEditorModal(c, st)
-				serverEditModal(c, st)
+				channelEditorModal(st)
+				serverEditModal(st)
 			}, width, 600)
 			view.Frame()
 			view.Frame()

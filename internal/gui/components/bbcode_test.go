@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -43,10 +44,10 @@ func TestParseBBCodeFormattingAndNesting(t *testing.T) {
 	if got := find("Strike"); !got.Style.Strike {
 		t.Fatalf("expected strike: %+v", got.Style)
 	}
-	if got := find("Lime"); !got.Style.HasColor || got.Style.Color != ui.RGB(0, 255, 0) {
+	if got := find("Lime"); !got.Style.HasColor || got.Style.Color != s.RGB(0, 255, 0) {
 		t.Fatalf("expected #0f0 color, got %+v", got.Style)
 	}
-	if got := find("Red"); !got.Style.HasColor || got.Style.Color != ui.RGB(255, 0, 0) {
+	if got := find("Red"); !got.Style.HasColor || got.Style.Color != s.RGB(255, 0, 0) {
 		t.Fatalf("expected red color, got %+v", got.Style)
 	}
 	if got := find("Big"); got.Style.Size != 18 {
@@ -184,8 +185,8 @@ func TestBBCodeRendersInChatAndInspectorAndValidatesClicks(t *testing.T) {
 	}
 	_ = chTab
 
-	chatTester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	chatTester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 720, 480)
 	chatTester.Frame()
 
@@ -213,8 +214,8 @@ func TestBBCodeRendersInChatAndInspectorAndValidatesClicks(t *testing.T) {
 	sess.Server.HostMessage = `[color=#ff6600][b]维护公告[/b][/color]`
 	st.InspectServer()
 
-	inspTester := ui.NewTester(func(c *ui.Context) {
-		InspectorPane(c, st)
+	inspTester := ui.NewTester(func() {
+		InspectorPane(st)
 	}, 320, 640)
 	inspTester.Frame()
 	for _, want := range []string{"官网", "维护公告"} {
@@ -264,10 +265,10 @@ func TestBBCodeImageRenderStates(t *testing.T) {
 		Style:    bbSpanStyle{LinkURL: "https://example.com/target"},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		p := st.PaletteTokens()
-		ui.Column(c).Padding(8).Children(func() {
-			renderBBImageResult(c, st, p, item, state, 200, 150)
+		ui.Column().Style(s.Padding(8)).Children(func() {
+			renderBBImageResult(st, p, item, state, 200, 150)
 		})
 	}, 320, 240)
 	tester.Frame()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -12,70 +13,79 @@ import (
 )
 
 // Modals renders all active L3 modal dialogs and alert confirmations for the window.
-func Modals(c *ui.Context, st *store.AppStore) {
-	quickConnectModal(c, st)
-	bookmarkModal(c, st)
-	channelPasswordModal(c, st)
-	privilegeKeyModal(c, st)
-	hostMessageModal(c, st)
-	clientModerationModal(c, st)
-	moveClientModal(c, st)
-	channelEditorModal(c, st)
-	channelDeleteModal(c, st)
-	moveChannelModal(c, st)
-	clientGroupsModal(c, st)
-	privilegeKeysModal(c, st)
-	serverEditModal(c, st)
-	bansModal(c, st)
-	clientDBModal(c, st)
-	profileModal(c, st)
-	pokeModal(c, st)
-	offlineModal(c, st)
-	whisperModal(c, st)
-	identityCreateModal(c, st)
-	identityQRModal(c, st)
-	deleteConfirmAlert(c, st)
+func Modals(st *store.AppStore) {
+	quickConnectModal(st)
+	bookmarkModal(st)
+	channelPasswordModal(st)
+	privilegeKeyModal(st)
+	hostMessageModal(st)
+	clientModerationModal(st)
+	moveClientModal(st)
+	channelEditorModal(st)
+	channelDeleteModal(st)
+	moveChannelModal(st)
+	clientGroupsModal(st)
+	privilegeKeysModal(st)
+	serverEditModal(st)
+	bansModal(st)
+	clientDBModal(st)
+	profileModal(st)
+	pokeModal(st)
+	offlineModal(st)
+	whisperModal(st)
+	identityCreateModal(st)
+	identityQRModal(st)
+	deleteConfirmAlert(st)
 }
 
-func quickConnectModal(c *ui.Context, st *store.AppStore) {
+func quickConnectModal(st *store.AppStore) {
 	p := st.PaletteTokens()
-	ui.Modal(c, &st.QuickConnectModalOpen, func() {
-		modalBody(c, st, 420, 14, func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "快速连接服务器").FontSize(17).Bold().Grow(1)
-				if ui.ButtonBase(c).Size(28, 28).Radius(6).Center().Cursor(ui.CursorPointer).
-					Children(func() { ui.Icon(c, theme.IconClose).Size(15, 15).TextColor(p.TextMuted) }).Clicked() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep st.QuickConnectModalOpen in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&st.QuickConnectModalOpen, func() {
+		modalBody(st, 420, 14, func() {
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Text("快速连接服务器").Style(s.FontSize(17), s.FontWeight(s.Bold), s.Grow(1))
+				// TODO(mygo 1.0): this handler changes st.QuickConnectModalOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+					Children(func() {
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Icon(theme.IconClose).Style(s.Width(15), s.Height(15), s.TextColor(p.TextMuted))
+					}).OnClick(func() {
 					st.QuickConnectModalOpen = false
-				}
+				})
 			})
 
-			QuickConnectFormBody(c, st)
+			QuickConnectFormBody(st)
 		})
 	})
 }
 
 // QuickConnectFormBody renders the shared quick-connect form used both on Welcome page and QuickConnect modal.
-func QuickConnectFormBody(c *ui.Context, st *store.AppStore) {
+func QuickConnectFormBody(st *store.AppStore) {
 	p := st.PaletteTokens()
 	f := &st.QuickConnect
 	sess := st.Session()
 
-	ui.Column(c).Gap(10).Children(func() {
-		labeledField(c, p, "服务器地址", func() {
-			in := ui.TextInput(c, &f.Address).Placeholder("例如 voice.example.com 或 地址:端口").WidthPercent(100)
-			if in.Submitted() {
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		labeledField(p, "服务器地址", func() {
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.Address in a *ui.Signal and pass it
+			in := ui.TextInput(&f.Address).Placeholder("例如 voice.example.com 或 地址:端口").Style(s.Width(s.Percent(100)))
+			in.OnSubmit(func() {
 				st.ConnectQuick()
-			}
+			})
 		})
-		labeledField(c, p, "显示昵称", func() {
-			in := ui.TextInput(c, &f.Nickname).Placeholder("输入你在频道中的昵称").WidthPercent(100)
-			if in.Submitted() {
+		labeledField(p, "显示昵称", func() {
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.Nickname in a *ui.Signal and pass it
+			in := ui.TextInput(&f.Nickname).Placeholder("输入你在频道中的昵称").Style(s.Width(s.Percent(100)))
+			in.OnSubmit(func() {
 				st.ConnectQuick()
-			}
+			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.Identities) > 0 {
-			labeledField(c, p, "使用身份", func() {
+			labeledField(p, "使用身份", func() {
 				names := make([]string, 0, len(st.Identities)+1)
 				names = append(names, "默认身份")
 				selected := "默认身份"
@@ -86,7 +96,9 @@ func QuickConnectFormBody(c *ui.Context, st *store.AppStore) {
 						selected = label
 					}
 				}
-				if ui.Select(c, &selected, names).WidthPercent(100).Changed() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep selected in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				if ui.Select(&selected, names).Style(s.Width(s.Percent(100))).Changed() {
 					if selected == "默认身份" {
 						f.IdentityID = ""
 					} else {
@@ -102,39 +114,49 @@ func QuickConnectFormBody(c *ui.Context, st *store.AppStore) {
 			})
 		}
 
-		ui.Collapsible(c, "更多连接选项", &f.AdvancedOpen, func() {
-			ui.Column(c).Gap(8).Padding(6, 0, 0, 0).Children(func() {
-				labeledField(c, p, "服务器密码", func() {
-					ui.TextInput(c, &f.ServerPassword).Password().Placeholder("无密码请留空").WidthPercent(100)
+		// TODO(mygo 1.0): ui.Collapsible takes a signal in 1.0, not a pointer: keep f.AdvancedOpen in a *ui.Signal and pass it
+		ui.Collapsible("更多连接选项", &f.AdvancedOpen, func() {
+			ui.Column().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				labeledField(p, "服务器密码", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.ServerPassword in a *ui.Signal and pass it
+					ui.TextInput(&f.ServerPassword).Password(true).Placeholder("无密码请留空").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "默认进入频道", func() {
-					ui.TextInput(c, &f.DefaultChannel).Placeholder("例如 大厅 或 /1").WidthPercent(100)
+				labeledField(p, "默认进入频道", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.DefaultChannel in a *ui.Signal and pass it
+					ui.TextInput(&f.DefaultChannel).Placeholder("例如 大厅 或 /1").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "频道密码", func() {
-					ui.TextInput(c, &f.ChannelPassword).Password().Placeholder("无密码请留空").WidthPercent(100)
+				labeledField(p, "频道密码", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.ChannelPassword in a *ui.Signal and pass it
+					ui.TextInput(&f.ChannelPassword).Password(true).Placeholder("无密码请留空").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "权限密钥", func() {
-					ui.TextInput(c, &f.DefaultToken).Password().Placeholder("可选").WidthPercent(100)
+				labeledField(p, "权限密钥", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep f.DefaultToken in a *ui.Signal and pass it
+					ui.TextInput(&f.DefaultToken).Password(true).Placeholder("可选").Style(s.Width(s.Percent(100)))
 				})
-				ui.Checkbox(c, &f.AutoSubscribeAll, "连接后显示全部频道成员")
-				ui.Checkbox(c, &f.AutoReconnect, "断线后自动重连")
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep f.AutoSubscribeAll in a *ui.Signal and pass it
+				ui.Checkbox(&f.AutoSubscribeAll, "连接后显示全部频道成员")
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep f.AutoReconnect in a *ui.Signal and pass it
+				ui.Checkbox(&f.AutoReconnect, "断线后自动重连")
 			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if f.Error != "" {
-			ui.Row(c).Padding(8, 10).Radius(8).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, f.Error).FontSize(12.5).TextColor(p.Danger)
+			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.Padding(8, 10), s.Radius(8), s.Background(p.DangerSoft)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(f.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			})
 		}
 
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
 			btnLabel := "立即连接"
 			if sess.Connecting {
 				btnLabel = "正在连接…"
 			}
-			if ui.PrimaryButton(c, btnLabel).Disabled(sess.Connecting || strings.TrimSpace(f.Address) == "").Grow(1).Height(38).Clicked() {
+			ui.PrimaryButton(btnLabel).Disabled(sess.Connecting || strings.TrimSpace(f.Address) == "").Style(s.Grow(1), s.Height(38)).OnClick(func() {
 				st.ConnectQuick()
-			}
+			})
 		})
 	})
 }
@@ -149,14 +171,18 @@ type bookmarkModalLocal struct {
 	baseline     store.BookmarkFormSnapshot
 }
 
-func bookmarkModal(c *ui.Context, st *store.AppStore) {
+func bookmarkModal(st *store.AppStore) {
+	c := ui.Current()
 	p := st.PaletteTokens()
 	m := &st.BookmarkModal
 	wasOpen := m.Open
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	local := ui.Local(c.Root(), bookmarkLocalKey{}, func() bookmarkModalLocal {
 		return bookmarkModalLocal{}
 	})
-	ui.Modal(c, &m.Open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
 		seq, active, resetGen, rawSnap := st.FormSavedState(store.FormKeyBookmark)
 		if !local.wasOpen || resetGen != local.lastResetGen {
 			local.wasOpen = true
@@ -184,34 +210,39 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 		if st.PhoneMode {
 			cols = 1
 		}
-		modalBody(c, st, 450, 12, func() {
+		modalBody(st, 450, 12, func() {
 			title := "新建书签"
 			if m.EditingID != "" {
 				title = "编辑书签"
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
-				UnsavedStatusPill(c, st, store.FormKeyBookmark, dirty)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				UnsavedStatusPill(st, store.FormKeyBookmark, dirty)
 			})
-			UnsavedAccentBar(c, st, store.FormKeyBookmark, dirty)
+			UnsavedAccentBar(st, store.FormKeyBookmark, dirty)
 
-			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
-				labeledField(c, p, "书签名称", func() {
-					ui.TextInput(c, &m.Name).Placeholder("例如 好友开黑房").WidthPercent(100)
+			ui.Box().Style(s.Columns(s.Repeat(cols, s.Fr(1))), s.Gap(10)).Children(func() {
+				labeledField(p, "书签名称", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Name in a *ui.Signal and pass it
+					ui.TextInput(&m.Name).Placeholder("例如 好友开黑房").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "服务器地址", func() {
-					ui.TextInput(c, &m.Address).Placeholder("地址或 地址:端口").WidthPercent(100)
+				labeledField(p, "服务器地址", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Address in a *ui.Signal and pass it
+					ui.TextInput(&m.Address).Placeholder("地址或 地址:端口").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "昵称", func() {
-					ui.TextInput(c, &m.Nickname).Placeholder("留空使用默认昵称").WidthPercent(100)
+				labeledField(p, "昵称", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Nickname in a *ui.Signal and pass it
+					ui.TextInput(&m.Nickname).Placeholder("留空使用默认昵称").Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "默认进入频道", func() {
-					ui.TextInput(c, &m.DefaultChannel).Placeholder("可选").WidthPercent(100)
+				labeledField(p, "默认进入频道", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.DefaultChannel in a *ui.Signal and pass it
+					ui.TextInput(&m.DefaultChannel).Placeholder("可选").Style(s.Width(s.Percent(100)))
 				})
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(st.Identities) > 0 {
-				labeledField(c, p, "绑定身份", func() {
+				labeledField(p, "绑定身份", func() {
 					names := make([]string, 0, len(st.Identities)+1)
 					names = append(names, "使用默认身份")
 					selected := "使用默认身份"
@@ -221,7 +252,9 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 							selected = id.Name
 						}
 					}
-					if ui.Select(c, &selected, names).WidthPercent(100).Changed() {
+					// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep selected in a *ui.Signal and pass it
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					if ui.Select(&selected, names).Style(s.Width(s.Percent(100))).Changed() {
 						if selected == "使用默认身份" {
 							m.IdentityID = ""
 						} else {
@@ -248,39 +281,47 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 			if m.HasDefaultToken {
 				tokHint = "已设置密钥，留空保持不变"
 			}
-			ui.Grid(c).Columns(cols).Gap(10).Children(func() {
-				labeledField(c, p, "服务器密码", func() {
-					ui.TextInput(c, &m.ServerPassword).Password().Placeholder(srvPwHint).WidthPercent(100)
+			ui.Box().Style(s.Columns(s.Repeat(cols, s.Fr(1))), s.Gap(10)).Children(func() {
+				labeledField(p, "服务器密码", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.ServerPassword in a *ui.Signal and pass it
+					ui.TextInput(&m.ServerPassword).Password(true).Placeholder(srvPwHint).Style(s.Width(s.Percent(100)))
 				})
-				labeledField(c, p, "频道密码", func() {
-					ui.TextInput(c, &m.ChannelPassword).Password().Placeholder(chPwHint).WidthPercent(100)
+				labeledField(p, "频道密码", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.ChannelPassword in a *ui.Signal and pass it
+					ui.TextInput(&m.ChannelPassword).Password(true).Placeholder(chPwHint).Style(s.Width(s.Percent(100)))
 				})
 			})
-			labeledField(c, p, "权限密钥", func() {
-				ui.TextInput(c, &m.DefaultToken).Password().Placeholder(tokHint).WidthPercent(100)
+			labeledField(p, "权限密钥", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.DefaultToken in a *ui.Signal and pass it
+				ui.TextInput(&m.DefaultToken).Password(true).Placeholder(tokHint).Style(s.Width(s.Percent(100)))
 			})
-			labeledField(c, p, "备注", func() {
-				ui.TextInput(c, &m.Notes).Placeholder("可选说明").WidthPercent(100)
+			labeledField(p, "备注", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Notes in a *ui.Signal and pass it
+				ui.TextInput(&m.Notes).Placeholder("可选说明").Style(s.Width(s.Percent(100)))
 			})
-			ui.Checkbox(c, &m.AutoSubscribeAll, "连接后显示全部频道成员")
+			// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep m.AutoSubscribeAll in a *ui.Signal and pass it
+			ui.Checkbox(&m.AutoSubscribeAll, "连接后显示全部频道成员")
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
 
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, local.wasOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(submitting).OnClick(func() {
 					m.Open = false
 					local.wasOpen = false
 					st.ClearFormSaved(store.FormKeyBookmark)
-				}
+				})
 				saveLbl := "保存书签"
 				if submitting {
 					saveLbl = "正在保存…"
 				}
-				if ui.PrimaryButton(c, saveLbl).Disabled(submitting).Clicked() {
+				ui.PrimaryButton(saveLbl).Disabled(submitting).OnClick(func() {
 					st.SubmitBookmarkModal()
-				}
+				})
 			})
 		})
 	})
@@ -290,29 +331,40 @@ func bookmarkModal(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func channelPasswordModal(c *ui.Context, st *store.AppStore) {
+func channelPasswordModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelPasswordModal
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 360, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconLock).Size(18, 18).TextColor(p.Away)
-				ui.Text(c, "输入频道密码").FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 360, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconLock).Style(s.Width(18), s.Height(18), s.TextColor(p.Away))
+				ui.Text("输入频道密码").Style(s.FontSize(16), s.FontWeight(s.Bold))
 			})
-			ui.Text(c, "加入「"+m.ChannelName+"」需要输入频道密码").FontSize(13).TextColor(p.TextSecondary)
-			in := ui.TextInput(c, &m.Password).Password().Placeholder("请输入密码").AutoFocus().WidthPercent(100)
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("加入「"+m.ChannelName+"」需要输入频道密码").Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Password in a *ui.Signal and pass it
+			in := ui.TextInput(&m.Password).Password(true).Placeholder("请输入密码").AutoFocus().Style(s.Width(s.Percent(100)))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").OnClick(func() {
 					m.Open = false
-				}
+				})
 				label := "进入频道"
 				if m.Submitting {
 					label = "正在验证…"
 				}
-				if (ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if (ui.PrimaryButton(label).Disabled(m.Submitting).Clicked() || in.Submitted()) && !m.Submitting {
 					st.JoinChannel(m.ChannelID, m.Password)
 				}
 			})
@@ -320,7 +372,7 @@ func channelPasswordModal(c *ui.Context, st *store.AppStore) {
 	})
 }
 
-func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
+func privilegeKeyModal(st *store.AppStore) {
 	m := &st.PrivilegeKeyModal
 	if !m.Open {
 		return
@@ -331,37 +383,49 @@ func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
 	}
 	p := st.PaletteTokens()
 	pending := st.PrivilegeKeyPending()
-	panel := ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 380, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconKey).Size(18, 18).TextColor(p.Accent)
-				ui.Text(c, "兑换权限密钥").FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	panel := ui.Modal(&m.Open, func() {
+		modalBody(st, 380, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconKey).Style(s.Width(18), s.Height(18), s.TextColor(p.Accent))
+				ui.Text("兑换权限密钥").Style(s.FontSize(16), s.FontWeight(s.Bold))
 			})
 			hint := "请输入服务器管理员提供的权限密钥以获取对应权限"
 			if m.FromServerHint {
 				hint = "当前服务器提示需要输入权限密钥以完成权限授予"
 			}
-			ui.Text(c, hint).FontSize(13).TextColor(p.TextSecondary)
-			in := ui.TextInput(c, &m.Token).Password().ReadOnly(m.Submitting).Placeholder("请输入权限密钥").AutoFocus().WidthPercent(100)
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(hint).Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Token in a *ui.Signal and pass it
+			in := ui.TextInput(&m.Token).Password(true).ReadOnly(m.Submitting).Placeholder("请输入权限密钥").AutoFocus().Style(s.Width(s.Percent(100)))
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			if in.Changed() {
 				m.Error = ""
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				closeLabel := "取消"
 				if m.Submitting {
 					closeLabel = "关闭"
 				}
-				if ui.Button(c, closeLabel).Clicked() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button(closeLabel).OnClick(func() {
 					m.Open = false
-				}
+				})
 				label := "兑换"
 				if pending {
 					label = "正在兑换…"
 				}
-				if (ui.PrimaryButton(c, label).Disabled(pending).Clicked() || in.Submitted()) && !pending {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if (ui.PrimaryButton(label).Disabled(pending).Clicked() || in.Submitted()) && !pending {
 					st.SubmitPrivilegeKeyModal()
 				}
 			})
@@ -372,7 +436,7 @@ func privilegeKeyModal(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func hostMessageModal(c *ui.Context, st *store.AppStore) {
+func hostMessageModal(st *store.AppStore) {
 	m := &st.HostMessageModal
 	if !m.Open {
 		return
@@ -392,22 +456,32 @@ func hostMessageModal(c *ui.Context, st *store.AppStore) {
 	if st.PhoneMode {
 		maxImgW = 260
 	}
-	panel := ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 440, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).Size(18, 18).TextColor(iconColor).Shrink(0)
-				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-					ui.Text(c, title).FontSize(16).Bold().TextColor(p.Text).SingleLine()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	panel := ui.Modal(&m.Open, func() {
+		modalBody(st, 440, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(iconColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(icon).Style(s.Width(18), s.Height(18), s.TextColor(iconColor), s.NoShrink(true))
+				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.SingleLine(true))
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if m.ServerName != "" {
-						ui.Text(c, m.ServerName).FontSize(12).TextColor(p.TextMuted).SingleLine()
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(m.ServerName).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.SingleLine(true))
 					}
 				})
 			})
-			ui.Box(c).Padding(10, 12).Radius(8).Background(p.Elevated).Border(1, p.BorderSubtle).FillWidth().Children(func() {
+			// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Padding(10, 12), s.Radius(8), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Width(s.Fill)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if strings.TrimSpace(m.Message) == "" {
-					ui.Text(c, fallbackMsg).FontSize(13.5).TextColor(p.TextSecondary)
+					// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(fallbackMsg).Style(s.FontSize(13.5), s.TextColor(p.TextSecondary))
 				} else {
-					BBCodeText(c, st, p, m.Message, BBCodeOptions{
+					BBCodeText(st, p, m.Message, BBCodeOptions{
 						FontSize:                 13.5,
 						TextColor:                p.Text,
 						MaxImgW:                  maxImgW,
@@ -416,10 +490,11 @@ func hostMessageModal(c *ui.Context, st *store.AppStore) {
 					})
 				}
 			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.PrimaryButton(c, "我知道了").AutoFocus().Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.PrimaryButton("我知道了").AutoFocus().OnClick(func() {
 					m.Open = false
-				}
+				})
 			})
 		})
 	})
@@ -428,11 +503,13 @@ func hostMessageModal(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func clientModerationModal(c *ui.Context, st *store.AppStore) {
+func clientModerationModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ClientModerationModal
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 380, 12, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 380, 12, func() {
 			title := "踢出频道"
 			actionLbl := "确认踢出"
 			desc := "将「" + m.ClientName + "」移回默认频道"
@@ -445,13 +522,16 @@ func clientModerationModal(c *ui.Context, st *store.AppStore) {
 				actionLbl = "确认封禁"
 				desc = "限制「" + m.ClientName + "」再次加入当前服务器"
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconShield).Size(18, 18).TextColor(p.Danger)
-				ui.Text(c, title).FontSize(16).Bold()
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconShield).Style(s.Width(18), s.Height(18), s.TextColor(p.Danger))
+				ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Bold))
 			})
-			ui.Text(c, desc).FontSize(13).TextColor(p.TextSecondary)
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(desc).Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Mode == "ban" {
-				labeledField(c, p, "封禁时长", func() {
+				labeledField(p, "封禁时长", func() {
 					labels := []string{"10 分钟", "1 小时", "1 天", "7 天", "永久"}
 					values := []int64{600, 3600, 86400, 604800, 0}
 					sel := labels[1]
@@ -461,7 +541,9 @@ func clientModerationModal(c *ui.Context, st *store.AppStore) {
 							break
 						}
 					}
-					if ui.Select(c, &sel, labels).WidthPercent(100).Changed() {
+					// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					if ui.Select(&sel, labels).Style(s.Width(s.Percent(100))).Changed() {
 						for i, l := range labels {
 							if l == sel {
 								m.BanDurationSec = values[i]
@@ -471,35 +553,41 @@ func clientModerationModal(c *ui.Context, st *store.AppStore) {
 					}
 				})
 			}
-			labeledField(c, p, "原因（可选）", func() {
-				ui.TextInput(c, &m.Reason).Placeholder("填写说明（可留空）").AutoFocus().WidthPercent(100)
+			labeledField(p, "原因（可选）", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Reason in a *ui.Signal and pass it
+				ui.TextInput(&m.Reason).Placeholder("填写说明（可留空）").AutoFocus().Style(s.Width(s.Percent(100)))
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, m.Error, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Submitting).OnClick(func() {
 					m.Open = false
 					m.Error = ""
-				}
+				})
 				if m.Submitting {
 					actionLbl = "正在提交…"
 				}
-				if ui.PrimaryButton(c, actionLbl).Disabled(m.Submitting).Clicked() {
+				ui.PrimaryButton(actionLbl).Disabled(m.Submitting).OnClick(func() {
 					st.SubmitModerationModal()
-				}
+				})
 			})
 		})
 	})
 }
 
-func moveClientModal(c *ui.Context, st *store.AppStore) {
+func moveClientModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.MoveClientModal
 	sess := st.Session()
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 380, 12, func() {
-			ui.Text(c, "移动成员 · "+m.ClientName).FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 380, 12, func() {
+			ui.Text("移动成员 · "+m.ClientName).Style(s.FontSize(16), s.FontWeight(s.Bold))
 			channels := sess.OrderedChannels()
 			opts := make([]string, 0, len(channels))
 			ids := make([]uint64, 0, len(channels))
@@ -519,12 +607,17 @@ func moveClientModal(c *ui.Context, st *store.AppStore) {
 				sel = opts[0]
 				m.TargetChannelID = ids[0]
 			}
-			labeledField(c, p, "目标频道", func() {
+			labeledField(p, "目标频道", func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if len(opts) == 0 {
-					ui.Text(c, "暂无可用频道").FontSize(12.5).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("暂无可用频道").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 					return
 				}
-				if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Select(&sel, opts).Style(s.Width(s.Percent(100))).Changed() {
 					for i, label := range opts {
 						if label == sel {
 							m.TargetChannelID = ids[i]
@@ -533,36 +626,42 @@ func moveClientModal(c *ui.Context, st *store.AppStore) {
 					}
 				}
 			})
-			labeledField(c, p, "频道密码（若目标频道加密，可选）", func() {
-				ui.TextInput(c, &m.Password).Password().Placeholder("留空或填写频道密码").WidthPercent(100)
+			labeledField(p, "频道密码（若目标频道加密，可选）", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Password in a *ui.Signal and pass it
+				ui.TextInput(&m.Password).Password(true).Placeholder("留空或填写频道密码").Style(s.Width(s.Percent(100)))
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, m.Error, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Submitting).OnClick(func() {
 					m.Open = false
 					m.Error = ""
-				}
+				})
 				label := "移动"
 				if m.Submitting {
 					label = "正在移动…"
 				}
-				if ui.PrimaryButton(c, label).Disabled(m.Submitting || len(opts) == 0).Clicked() {
+				ui.PrimaryButton(label).Disabled(m.Submitting || len(opts) == 0).OnClick(func() {
 					st.SubmitMoveClientModal()
-				}
+				})
 			})
 		})
 	})
 }
 
-func channelEditorModal(c *ui.Context, st *store.AppStore) {
+func channelEditorModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelEditorModal
 	wasOpen := m.Open
-	ui.Modal(c, &m.Open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
 		dirty := m.HasUnsavedChanges()
-		advancedModalBody(c, 430, func() {
+		advancedModalBody(430, func() {
 			title := "新建频道"
 			submitLbl := "创建频道"
 			if m.Editing {
@@ -571,26 +670,32 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 			} else if m.ParentID != 0 {
 				title = "新建子频道"
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
-				UnsavedStatusPill(c, st, store.FormKeyChannelEditor, dirty)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				UnsavedStatusPill(st, store.FormKeyChannelEditor, dirty)
 			})
-			UnsavedAccentBar(c, st, store.FormKeyChannelEditor, dirty)
+			UnsavedAccentBar(st, store.FormKeyChannelEditor, dirty)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !m.Editing && m.ParentName != "" {
-				ui.Text(c, "所属上级频道："+m.ParentName).FontSize(12.5).TextColor(p.TextSecondary)
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("所属上级频道："+m.ParentName).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
 			}
-			ui.Segmented(c, &m.Page, "常规", "语音", "高级").FillEqually()
-			adminPage(c, m.Page, func() {
+			// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep m.Page in a *ui.Signal and pass it
+			ui.Segmented(&m.Page, "常规", "语音", "高级").FillEqually()
+			adminPage(m.Page, func() {
+				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch m.Page {
 				case 0:
-					labeledField(c, p, "频道名称", func() {
-						ui.TextInput(c, &m.Name).Placeholder("例如 开黑大厅").AutoFocus().WidthPercent(100)
+					labeledField(p, "频道名称", func() {
+						// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Name in a *ui.Signal and pass it
+						ui.TextInput(&m.Name).Placeholder("例如 开黑大厅").AutoFocus().Style(s.Width(s.Percent(100)))
 					})
-					labeledField(c, p, "频道话题", func() {
-						ui.TextInput(c, &m.Topic).Placeholder("可选简短说明").WidthPercent(100)
+					labeledField(p, "频道话题", func() {
+						// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Topic in a *ui.Signal and pass it
+						ui.TextInput(&m.Topic).Placeholder("可选简短说明").Style(s.Width(s.Percent(100)))
 					})
-					labeledField(c, p, "频道说明", func() {
-						bbcodeTextInput(c, "channel-desc", &m.Description, p, bbcodeInputOptions{
+					labeledField(p, "频道说明", func() {
+						bbcodeTextInput("channel-desc", &m.Description, p, bbcodeInputOptions{
 							label:       "频道说明输入框",
 							placeholder: "可选详细说明",
 							widthPct:    100,
@@ -601,13 +706,15 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 					if m.Editing && m.HasPassword {
 						pwHint = "留空保持原密码"
 					}
-					labeledField(c, p, "频道密码", func() {
-						ui.TextInput(c, &m.Password).Password().Placeholder(pwHint).Disabled(m.ClearPassword).WidthPercent(100)
+					labeledField(p, "频道密码", func() {
+						// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Password in a *ui.Signal and pass it
+						ui.TextInput(&m.Password).Password(true).Placeholder(pwHint).Disabled(m.ClearPassword).Style(s.Width(s.Percent(100)))
 					})
 					if m.Editing && m.HasPassword {
-						ui.Checkbox(c, &m.ClearPassword, "清除现有频道密码")
+						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep m.ClearPassword in a *ui.Signal and pass it
+						ui.Checkbox(&m.ClearPassword, "清除现有频道密码")
 					}
-					labeledField(c, p, "频道类型", func() {
+					labeledField(p, "频道类型", func() {
 						typeIdx := 0
 						switch m.ChannelType {
 						case "semipermanent":
@@ -615,7 +722,9 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 						case "temporary":
 							typeIdx = 2
 						}
-						if ui.Segmented(c, &typeIdx, "永久", "半永久", "临时").FillEqually().Changed() {
+						// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep typeIdx in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Segmented(&typeIdx, "永久", "半永久", "临时").FillEqually().Changed() {
 							switch typeIdx {
 							case 1:
 								m.ChannelType = "semipermanent"
@@ -626,17 +735,20 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 							}
 						}
 					})
-					labeledField(c, p, "人数上限", func() {
-						ui.TextInput(c, &m.MaxClientsStr).Placeholder("留空或 -1 表示不限人数").WidthPercent(100)
+					labeledField(p, "人数上限", func() {
+						// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.MaxClientsStr in a *ui.Signal and pass it
+						ui.TextInput(&m.MaxClientsStr).Placeholder("留空或 -1 表示不限人数").Style(s.Width(s.Percent(100)))
 					})
 
 				case 1:
-					labeledField(c, p, "声音模式", func() {
+					labeledField(p, "声音模式", func() {
 						codecIdx := 0
 						if m.Codec == "opus_music" {
 							codecIdx = 1
 						}
-						if ui.Segmented(c, &codecIdx, "语音通话", "音乐播放").FillEqually().Changed() {
+						// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep codecIdx in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Segmented(&codecIdx, "语音通话", "音乐播放").FillEqually().Changed() {
 							if codecIdx == 1 {
 								m.Codec = "opus_music"
 							} else {
@@ -644,33 +756,38 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 							}
 						}
 					})
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Row(c).Children(func() {
-							ui.Text(c, "音质等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-							ui.Textf(c, "%.0f / 10", m.Quality).FontSize(12.5).Bold().FontFeatures("tnum")
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Row().Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("音质等级").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary), s.Grow(1))
+							ui.Textf("%.0f / 10", m.Quality).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 						})
-						ui.Slider(c, &m.Quality, 0, 10).WidthPercent(100)
+						// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep m.Quality in a *ui.Signal and pass it
+						ui.Slider(&m.Quality, 0, 10).Style(s.Width(s.Percent(100)))
 					})
 
-					channelVoiceSettings(c, st)
+					channelVoiceSettings(st)
 				case 2:
-					channelAdvancedSettings(c, st)
+					channelAdvancedSettings(st)
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger).Wrap()
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes *m, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Submitting).OnClick(func() {
 					st.ClearFormSaved(store.FormKeyChannelEditor)
 					*m = store.ChannelEditorModalState{}
-				}
+				})
 				if m.Submitting {
 					submitLbl = "正在提交…"
 				}
-				if ui.PrimaryButton(c, submitLbl).Disabled(m.Submitting).Clicked() {
+				ui.PrimaryButton(submitLbl).Disabled(m.Submitting).OnClick(func() {
 					st.SubmitChannelEditorModal()
-				}
+				})
 			})
 		})
 	})
@@ -679,44 +796,54 @@ func channelEditorModal(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func channelDeleteModal(c *ui.Context, st *store.AppStore) {
+func channelDeleteModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.ChannelDeleteModal
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 370, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconShield).Size(18, 18).TextColor(p.Danger)
-				ui.Text(c, "删除频道").FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 370, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconShield).Style(s.Width(18), s.Height(18), s.TextColor(p.Danger))
+				ui.Text("删除频道").Style(s.FontSize(16), s.FontWeight(s.Bold))
 			})
-			ui.Text(c, "确定删除频道「"+m.ChannelName+"」吗？此操作无法撤销。").FontSize(13).TextColor(p.TextSecondary)
-			ui.Checkbox(c, &m.Force, "强制删除（将频道内成员移回默认频道）")
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("确定删除频道「"+m.ChannelName+"」吗？此操作无法撤销。").Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+			// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep m.Force in a *ui.Signal and pass it
+			ui.Checkbox(&m.Force, "强制删除（将频道内成员移回默认频道）")
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, m.Error, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Submitting).OnClick(func() {
 					m.Open = false
 					m.Error = ""
-				}
+				})
 				label := "确认删除"
 				if m.Submitting {
 					label = "正在删除…"
 				}
-				if ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() {
+				ui.PrimaryButton(label).Disabled(m.Submitting).OnClick(func() {
 					st.SubmitDeleteChannelModal()
-				}
+				})
 			})
 		})
 	})
 }
 
-func moveChannelModal(c *ui.Context, st *store.AppStore) {
+func moveChannelModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.MoveChannelModal
 	sess := st.Session()
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 400, 12, func() {
-			ui.Text(c, "移动与排序频道 · "+m.ChannelName).FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 400, 12, func() {
+			ui.Text("移动与排序频道 · "+m.ChannelName).Style(s.FontSize(16), s.FontWeight(s.Bold))
 
 			parents := sess.ChannelParentChoices(m.ChannelID)
 			parentLabels := make([]string, len(parents))
@@ -731,8 +858,11 @@ func moveChannelModal(c *ui.Context, st *store.AppStore) {
 				parentSel = parents[0].Label
 				m.ParentID = parents[0].ID
 			}
-			labeledField(c, p, "目标上级频道", func() {
-				if ui.Select(c, &parentSel, parentLabels).WidthPercent(100).Changed() {
+			labeledField(p, "目标上级频道", func() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep parentSel in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Select(&parentSel, parentLabels).Style(s.Width(s.Percent(100))).Changed() {
 					for i, label := range parentLabels {
 						if label == parentSel {
 							if m.ParentID != parents[i].ID {
@@ -773,8 +903,11 @@ func moveChannelModal(c *ui.Context, st *store.AppStore) {
 			if !foundOrder {
 				m.OrderID = 0
 			}
-			labeledField(c, p, "同级排序位置", func() {
-				if ui.Select(c, &orderSel, orderLabels).WidthPercent(100).Changed() {
+			labeledField(p, "同级排序位置", func() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep orderSel in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Select(&orderSel, orderLabels).Style(s.Width(s.Percent(100))).Changed() {
 					for i, label := range orderLabels {
 						if label == orderSel {
 							m.OrderID = orderIDs[i]
@@ -784,21 +917,24 @@ func moveChannelModal(c *ui.Context, st *store.AppStore) {
 				}
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, m.Error, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Submitting).OnClick(func() {
 					m.Open = false
 					m.Error = ""
-				}
+				})
 				label := "确认移动"
 				if m.Submitting {
 					label = "正在移动…"
 				}
-				if ui.PrimaryButton(c, label).Disabled(m.Submitting).Clicked() {
+				ui.PrimaryButton(label).Disabled(m.Submitting).OnClick(func() {
 					st.SubmitMoveChannelModal()
-				}
+				})
 			})
 		})
 	})
@@ -814,14 +950,18 @@ type profileModalLocal struct {
 	baseline     store.ProfileFormSnapshot
 }
 
-func profileModal(c *ui.Context, st *store.AppStore) {
+func profileModal(st *store.AppStore) {
+	c := ui.Current()
 	p := st.PaletteTokens()
 	m := &st.ProfileModal
 	wasOpen := m.Open
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	local := ui.Local(c.Root(), profileLocalKey{}, func() profileModalLocal {
 		return profileModalLocal{}
 	})
-	ui.Modal(c, &m.Open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
 		seq, active, resetGen, rawSnap := st.FormSavedState(store.FormKeyProfile)
 		if !local.wasOpen || local.avatarPtr != m.Avatar || resetGen != local.lastResetGen {
 			reopened := local.wasOpen && local.avatarPtr != m.Avatar
@@ -846,48 +986,59 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 		dirty := m.DirtyComparedTo(local.baseline)
 		submitting := st.IsFormSubmitting(store.FormKeyProfile)
 
-		modalBody(c, st, 400, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "个人资料与状态").FontSize(17).Bold().Grow(1).MinWidth(0).SingleLine()
-				UnsavedStatusPill(c, st, store.FormKeyProfile, dirty)
+		modalBody(st, 400, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("个人资料与状态").Style(s.FontSize(17), s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				UnsavedStatusPill(st, store.FormKeyProfile, dirty)
 			})
-			UnsavedAccentBar(c, st, store.FormKeyProfile, dirty)
-			profileAvatar(c, st, p)
-			labeledField(c, p, "昵称", func() {
-				ui.TextInput(c, &m.Nickname).Placeholder("输入显示昵称").WidthPercent(100)
+			UnsavedAccentBar(st, store.FormKeyProfile, dirty)
+			profileAvatar(st, p)
+			labeledField(p, "昵称", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Nickname in a *ui.Signal and pass it
+				ui.TextInput(&m.Nickname).Placeholder("输入显示昵称").Style(s.Width(s.Percent(100)))
 			})
-			labeledField(c, p, "个人简介", func() {
-				ui.TextInput(c, &m.Description).Placeholder("向大家介绍一下自己").WidthPercent(100)
+			labeledField(p, "个人简介", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Description in a *ui.Signal and pass it
+				ui.TextInput(&m.Description).Placeholder("向大家介绍一下自己").Style(s.Width(s.Percent(100)))
 			})
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Switch(c, &m.ChannelCommander).Label("频道指挥官")
-				ui.Text(c, "频道指挥官").FontSize(13.5)
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep m.ChannelCommander in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				ui.Switch(&m.ChannelCommander).Label("频道指挥官")
+				ui.Text("频道指挥官").Style(s.FontSize(13.5))
 			})
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Switch(c, &m.Away).Label("离开状态")
-				ui.Text(c, "设为离开状态").FontSize(13.5)
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep m.Away in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				ui.Switch(&m.Away).Label("离开状态")
+				ui.Text("设为离开状态").Style(s.FontSize(13.5))
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Away {
-				labeledField(c, p, "离开说明", func() {
-					ui.TextInput(c, &m.AwayMessage).Placeholder("例如 吃饭中、稍后回来").WidthPercent(100)
+				labeledField(p, "离开说明", func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.AwayMessage in a *ui.Signal and pass it
+					ui.TextInput(&m.AwayMessage).Placeholder("例如 吃饭中、稍后回来").Style(s.Width(s.Percent(100)))
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(submitting).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, local.wasOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(submitting).OnClick(func() {
 					m.Open = false
 					local.wasOpen = false
 					st.ClearFormSaved(store.FormKeyProfile)
-				}
+				})
 				saveLbl := "保存"
 				if submitting {
 					saveLbl = "正在保存…"
 				}
-				if ui.PrimaryButton(c, saveLbl).Disabled(submitting || m.Avatar.Pending()).Clicked() {
+				ui.PrimaryButton(saveLbl).Disabled(submitting || m.Avatar.Pending()).OnClick(func() {
 					st.SubmitProfileModal()
-				}
+				})
 			})
 		})
 	})
@@ -897,27 +1048,34 @@ func profileModal(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func pokeModal(c *ui.Context, st *store.AppStore) {
+func pokeModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.PokeModal
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 360, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconPoke).Size(18, 18).TextColor(p.Whisper)
-				ui.Text(c, "戳一戳 "+m.ClientName).FontSize(16).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 360, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Whisper) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconPoke).Style(s.Width(18), s.Height(18), s.TextColor(p.Whisper))
+				ui.Text("戳一戳 "+m.ClientName).Style(s.FontSize(16), s.FontWeight(s.Bold))
 			})
-			in := bbcodeTextInput(c, "poke-message", &m.Message, p, bbcodeInputOptions{
+			in := bbcodeTextInput("poke-message", &m.Message, p, bbcodeInputOptions{
 				label:       "戳一戳内容输入框",
 				placeholder: "输入提醒内容（可留空）",
 				autoFocus:   true,
 				widthPct:    100,
 				phoneMode:   st.PhoneMode,
 			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").OnClick(func() {
 					m.Open = false
-				}
-				if ui.PrimaryButton(c, "发送").Clicked() || in.Submitted() {
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.PrimaryButton("发送").Clicked() || in.Submitted() {
 					cid, name, msg := m.ClientID, m.ClientName, m.Message
 					m.Open = false
 					st.SendPoke(cid, name, msg)
@@ -927,54 +1085,72 @@ func pokeModal(c *ui.Context, st *store.AppStore) {
 	})
 }
 
-func whisperModal(c *ui.Context, st *store.AppStore) {
+func whisperModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.WhisperModal
 	sess := st.Session()
 
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 460, 12, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconWhisper).Size(18, 18).TextColor(p.Whisper)
-				ui.Text(c, "选择悄悄话对象").FontSize(17).Bold()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 460, 12, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Whisper) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconWhisper).Style(s.Width(18), s.Height(18), s.TextColor(p.Whisper))
+				ui.Text("选择悄悄话对象").Style(s.FontSize(17), s.FontWeight(s.Bold))
 			})
 
 			modeIdx := 0
 			if m.GroupMode {
 				modeIdx = 1
 			}
-			if ui.Segmented(c, &modeIdx, "指定成员与频道", "按分组发送").FillEqually().Changed() {
+			// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep modeIdx in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Segmented(&modeIdx, "指定成员与频道", "按分组发送").FillEqually().Changed() {
 				m.GroupMode = modeIdx == 1
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !m.GroupMode {
 				clients := sess.OrderedClients()
 				channels := sess.OrderedChannels()
-				ui.Scroll(c).Height(230).Padding(8).Radius(8).Background(p.Surface).Border(1, p.Border).Gap(10).Children(func() {
-					ui.Text(c, "在线成员").FontSize(12).Bold().TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.ScrollView().Style(s.Height(230), s.Padding(8), s.Radius(8), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Gap(10)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("在线成员").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.TextMuted))
 					if len(clients) == 0 {
-						ui.Text(c, "暂无可选成员，请先连接服务器").FontSize(12.5).TextColor(p.TextMuted)
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("暂无可选成员，请先连接服务器").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 					}
 					for _, cl := range clients {
 						if cl.ID == sess.OwnClientID {
 							continue
 						}
 						checked := m.SelectedClients[cl.ID]
-						if ui.Checkbox(c.Key(fmt.Sprintf("wc-%d", cl.ID)), &checked, cl.Name).Changed() {
+						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep checked in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Checkbox(&checked, cl.Name).Key(fmt.Sprintf("wc-%d", cl.ID)).Changed() {
 							m.SelectedClients[cl.ID] = checked
 						}
 					}
-					ui.Divider(c)
-					ui.Text(c, "频道").FontSize(12).Bold().TextColor(p.TextMuted)
+					ui.Divider()
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("频道").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.TextMuted))
 					for _, ch := range channels {
 						checked := m.SelectedChans[ch.ID]
-						if ui.Checkbox(c.Key(fmt.Sprintf("wch-%d", ch.ID)), &checked, ch.Name).Changed() {
+						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep checked in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Checkbox(&checked, ch.Name).Key(fmt.Sprintf("wch-%d", ch.ID)).Changed() {
 							m.SelectedChans[ch.ID] = checked
 						}
 					}
 				})
 			} else {
-				ui.Column(c).Gap(10).Padding(10).Radius(8).Background(p.Surface).Border(1, p.Border).Children(func() {
+				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Column().Style(s.Gap(10), s.Padding(10), s.Radius(8), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
 					groupTypes := []struct {
 						val, label string
 					}{
@@ -991,8 +1167,10 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 							selType = gt.label
 						}
 					}
-					labeledField(c, p, "对象类型", func() {
-						if ui.Select(c, &selType, typeLabels).WidthPercent(100).Changed() {
+					labeledField(p, "对象类型", func() {
+						// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep selType in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Select(&selType, typeLabels).Style(s.Width(s.Percent(100))).Changed() {
 							for _, gt := range groupTypes {
 								if gt.label == selType {
 									m.GroupType = gt.val
@@ -1018,8 +1196,10 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 							selScope = sc.label
 						}
 					}
-					labeledField(c, p, "频道范围", func() {
-						if ui.Select(c, &selScope, scopeLabels).WidthPercent(100).Changed() {
+					labeledField(p, "频道范围", func() {
+						// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep selScope in a *ui.Signal and pass it
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Select(&selScope, scopeLabels).Style(s.Width(s.Percent(100))).Changed() {
 							for _, sc := range scopes {
 								if sc.label == selScope {
 									m.GroupTarget = sc.val
@@ -1029,7 +1209,7 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 					})
 
 					if m.GroupType == service.WhisperGroupServerGroup && len(sess.ServerGroups) > 0 {
-						labeledField(c, p, "目标服务器分组", func() {
+						labeledField(p, "目标服务器分组", func() {
 							groups := sess.OrderedServerGroups()
 							opts := make([]string, 0, len(groups))
 							sel := ""
@@ -1043,7 +1223,9 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 								sel = groups[0].Name
 								m.TargetGroupID = groups[0].ID
 							}
-							if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+							// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+							if ui.Select(&sel, opts).Style(s.Width(s.Percent(100))).Changed() {
 								for _, g := range groups {
 									if g.Name == sel {
 										m.TargetGroupID = g.ID
@@ -1054,7 +1236,7 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 						})
 					}
 					if m.GroupType == service.WhisperGroupChannelGroup && len(sess.ChannelGroups) > 0 {
-						labeledField(c, p, "目标频道分组", func() {
+						labeledField(p, "目标频道分组", func() {
 							groups := sess.OrderedChannelGroups()
 							opts := make([]string, 0, len(groups))
 							sel := ""
@@ -1068,7 +1250,9 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 								sel = groups[0].Name
 								m.TargetGroupID = groups[0].ID
 							}
-							if ui.Select(c, &sel, opts).WidthPercent(100).Changed() {
+							// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+							if ui.Select(&sel, opts).Style(s.Width(s.Percent(100))).Changed() {
 								for _, g := range groups {
 									if g.Name == sel {
 										m.TargetGroupID = g.ID
@@ -1081,68 +1265,82 @@ func whisperModal(c *ui.Context, st *store.AppStore) {
 				})
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Wrap().Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "清除设置").Clicked() {
+			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("清除设置").OnClick(func() {
 					st.ClearWhisper()
 					m.Open = false
-				}
+				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if !st.PhoneMode {
-					ui.Spacer(c)
+					ui.Spacer()
 				}
-				if ui.Button(c, "取消").Clicked() {
+				ui.Button("取消").OnClick(func() {
 					m.Open = false
-				}
-				if ui.PrimaryButton(c, "确认设置").Clicked() {
+				})
+				ui.PrimaryButton("确认设置").OnClick(func() {
 					st.SubmitWhisperModal()
-				}
+				})
 			})
 		})
 	})
 }
 
-func identityCreateModal(c *ui.Context, st *store.AppStore) {
+func identityCreateModal(st *store.AppStore) {
 	p := st.PaletteTokens()
 	m := &st.IdentityCreateModal
-	ui.Modal(c, &m.Open, func() {
-		modalBody(c, st, 390, 12, func() {
-			ui.Text(c, "新建身份").FontSize(17).Bold()
-			labeledField(c, p, "身份名称", func() {
-				ui.TextInput(c, &m.Name).Placeholder("例如 常用账号").WidthPercent(100)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep m.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&m.Open, func() {
+		modalBody(st, 390, 12, func() {
+			ui.Text("新建身份").Style(s.FontSize(17), s.FontWeight(s.Bold))
+			labeledField(p, "身份名称", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.Name in a *ui.Signal and pass it
+				ui.TextInput(&m.Name).Placeholder("例如 常用账号").Style(s.Width(s.Percent(100)))
 			})
-			labeledField(c, p, "默认昵称", func() {
-				ui.TextInput(c, &m.DefaultNickname).Placeholder("连接时默认使用的昵称").WidthPercent(100)
+			labeledField(p, "默认昵称", func() {
+				// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep m.DefaultNickname in a *ui.Signal and pass it
+				ui.TextInput(&m.DefaultNickname).Placeholder("连接时默认使用的昵称").Style(s.Width(s.Percent(100)))
 			})
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Row(c).Children(func() {
-					ui.Text(c, "初始安全等级").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-					ui.Textf(c, "%.0f", m.MinLevel).FontSize(12.5).Bold().FontFeatures("tnum")
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				ui.Row().Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("初始安全等级").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary), s.Grow(1))
+					ui.Textf("%.0f", m.MinLevel).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 				})
-				ui.Slider(c, &m.MinLevel, 8, 22).WidthPercent(100)
+				// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep m.MinLevel in a *ui.Signal and pass it
+				ui.Slider(&m.MinLevel, 8, 22).Style(s.Width(s.Percent(100)))
 			})
-			ui.Checkbox(c, &m.SetDefault, "设为默认身份")
+			// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep m.SetDefault in a *ui.Signal and pass it
+			ui.Checkbox(&m.SetDefault, "设为默认身份")
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.Error != "" {
-				ui.Text(c, m.Error).FontSize(12.5).TextColor(p.Danger)
+				// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Error).Style(s.FontSize(12.5), s.TextColor(p.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(m.Creating).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				// TODO(mygo 1.0): this handler changes m.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("取消").Disabled(m.Creating).OnClick(func() {
 					m.Open = false
-				}
+				})
 				label := "创建身份"
 				if m.Creating {
 					label = "正在生成…"
 				}
-				if ui.PrimaryButton(c, label).Disabled(m.Creating).Clicked() {
+				ui.PrimaryButton(label).Disabled(m.Creating).OnClick(func() {
 					st.SubmitCreateIdentity()
-				}
+				})
 			})
 		})
 	})
 }
 
-func deleteConfirmAlert(c *ui.Context, st *store.AppStore) {
+func deleteConfirmAlert(st *store.AppStore) {
 	d := &st.DeleteConfirm
 	if !d.Open {
 		return
@@ -1151,7 +1349,9 @@ func deleteConfirmAlert(c *ui.Context, st *store.AppStore) {
 	if confirmLabel == "" {
 		confirmLabel = "删除"
 	}
-	choice := ui.AlertDialogWith(c, &d.Open, d.Title, d.Message,
+	// TODO(mygo 1.0): ui.AlertDialogWith takes a signal in 1.0, not a pointer: keep d.Open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.AlertDialogWith is gone: ui.AlertDialog(open, title, message, ui.AlertButton{Label: …, Destructive: true, OnClick: …})
+	choice := ui.AlertDialogWith(&d.Open, d.Title, d.Message,
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: confirmLabel, Destructive: true},
 	)
@@ -1162,11 +1362,14 @@ func deleteConfirmAlert(c *ui.Context, st *store.AppStore) {
 	}
 }
 
-func modalBody(c *ui.Context, st *store.AppStore, desktopWidth, gap float32, body func()) {
+func modalBody(st *store.AppStore, desktopWidth, gap float32, body func()) {
+	c := ui.Current()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !st.PhoneMode {
-		ui.Column(c).Width(desktopWidth).Gap(gap).Children(body)
+		ui.Column().Style(s.Width(desktopWidth), s.Gap(gap)).Children(body)
 		return
 	}
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	winW, winH := c.Size()
 	w := desktopWidth
 	if winW > 0 {
@@ -1176,12 +1379,13 @@ func modalBody(c *ui.Context, st *store.AppStore, desktopWidth, gap float32, bod
 	if winH > 0 {
 		maxH = max(float32(220), winH-96)
 	}
-	ui.Scroll(c).Width(w).MaxHeight(maxH).MinHeight(0).Gap(gap).Children(body)
+	ui.ScrollView().Style(s.Width(w), s.MaxHeight(maxH), s.MinHeight(0), s.Gap(gap)).Children(body)
 }
 
-func labeledField(c *ui.Context, p *theme.Palette, label string, field func()) {
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(12.5).TextColor(p.TextSecondary)
+func labeledField(p *theme.Palette, label string, field func()) {
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
 		field()
 	})
 }

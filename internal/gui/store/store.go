@@ -71,6 +71,7 @@ type ChatMessage struct {
 	TargetMode string
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // ChatTab represents one tab (channel, server, or private message conversation).
 type ChatTab struct {
 	ID           string // "channel" | "server" | "pm:<uid-or-id>"
@@ -133,6 +134,8 @@ type TalkerState struct {
 	Whispering bool
 }
 
+// TODO(mygo 1.0): ui.OutlineState is gone: ui.Tree and ui.OutlineTable take the items, a key and their children; what is open is .Expanded(set), a *ui.Set of keys
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // SessionState holds all live state for one TS3 server session (bucketed by sessionId for M7 multi-server tabs).
 type SessionState struct {
 	SessionID        string

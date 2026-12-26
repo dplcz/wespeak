@@ -180,6 +180,7 @@ func main() {
 		saveWindowSize()
 		st.Session().StatusBanner = "正在断开连接…"
 		if win != nil && !win.IsDestroyed() {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			win.Invalidate()
 		}
 		vol := st.Prefs.SoundEffectsVolume
@@ -275,8 +276,8 @@ func main() {
 			MinHeight:      600,
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: 40,
-			Content: ui.View(func(c *ui.Context) {
-				views.AppView(c, st)
+			Content: ui.View(func() {
+				views.AppView(st)
 			}),
 		})
 		_ = win.SetIcon(desktop.AppIconPNG())

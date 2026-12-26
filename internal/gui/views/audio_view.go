@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/components"
@@ -27,7 +28,7 @@ type audioAccordionState struct {
 // AudioView renders the L2 Audio Settings page with strictly plain-language labels:
 // always-visible core controls (devices on desktop, mic test, activation mode, master volume)
 // followed by collapsible secondary sections with live summaries and multi-level details.
-func AudioView(c *ui.Context, st *store.AppStore) {
+func AudioView(st *store.AppStore) {
 	p := st.PaletteTokens()
 	vs := st.Voice
 
@@ -38,41 +39,53 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 
 	// Key root scroll and accordion containers so element-local state never collides
 	// with positional widget IDs on other pages when navigating via AppView.
-	ui.Scroll(c.Key("audio-view-root")).Fill().MinHeight(0).Background(p.Base).Padding(padY, padX).Gap(gap).Children(func() {
-		ui.Column(c).MaxWidth(860).WidthPercent(100).Gap(gap).Children(func() {
+	// TODO(mygo 1.0): .Background(p.Base) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.ScrollView().Key("audio-view-root").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Background(p.Base), s.Padding(padY, padX), s.Gap(gap)).Children(func() {
+		ui.Column().Style(s.MaxWidth(860), s.Width(s.Percent(100)), s.Gap(gap)).Children(func() {
 			// Page heading (MobileTopBar already shows title + refresh on phone)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !st.PhoneMode {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Gap(2).Grow(1).Children(func() {
-						ui.Text(c, "音频设置").FontSize(22).Bold().TextColor(p.Text)
-						ui.Text(c, "选择麦克风与扬声器、测试收音效果并调整通话声音").FontSize(13).TextColor(p.TextMuted)
+				ui.Row().Style(s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("音频设置").Style(s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(p.Text))
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("选择麦克风与扬声器、测试收音效果并调整通话声音").Style(s.FontSize(13), s.TextColor(p.TextMuted))
 					})
-					if ui.Button(c, "刷新设备").Clicked() {
+					ui.Button("刷新设备").OnClick(func() {
 						st.RefreshDevices()
 						st.RefreshBluetoothAudio()
-					}
+					})
 				})
 			}
 
 			// Top-level 1: Devices (desktop only; Android routes audio via system communication mode)
 			if runtime.GOOS != "android" {
-				audioTopCard(c, p, "声音设备", func() {
+				audioTopCard(p, "声音设备", func() {
 					cols := 2
 					if st.PhoneMode {
 						cols = 1
 					}
-					ui.Grid(c).Columns(cols).Gap(12).Children(func() {
-						ui.Column(c).Gap(6).Children(func() {
-							ui.Text(c, "麦克风").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
+					ui.Box().Style(s.Columns(s.Repeat(cols, s.Fr(1))), s.Gap(12)).Children(func() {
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("麦克风").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.TextSecondary))
 							inOpts, inSelected, idByLabel := buildDeviceSelectOptions(st.CaptureDevices, st.Settings.Audio.InputDevice)
-							if ui.Select(c, &inSelected, inOpts).WidthPercent(100).Changed() {
+							// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep inSelected in a *ui.Signal and pass it
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+							if ui.Select(&inSelected, inOpts).Style(s.Width(s.Percent(100))).Changed() {
 								st.SetInputDevice(idByLabel[inSelected])
 							}
 						})
-						ui.Column(c).Gap(6).Children(func() {
-							ui.Text(c, "扬声器与耳机").FontSize(13).FontWeight(500).TextColor(p.TextSecondary)
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("扬声器与耳机").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.TextSecondary))
 							outOpts, outSelected, idByLabel := buildDeviceSelectOptions(st.PlaybackDevices, st.Settings.Audio.OutputDevice)
-							if ui.Select(c, &outSelected, outOpts).WidthPercent(100).Changed() {
+							// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep outSelected in a *ui.Signal and pass it
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+							if ui.Select(&outSelected, outOpts).Style(s.Width(s.Percent(100))).Changed() {
 								st.SetOutputDevice(idByLabel[outSelected])
 							}
 						})
@@ -81,14 +94,17 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 			}
 
 			// Top-level 2: Microphone Test (works offline & online)
-			audioTopCard(c, p, "麦克风测试", func() {
+			audioTopCard(p, "麦克风测试", func() {
 				renderMicTestHint := func() {
 					if st.IsConnected() && vs.Running {
-						ui.Text(c, "通话中已实时显示麦克风音量").FontSize(12.5).TextColor(p.TextMuted).Grow(1)
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("通话中已实时显示麦克风音量").Style(s.FontSize(12.5), s.TextColor(p.TextMuted), s.Grow(1))
 					} else if st.MicTest.Running {
-						ui.Text(c, "请对着麦克风正常说话，观察音量变化").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+						// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("请对着麦克风正常说话，观察音量变化").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary), s.Grow(1))
 					} else {
-						ui.Text(c, "点击开始试麦即可测试收音与降噪效果").FontSize(12.5).TextColor(p.TextMuted).Grow(1)
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("点击开始试麦即可测试收音与降噪效果").Style(s.FontSize(12.5), s.TextColor(p.TextMuted), s.Grow(1))
 					}
 				}
 				renderMicTestActions := func() {
@@ -96,47 +112,55 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 						return
 					}
 					loop := st.MicTestLoopback
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						if ui.Switch(c, &loop).Label("监听自己声音").Changed() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep loop in a *ui.Signal and pass it
+						// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						if ui.Switch(&loop).Label("监听自己声音").Changed() {
 							st.ToggleMicTestLoopback(loop)
 						}
-						ui.Text(c, "监听自己声音").FontSize(12.5).TextColor(p.TextSecondary)
+						// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("监听自己声音").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
 					})
 					if st.PhoneMode {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
 					if st.MicTest.Running {
-						if ui.Button(c, "停止试麦").Height(32).Clicked() {
+						ui.Button("停止试麦").Style(s.Height(32)).OnClick(func() {
 							st.StopMicTest()
-						}
+						})
 					} else {
-						if ui.PrimaryButton(c, "开始试麦").Height(32).Clicked() {
+						ui.PrimaryButton("开始试麦").Style(s.Height(32)).OnClick(func() {
 							st.StartMicTest()
-						}
+						})
 					}
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if st.PhoneMode {
-					ui.Column(c).Gap(10).Children(func() {
+					ui.Column().Style(s.Gap(10)).Children(func() {
 						renderMicTestHint()
 						if !st.IsConnected() || !vs.Running {
-							ui.Row(c).Gap(10).AlignItems(ui.Center).Children(renderMicTestActions)
+							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(renderMicTestActions)
 						}
 					})
 				} else {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
 						renderMicTestHint()
 						renderMicTestActions()
 					})
 				}
 
-				components.MicMeter(c, st)
+				components.MicMeter(st)
 			})
 
 			// Top-level 3: Capture Mode (Android hides desktop-only Push-to-Talk)
 			modeIdx := effectiveCaptureModeIndex(vs.CaptureMode, vs.VADMode)
-			audioTopCard(c, p, "开麦方式", func() {
+			audioTopCard(p, "开麦方式", func() {
 				if runtime.GOOS == "android" {
-					if ui.Segmented(c, &modeIdx, "自动识别", "手动阈值", "持续开麦").FillEqually().Changed() {
+					// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep modeIdx in a *ui.Signal and pass it
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+					if ui.Segmented(&modeIdx, "自动识别", "手动阈值", "持续开麦").FillEqually().Changed() {
 						switch modeIdx {
 						case 0:
 							st.SetCaptureAndVADMode(service.CaptureModeVAD, service.VADModeAuto)
@@ -146,20 +170,27 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 							st.SetCaptureAndVADMode(service.CaptureModeContinuous, "")
 						}
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if modeIdx == 2 {
-						ui.Text(c, "麦克风将保持持续开启，可随时在通话控制区点击闭麦").FontSize(12.5).TextColor(p.TextMuted)
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("麦克风将保持持续开启，可随时在通话控制区点击闭麦").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 					} else {
-						ui.Text(c, "灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整").FontSize(12).TextColor(p.TextMuted)
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 					}
 					return
 				}
 
 				var modeSeg ui.Element
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if st.PhoneMode {
-					modeSeg = ui.Segmented(c, &modeIdx, "自动识别", "手动阈值", "按键说话", "持续开麦").FillEqually()
+					// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep modeIdx in a *ui.Signal and pass it
+					modeSeg = ui.Segmented(&modeIdx, "自动识别", "手动阈值", "按键说话", "持续开麦").FillEqually()
 				} else {
-					modeSeg = ui.Segmented(c, &modeIdx, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually()
+					// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep modeIdx in a *ui.Signal and pass it
+					modeSeg = ui.Segmented(&modeIdx, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually()
 				}
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 				if modeSeg.Changed() {
 					switch modeIdx {
 					case 0:
@@ -173,100 +204,113 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 					}
 				}
 
+				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch modeIdx {
 				case 0, 1:
-					ui.Text(c, "灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整").FontSize(12).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 				case 2:
-					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "按键说话快捷键").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-						if ui.Button(c, "CapsLock").Height(30).Tooltip("设为大小写切换键").Clicked() {
+					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+						// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("按键说话快捷键").Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Grow(1))
+						ui.Button("CapsLock").Style(s.Height(30)).Tooltip("设为大小写切换键").OnClick(func() {
 							st.CancelHotkeyRecording()
 							st.SetHotkey("ptt", "CapsLock")
-						}
-						if ui.Button(c, "侧键4").Height(30).Tooltip("设为鼠标前侧键").Clicked() {
+						})
+						ui.Button("侧键4").Style(s.Height(30)).Tooltip("设为鼠标前侧键").OnClick(func() {
 							st.CancelHotkeyRecording()
 							st.SetHotkey("ptt", "Mouse4")
-						}
-						if ui.Button(c, "侧键5").Height(30).Tooltip("设为鼠标后侧键").Clicked() {
+						})
+						ui.Button("侧键5").Style(s.Height(30)).Tooltip("设为鼠标后侧键").OnClick(func() {
 							st.CancelHotkeyRecording()
 							st.SetHotkey("ptt", "Mouse5")
-						}
+						})
 						pttKey := st.Settings.Hotkeys.PushToTalk
 						if pttKey == "" {
 							pttKey = "未设置"
 						}
 						if st.RecordingHotkey == "ptt" {
-							if hotkeyRecorder(c, st, "ptt", "请按下按键…（按 Esc 取消）").Height(30).Clicked() {
+							hotkeyRecorder(st, "ptt", "请按下按键…（按 Esc 取消）").Style(s.Height(30)).OnClick(func() {
 								st.CancelHotkeyRecording()
-							}
+							})
 						} else {
-							if ui.Button(c, pttKey).MinWidth(108).Height(30).Clicked() {
+							ui.Button(pttKey).Style(s.MinWidth(108), s.Height(30)).OnClick(func() {
 								st.BeginHotkeyRecording("ptt")
-							}
+							})
 						}
 						if st.Settings.Hotkeys.PushToTalk != "" {
-							if ui.Button(c, "清除").Height(30).Clicked() {
+							ui.Button("清除").Style(s.Height(30)).OnClick(func() {
 								st.CancelHotkeyRecording()
 								st.SetHotkey("ptt", "")
-							}
+							})
 						}
 					})
-					ui.Text(c, holdKeyHint(st, false)).FontSize(12).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(holdKeyHint(st, false)).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 				case 3:
 					hint := "麦克风将保持持续开启，可随时在左下角点击闭麦"
 					if st.PhoneMode {
 						hint = "麦克风将保持持续开启，可随时在通话控制区点击闭麦"
 					}
-					ui.Text(c, hint).FontSize(12.5).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(hint).Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 				}
 			})
 
 			// Top-level 4: Master Playback Volume
-			audioTopCard(c, p, "整体播放音量", func() {
+			audioTopCard(p, "整体播放音量", func() {
 				masterVol := vs.MasterVolume
 				if masterVol == 0 && st.Settings.Audio.MasterVolume > 0 {
 					masterVol = st.Settings.Audio.MasterVolume
 				}
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "调整所有频道成员与提示的整体输出音量").FontSize(12.5).TextColor(p.TextMuted).Grow(1).MinWidth(0)
-						ui.Textf(c, "%.0f%%", math.Round(masterVol*100)).FontSize(13.5).Bold().FontFeatures("tnum").TextColor(p.Text).Shrink(0)
+				ui.Column().Style(s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Align(s.Center)).Children(func() {
+						// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("调整所有频道成员与提示的整体输出音量").Style(s.FontSize(12.5), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0))
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Textf("%.0f%%", math.Round(masterVol*100)).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(p.Text), s.NoShrink(true))
 					})
-					if ui.Slider(c, &masterVol, 0, 2.0).Label("整体播放音量").WidthPercent(100).Changed() {
+					// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep masterVol in a *ui.Signal and pass it
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+					if ui.Slider(&masterVol, 0, 2.0).Label("整体播放音量").Style(s.Width(s.Percent(100))).Changed() {
 						st.SetMasterVolume(masterVol)
 					}
 				})
 			})
 
 			// Secondary collapsible sections (all collapsed by default on entry)
-			acc := ui.AccordionBase(c.Key("audio-accordion"))
+			acc := ui.AccordionBase().Key("audio-accordion")
+			// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 			sec := ui.Local(acc.Root, "audio-sections", func() audioAccordionState { return audioAccordionState{} })
+			// TODO(mygo 1.0): .WidthPercent is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
 			acc.Root.Gap(gap).WidthPercent(100).Children(func() {
 				// Section 1: Speech detection fine-tuning
 				vadSummary, vadBadge, vadBadgeCol, vadBadgeBG := speechDetectionSummary(vs, p)
-				audioCollapsibleCard(c, acc, p, st.PhoneMode, "说话检测细调", vadSummary, vadBadge, vadBadgeCol, vadBadgeBG, &sec.VADDetailsOpen, func() {
-					renderSpeechDetectionDetails(c, st, p)
+				audioCollapsibleCard(acc, p, st.PhoneMode, "说话检测细调", vadSummary, vadBadge, vadBadgeCol, vadBadgeBG, &sec.VADDetailsOpen, func() {
+					renderSpeechDetectionDetails(st, p)
 				})
 
 				// Section 2: Audio processing (with nested Level-2 group for gain & auto volume balance)
 				procSummary, procBadge, procBadgeCol, procBadgeBG := audioProcessingSummary(vs, p)
-				audioCollapsibleCard(c, acc, p, st.PhoneMode, "声音处理", procSummary, procBadge, procBadgeCol, procBadgeBG, &sec.ProcessingOpen, func() {
-					renderAudioProcessingBody(c, st, p, &sec.GainDetailOpen)
+				audioCollapsibleCard(acc, p, st.PhoneMode, "声音处理", procSummary, procBadge, procBadgeCol, procBadgeBG, &sec.ProcessingOpen, func() {
+					renderAudioProcessingBody(st, p, &sec.GainDetailOpen)
 				})
 
 				// Section 3: Whisper (desktop-only; triggered by hold hotkey)
 				if runtime.GOOS != "android" {
 					wSummary, wBadge, wBadgeCol, wBadgeBG := whisperSummary(st, p)
-					audioCollapsibleCard(c, acc, p, st.PhoneMode, "悄悄话设置", wSummary, wBadge, wBadgeCol, wBadgeBG, &sec.WhisperOpen, func() {
-						renderWhisperBody(c, st, p)
+					audioCollapsibleCard(acc, p, st.PhoneMode, "悄悄话设置", wSummary, wBadge, wBadgeCol, wBadgeBG, &sec.WhisperOpen, func() {
+						renderWhisperBody(st, p)
 					})
 				}
 
 				// Section 4: Phone Bluetooth Audio Receiver (desktop-only feature)
 				if runtime.GOOS != "android" {
 					btSummary, btBadge, btBadgeCol, btBadgeBG := bluetoothSummary(st, p)
-					audioCollapsibleCard(c, acc, p, st.PhoneMode, "手机蓝牙音频接收", btSummary, btBadge, btBadgeCol, btBadgeBG, &sec.BluetoothOpen, func() {
-						renderBluetoothAudioBody(c, st, p)
+					audioCollapsibleCard(acc, p, st.PhoneMode, "手机蓝牙音频接收", btSummary, btBadge, btBadgeCol, btBadgeBG, &sec.BluetoothOpen, func() {
+						renderBluetoothAudioBody(st, p)
 					})
 				}
 			})
@@ -275,12 +319,12 @@ func AudioView(c *ui.Context, st *store.AppStore) {
 }
 
 func audioCollapsibleCard(
-	c *ui.Context,
+
 	acc ui.AccordionParts,
 	p *theme.Palette,
 	phoneMode bool,
 	title, summary, badge string,
-	badgeCol, badgeBG ui.Color,
+	badgeCol, badgeBG s.Color,
 	open *bool,
 	body func(),
 ) {
@@ -295,7 +339,9 @@ func audioCollapsibleCard(
 		chevronSize = 18
 	}
 
-	ui.Column(c).Radius(12).Background(p.Surface).Border(1, p.Border).Clip().Children(func() {
+	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).Children(func() {
 		item := acc.Item(open)
 		tr := item.Trigger.
 			Label(title).
@@ -303,8 +349,8 @@ func audioCollapsibleCard(
 			MinHeight(minH).
 			Padding(padY, padX).
 			Gap(10).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
+			AlignItems(s.Center).
+			Cursor(s.CursorPointer).
 			FocusRingOffset(-2)
 		if tr.Pressed() {
 			tr.Background(p.Pressed)
@@ -313,28 +359,30 @@ func audioCollapsibleCard(
 		}
 
 		tr.Children(func() {
-			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
-				ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, title).FontSize(titleSize).Bold().TextColor(p.Text)
+			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(title).Style(s.FontSize(titleSize), s.FontWeight(s.Bold), s.TextColor(p.Text))
 					if badge != "" {
-						ui.Text(c, badge).FontSize(11).FontWeight(500).TextColor(badgeCol).
-							Padding(2, 8).Radius(999).Background(badgeBG).Shrink(0)
+						ui.Text(badge).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(badgeCol), s.Padding(2, 8), s.Radius(999), s.Background(badgeBG), s.NoShrink(true))
 					}
 				})
 				if summary != "" {
-					ui.Text(c, summary).FontSize(12).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(summary).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 				}
 			})
-			ui.Icon(c, theme.IconChevronD).
-				Size(chevronSize, chevronSize).
-				TextColor(p.TextMuted).
-				Rotate(180 * item.Progress()).
-				Shrink(0)
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+			ui.Icon(theme.IconChevronD).
+				Style(s.Width(chevronSize), s.Height(chevronSize), s.TextColor(p.TextMuted), s.NoShrink(true)).Rotate(180 * item.Progress())
+
 		})
 
 		item.Panel(func() {
-			ui.Column(c).Padding(0, padX, padY+4).Gap(12).Children(func() {
-				ui.Divider(c)
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+			ui.Column().Padding(0, padX, padY+4).Style(s.Gap(12)).Children(func() {
+				ui.Divider()
 				body()
 			})
 		})
@@ -342,7 +390,7 @@ func audioCollapsibleCard(
 }
 
 func nestedCollapsibleGroup(
-	c *ui.Context,
+
 	p *theme.Palette,
 	phoneMode bool,
 	title, summary string,
@@ -356,16 +404,24 @@ func nestedCollapsibleGroup(
 		minH = 50
 	}
 
-	ui.Column(c).Radius(10).Background(p.Elevated).Border(1, p.BorderSubtle).Clip().Children(func() {
-		sub := ui.CollapsibleBase(c, open)
+	// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Radius(10), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Overflow(s.Clip)).Children(func() {
+		sub := ui.CollapsibleBase(open)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .MinHeight is an attribute now: put s.MinHeight(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .WidthPercent is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		tr := sub.Trigger.
 			Label(title).
 			WidthPercent(100).
 			MinHeight(minH).
 			Padding(padY, padX).
 			Gap(10).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
+			AlignItems(s.Center).
+			Cursor(s.CursorPointer).
 			FocusRingOffset(-2)
 		if tr.Pressed() {
 			tr.Background(p.Pressed)
@@ -374,75 +430,90 @@ func nestedCollapsibleGroup(
 		}
 
 		tr.Children(func() {
-			ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text)
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(title).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Text))
 				if summary != "" {
-					ui.Text(c, summary).FontSize(11.5).TextColor(p.TextMuted)
+					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(summary).Style(s.FontSize(11.5), s.TextColor(p.TextMuted))
 				}
 			})
-			ui.Icon(c, theme.IconChevronD).
-				Size(15, 15).
-				TextColor(p.TextMuted).
-				Rotate(180 * sub.Progress()).
-				Shrink(0)
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+			// TODO(mygo 1.0): .Progress is not in 1.0: see docs/ui/migration.md
+			ui.Icon(theme.IconChevronD).
+				Style(s.Width(15), s.Height(15), s.TextColor(p.TextMuted), s.NoShrink(true)).Rotate(180 * sub.Progress())
+
 		})
 
 		sub.Panel(func() {
-			ui.Column(c).Padding(0, padX, padY+2).Gap(12).Children(func() {
-				ui.Divider(c)
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+			ui.Column().Padding(0, padX, padY+2).Style(s.Gap(12)).Children(func() {
+				ui.Divider()
 				body()
 			})
 		})
 	})
 }
 
-func renderSpeechDetectionDetails(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderSpeechDetectionDetails(st *store.AppStore, p *theme.Palette) {
 	vs := st.Voice
 	modeIdx := effectiveCaptureModeIndex(vs.CaptureMode, vs.VADMode)
 	activeDetection := (runtime.GOOS == "android" && modeIdx != 2) || (runtime.GOOS != "android" && (modeIdx == 0 || modeIdx == 1))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !activeDetection {
-		ui.Text(c, "当前开麦方式不会使用说话检测；切换为自动识别或手动阈值后以下参数会生效。").
-			FontSize(12).TextColor(p.TextMuted)
+		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("当前开麦方式不会使用说话检测；切换为自动识别或手动阈值后以下参数会生效。").
+			Style(s.FontSize(12), s.TextColor(p.TextMuted))
 	}
 
 	useManual := vs.VADMode == service.VADModeManual
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if useManual {
 		// Map internal threshold [-75, -10] to an intuitive display scale
 		thrVal := effectiveThresholdDB(vs.VADThresholdDB)
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Children(func() {
-				ui.Text(c, "触发音量阈值").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f", math.Round(thrVal+80)).FontSize(13).Bold().FontFeatures("tnum")
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("触发音量阈值").Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Grow(1))
+				ui.Textf("%.0f", math.Round(thrVal+80)).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 			})
-			if ui.Slider(c, &thrVal, -75, -10).WidthPercent(100).Changed() {
+			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep thrVal in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Slider(&thrVal, -75, -10).Style(s.Width(s.Percent(100))).Changed() {
 				v := thrVal
 				st.SetVADParams(nil, &v, nil)
 			}
 		})
 	} else {
 		sensPct := math.Round(vs.VADSensitivity * 100)
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Children(func() {
-				ui.Text(c, "说话识别灵敏度").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f%%", sensPct).FontSize(13).Bold().FontFeatures("tnum")
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("说话识别灵敏度").Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Grow(1))
+				ui.Textf("%.0f%%", sensPct).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 			})
-			if ui.Slider(c, &sensPct, 0, 100).WidthPercent(100).Changed() {
+			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep sensPct in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Slider(&sensPct, 0, 100).Style(s.Width(s.Percent(100))).Changed() {
 				v := sensPct / 100.0
 				st.SetVADParams(&v, nil, nil)
 			}
 		})
 	}
-	hangoverRow(c, st, p, vs.VADHangoverMs)
+	hangoverRow(st, p, vs.VADHangoverMs)
 }
 
-func renderAudioProcessingBody(c *ui.Context, st *store.AppStore, p *theme.Palette, gainDetailOpen *bool) {
+func renderAudioProcessingBody(st *store.AppStore, p *theme.Palette, gainDetailOpen *bool) {
 	vs := st.Voice
 
 	// Smart noise suppression 4 tiers
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "智能降噪").FontSize(13).FontWeight(500).TextColor(p.TextSecondary).Grow(1)
-			ui.Text(c, "音乐频道自动关闭").FontSize(12).TextColor(p.TextMuted)
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("智能降噪").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.TextSecondary), s.Grow(1))
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("音乐频道自动关闭").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 		})
 		tiers := []string{
 			service.NoiseSuppressionOff,
@@ -451,95 +522,123 @@ func renderAudioProcessingBody(c *ui.Context, st *store.AppStore, p *theme.Palet
 			service.NoiseSuppressionHigh,
 		}
 		tierIdx := effectiveNoiseTierIndex(vs.NoiseSuppression)
-		if ui.Segmented(c, &tierIdx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
+		// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep tierIdx in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Segmented(&tierIdx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
 			st.SetNoiseSuppression(tiers[tierIdx])
 		}
 		if runtime.GOOS == "android" {
-			ui.Text(c, "默认优先使用系统通话降噪以节省电量；嘈杂环境可按需开启软件降噪").FontSize(12).TextColor(p.TextMuted)
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("默认优先使用系统通话降噪以节省电量；嘈杂环境可按需开启软件降噪").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 		}
 	})
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if vs.EchoCancellationSupported {
 		enabled := vs.EchoCancellation
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, "回声消除").FontSize(13).FontWeight(500).TextColor(p.Text)
-				ui.Text(c, "用扬声器通话时，减少对方听到的回声。戴耳机时可关闭。").FontSize(12).TextColor(p.TextMuted)
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("回声消除").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Text))
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("用扬声器通话时，减少对方听到的回声。戴耳机时可关闭。").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			})
-			if ui.Switch(c.Key("echo-cancellation"), &enabled).Label("回声消除开关").Shrink(0).Disabled(st.EchoCancellationSaving).Changed() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep enabled in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Switch(&enabled).Key("echo-cancellation").Label("回声消除开关").Style(s.NoShrink(true)).Disabled(st.EchoCancellationSaving).Changed() {
 				st.SetEchoCancellation(enabled)
 			}
 		})
 	}
 
 	// Level-2 nested expandable group for input gain and auto volume balance
-	nestedCollapsibleGroup(c, p, st.PhoneMode, "增益与自动平衡", gainAndBalanceSummary(vs), gainDetailOpen, func() {
+	nestedCollapsibleGroup(p, st.PhoneMode, "增益与自动平衡", gainAndBalanceSummary(vs), gainDetailOpen, func() {
 		gain := vs.InputGainDB
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "麦克风音量增益").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-				ui.Text(c, formatGainDB(gain)).FontSize(13).Bold().FontFeatures("tnum").TextColor(p.Text)
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("麦克风音量增益").Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Grow(1))
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(formatGainDB(gain)).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(p.Text))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if gain != 0 {
-					if ui.Button(c, "归零").Height(24).Clicked() {
+					ui.Button("归零").Style(s.Height(24)).OnClick(func() {
 						st.SetInputGain(0)
-					}
+					})
 				}
 			})
-			if ui.Slider(c, &gain, -24, 24).Label("麦克风音量增益").WidthPercent(100).Changed() {
+			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep gain in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Slider(&gain, -24, 24).Label("麦克风音量增益").Style(s.Width(s.Percent(100))).Changed() {
 				st.SetInputGain(gain)
 			}
 		})
 
 		dspOn := vs.SpeechDSPEnabled
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, "自动音量平衡").FontSize(13).FontWeight(500).TextColor(p.Text)
-				ui.Text(c, "自动柔化忽大忽小的人声，让对方听得更舒适").FontSize(12).TextColor(p.TextMuted)
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("自动音量平衡").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Text))
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("自动柔化忽大忽小的人声，让对方听得更舒适").Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			})
-			if ui.Switch(c, &dspOn).Label("自动音量平衡").Shrink(0).Changed() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep dspOn in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&dspOn).Label("自动音量平衡").Style(s.NoShrink(true)).Changed() {
 				st.SetSpeechDSP(dspOn)
 			}
 		})
 	})
 }
 
-func renderWhisperBody(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderWhisperBody(st *store.AppStore, p *theme.Palette) {
 	vs := st.Voice
-	ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, "发送对象："+describeWhisperTarget(st)).FontSize(13).TextColor(p.Text)
+	ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("发送对象："+describeWhisperTarget(st)).Style(s.FontSize(13), s.TextColor(p.Text))
 			hk := st.Settings.Hotkeys.Whisper
 			if hk == "" {
 				hk = "未设置快捷键"
 			} else {
 				hk = "按住 " + hk + " 发送"
 			}
-			ui.Text(c, hk).FontSize(12).TextColor(p.TextMuted)
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(hk).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 		})
-		ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.RecordingHotkey == "whisper" {
-				if hotkeyRecorder(c, st, "whisper", "请按下按键…").Height(30).Clicked() {
+				hotkeyRecorder(st, "whisper", "请按下按键…").Style(s.Height(30)).OnClick(func() {
 					st.CancelHotkeyRecording()
-				}
+				})
 			} else {
-				if ui.Button(c, "设置快捷键").Height(30).Clicked() {
+				ui.Button("设置快捷键").Style(s.Height(30)).OnClick(func() {
 					st.BeginHotkeyRecording("whisper")
-				}
+				})
 			}
-			if ui.Button(c, "选择对象").Height(30).Clicked() {
+			// TODO(mygo 1.0): this handler changes st.WhisperModal.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("选择对象").Style(s.Height(30)).OnClick(func() {
 				st.WhisperModal.Open = true
-			}
+			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if vs.WhisperTarget != nil {
-				if ui.Button(c, "清除").Height(30).Clicked() {
+				ui.Button("清除").Style(s.Height(30)).OnClick(func() {
 					st.ClearWhisper()
-				}
+				})
 			}
 		})
 	})
 }
 
-func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderBluetoothAudioBody(st *store.AppStore, p *theme.Palette) {
 	bt := st.BluetoothAudio
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !bt.Supported {
 		hint := "当前系统不支持接收手机蓝牙音频。"
 		switch runtime.GOOS {
@@ -550,7 +649,8 @@ func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palett
 		case "linux":
 			hint = "当前无法接收手机音频。请确认系统蓝牙已开启，音频服务支持接收手机媒体声音。"
 		}
-		ui.Text(c, hint).FontSize(12.5).TextColor(p.TextMuted)
+		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(hint).Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 		return
 	}
 
@@ -576,11 +676,13 @@ func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palett
 		statusBG = p.AccentSoft
 	}
 
-	ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "连接已配对手机的媒体音频，声音由系统播放到电脑的输出设备。").
-			FontSize(12.5).TextColor(p.TextMuted).Grow(1).MinWidth(0)
-		ui.Text(c, statusText).FontSize(11.5).FontWeight(500).TextColor(statusCol).
-			Padding(3, 10).Radius(999).Background(statusBG).Shrink(0)
+	ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("连接已配对手机的媒体音频，声音由系统播放到电脑的输出设备。").
+			Style(s.FontSize(12.5), s.TextColor(p.TextMuted), s.Grow(1), s.MinWidth(0))
+		// TODO(mygo 1.0): .TextColor(statusCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(statusBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(statusText).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(statusCol), s.Padding(3, 10), s.Radius(999), s.Background(statusBG), s.NoShrink(true))
 	})
 
 	btOpts, btSelected, btIDByLabel := buildBTDeviceSelectOptions(bt.Devices, bt.TargetDeviceID(), bt.Config.LastDeviceName)
@@ -593,18 +695,18 @@ func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palett
 		if bt.LoadingDevices {
 			refreshLbl = "刷新中…"
 		}
-		if ui.Button(c, refreshLbl).Height(32).Disabled(bt.LoadingDevices || bt.Busy).Clicked() {
+		ui.Button(refreshLbl).Style(s.Height(32)).Disabled(bt.LoadingDevices || bt.Busy).OnClick(func() {
 			st.RefreshBluetoothAudio()
-		}
+		})
 
 		if isConnected || isConnecting {
-			if ui.Button(c, "断开").Height(32).Disabled(bt.Busy).Clicked() {
+			ui.Button("断开").Style(s.Height(32)).Disabled(bt.Busy).OnClick(func() {
 				st.DisconnectBluetoothAudio()
-			}
+			})
 		} else {
-			if ui.PrimaryButton(c, "连接手机").Height(32).Disabled(bt.Busy || !hasDevice).Clicked() {
+			ui.PrimaryButton("连接手机").Style(s.Height(32)).Disabled(bt.Busy || !hasDevice).OnClick(func() {
 				st.ConnectBluetoothAudio(bt.TargetDeviceID())
-			}
+			})
 		}
 
 		if isConnected && bt.SupportsRouteWake {
@@ -612,23 +714,28 @@ func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palett
 			if bt.WakeRouteRunning {
 				wakeLbl = "修复中…"
 			}
-			if ui.Button(c, wakeLbl).Height(32).Disabled(bt.WakeRouteRunning || bt.Busy).Tooltip("仅刷新手机音频会话的输出路由，不影响通话与游戏声音").Clicked() {
+			ui.Button(wakeLbl).Style(s.Height(32)).Disabled(bt.WakeRouteRunning || bt.Busy).Tooltip("仅刷新手机音频会话的输出路由，不影响通话与游戏声音").OnClick(func() {
 				st.WakeBluetoothAudioRoute()
-			}
+			})
 		}
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.PhoneMode {
-		ui.Column(c).Gap(8).Children(func() {
-			if ui.Select(c, &btSelected, btOpts).WidthPercent(100).Disabled(bt.Busy || isConnected).Changed() {
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep btSelected in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Select(&btSelected, btOpts).Style(s.Width(s.Percent(100))).Disabled(bt.Busy || isConnected).Changed() {
 				st.SelectBluetoothAudioDevice(btIDByLabel[btSelected])
 			}
-			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(renderBTButtons)
+			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(renderBTButtons)
 		})
 	} else {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-				if ui.Select(c, &btSelected, btOpts).WidthPercent(100).Disabled(bt.Busy || isConnected).Changed() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep btSelected in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				if ui.Select(&btSelected, btOpts).Style(s.Width(s.Percent(100))).Disabled(bt.Busy || isConnected).Changed() {
 					st.SelectBluetoothAudioDevice(btIDByLabel[btSelected])
 				}
 			})
@@ -636,37 +743,49 @@ func renderBluetoothAudioBody(c *ui.Context, st *store.AppStore, p *theme.Palett
 		})
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bt.SupportsRouteWake {
 		autoWake := bt.Config.AutoWakeRoute
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, "连接后自动修复无声（推荐）").FontSize(13).FontWeight(500).TextColor(p.Text)
-				ui.Text(c, "自动刷新手机音频会话输出路由，解决部分系统重连后已连接但无声的问题，不中断其他应用声音").
-					FontSize(12).TextColor(p.TextMuted)
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("连接后自动修复无声（推荐）").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Text))
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("自动刷新手机音频会话输出路由，解决部分系统重连后已连接但无声的问题，不中断其他应用声音").
+					Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			})
-			if ui.Switch(c, &autoWake).Label("连接后自动修复无声").Shrink(0).Changed() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep autoWake in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Switch(&autoWake).Label("连接后自动修复无声").Style(s.NoShrink(true)).Changed() {
 				st.SetBluetoothAudioAutoWake(autoWake)
 			}
 		})
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bt.BluetoothHeadsetConflict {
-		ui.Text(c, "提示：检测到当前电脑播放设备可能是蓝牙耳机，同一蓝牙网卡同时接收手机音频并连接蓝牙耳机可能出现卡顿或音质下降，建议搭配有线或 2.4G 无线耳机使用。").
-			FontSize(12).TextColor(p.Danger).
-			Padding(8, 12).Radius(8).Background(p.DangerSoft)
+		// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("提示：检测到当前电脑播放设备可能是蓝牙耳机，同一蓝牙网卡同时接收手机音频并连接蓝牙耳机可能出现卡顿或音质下降，建议搭配有线或 2.4G 无线耳机使用。").
+			Style(s.FontSize(12), s.TextColor(p.Danger), s.Padding(8, 12), s.Radius(8), s.Background(p.DangerSoft))
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if msg := strings.TrimSpace(bt.LastError); msg != "" {
-		ui.Text(c, msg).FontSize(12).TextColor(p.Danger)
+		// TODO(mygo 1.0): .TextColor(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(msg).Style(s.FontSize(12), s.TextColor(p.Danger))
 	} else if note := strings.TrimSpace(bt.Notice); note != "" {
-		ui.Text(c, note).FontSize(12).TextColor(p.TextSecondary)
+		// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(note).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
 	}
 
-	ui.Text(c, "请先在系统蓝牙设置中配对手机。连接后若没有声音，请检查手机的媒体输出和电脑的声音设置。").
-		FontSize(11.5).TextColor(p.TextMuted)
+	// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Text("请先在系统蓝牙设置中配对手机。连接后若没有声音，请检查手机的媒体输出和电脑的声音设置。").
+		Style(s.FontSize(11.5), s.TextColor(p.TextMuted))
 }
 
-func speechDetectionSummary(vs service.VoiceStatusDTO, p *theme.Palette) (summary, badge string, badgeCol, badgeBG ui.Color) {
+func speechDetectionSummary(vs service.VoiceStatusDTO, p *theme.Palette) (summary, badge string, badgeCol, badgeBG s.Color) {
 	modeIdx := effectiveCaptureModeIndex(vs.CaptureMode, vs.VADMode)
 	hangMs := effectiveHangoverMs(vs.VADHangoverMs)
 	switch {
@@ -683,7 +802,7 @@ func speechDetectionSummary(vs service.VoiceStatusDTO, p *theme.Palette) (summar
 	}
 }
 
-func audioProcessingSummary(vs service.VoiceStatusDTO, p *theme.Palette) (summary, badge string, badgeCol, badgeBG ui.Color) {
+func audioProcessingSummary(vs service.VoiceStatusDTO, p *theme.Palette) (summary, badge string, badgeCol, badgeBG s.Color) {
 	tierIdx := effectiveNoiseTierIndex(vs.NoiseSuppression)
 	tierNames := []string{"关", "轻", "标准", "强"}
 	parts := []string{"降噪: " + tierNames[tierIdx]}
@@ -716,7 +835,7 @@ func gainAndBalanceSummary(vs service.VoiceStatusDTO) string {
 	return "增益: " + formatGainDB(vs.InputGainDB) + " · 自动平衡: " + dspState
 }
 
-func whisperSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG ui.Color) {
+func whisperSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG s.Color) {
 	target := describeWhisperTarget(st)
 	hk := st.Settings.Hotkeys.Whisper
 	hkPart := "未设快捷键"
@@ -734,7 +853,7 @@ func whisperSummary(st *store.AppStore, p *theme.Palette) (summary, badge string
 	}
 }
 
-func bluetoothSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG ui.Color) {
+func bluetoothSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG s.Color) {
 	bt := st.BluetoothAudio
 	if !bt.Supported {
 		return "当前系统不支持接收手机蓝牙音频", "不支持", p.TextMuted, p.Elevated
@@ -800,30 +919,40 @@ func buildBTDeviceSelectOptions(devices []service.BluetoothAudioDeviceDTO, activ
 	return opts, selected, idByLabel
 }
 
-func hangoverRow(c *ui.Context, st *store.AppStore, p *theme.Palette, hangMs int) {
+func hangoverRow(st *store.AppStore, p *theme.Palette, hangMs int) {
 	v := float64(effectiveHangoverMs(hangMs))
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Text(c, "收尾延时").FontSize(13).TextColor(p.TextSecondary).Grow(1)
-			ui.Textf(c, "%.0f 毫秒", v).FontSize(12.5).Bold().FontFeatures("tnum")
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Row().Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("收尾延时").Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Grow(1))
+			ui.Textf("%.0f 毫秒", v).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 		})
-		if ui.Slider(c, &v, 100, 1500).WidthPercent(100).Changed() {
+		// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep v in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Slider(&v, 100, 1500).Style(s.Width(s.Percent(100))).Changed() {
 			ms := int(math.Round(v/50) * 50)
 			st.SetVADParams(nil, nil, &ms)
 		}
 	})
 }
 
-func audioTopCard(c *ui.Context, p *theme.Palette, title string, body func()) {
-	ui.Column(c).Padding(14, 16).Gap(10).Radius(12).Background(p.Surface).Border(1, p.Border).Children(func() {
-		ui.Text(c, title).FontSize(15).Bold().TextColor(p.Text)
+func audioTopCard(p *theme.Palette, title string, body func()) {
+	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Padding(14, 16), s.Gap(10), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Text))
 		body()
 	})
 }
 
-func settingsCard(c *ui.Context, p *theme.Palette, title string, body func()) {
-	ui.Column(c).Padding(18).Gap(12).Radius(12).Background(p.Surface).Border(1, p.Border).Children(func() {
-		ui.Text(c, title).FontSize(15).Bold().TextColor(p.Text)
+func settingsCard(p *theme.Palette, title string, body func()) {
+	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Padding(18), s.Gap(12), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Text))
 		body()
 	})
 }

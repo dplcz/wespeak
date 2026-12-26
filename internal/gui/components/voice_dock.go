@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -13,7 +14,7 @@ import (
 )
 
 // VoiceDock renders the 72px sticky bottom personal voice control bar in the left workspace pane.
-func VoiceDock(c *ui.Context, st *store.AppStore) {
+func VoiceDock(st *store.AppStore) {
 	p := st.PaletteTokens()
 	me, hasMe := st.OwnClient()
 	vs := st.Voice
@@ -36,26 +37,32 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 
 	statusText := buildVoiceDockSubtitle(vs, me, muted, deafened, away)
 
-	ui.Column(c).Shrink(0).Padding(8, 10, 10, 10).Gap(7).
-		Background(p.Elevated).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+	// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.NoShrink(true), s.Padding(8, 10, 10, 10), s.Gap(7), s.Background(p.Elevated), s.BorderColor(p.Border), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 		// Top row: avatar + nickname + concise status (click to edit profile/away)
-		profileRow := ui.Row(c).Gap(9).AlignItems(ui.Center).Radius(6).Padding(2, 4).Cursor(ui.CursorPointer)
+		profileRow := ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Radius(6), s.Padding(2, 4), s.Cursor(s.CursorPointer))
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if profileRow.Hovered() {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			profileRow.Background(p.Hover)
 		}
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if profileRow.Clicked() && hasMe {
 			st.OpenProfileModal()
 		}
 		profileRow.Children(func() {
-			AvatarBadge(c, p, me.UID, st.ClientAvatar(me.ID, me.UID), nick, 30, talking && !muted, whispering && !muted)
-			ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, nick).FontSize(13).Bold().TextColor(p.Text).SingleLine()
-				ui.Text(c, statusText).FontSize(11).TextColor(p.TextMuted).SingleLine()
+			AvatarBadge(p, me.UID, st.ClientAvatar(me.ID, me.UID), nick, 30, talking && !muted, whispering && !muted)
+			ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(nick).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Text), s.SingleLine(true))
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(statusText).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.SingleLine(true))
 			})
 		})
 
 		// Slim 4px live microphone capture indicator bar (GPU Painter)
-		ui.Box(c).Height(4).WidthPercent(100).Radius(2).Draw(func(painter *ui.Painter, r ui.Rect) {
+		ui.Box().Style(s.Height(4), s.Width(s.Percent(100)), s.Radius(2)).Draw(func(painter *ui.Painter, r ui.Rect) {
 			painter.Fill(r, p.MeterTrack, 1.5)
 			if muted || deafened {
 				return
@@ -79,20 +86,20 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 		if st.PhoneMode {
 			btnH = 34
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			dockToggleBtn(c, p, "mic", btnH,
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			dockToggleBtn(p, "mic", btnH,
 				chooseIcon(muted, theme.IconMicOff, theme.IconMic),
 				chooseString(muted, "已闭麦", "闭麦"),
 				muted, p.Danger, p.DangerSoft,
 				func() { st.ToggleInputMute() },
 			)
-			dockToggleBtn(c, p, "deafen", btnH,
+			dockToggleBtn(p, "deafen", btnH,
 				chooseIcon(deafened, theme.IconDeafen, theme.IconHeadphone),
 				chooseString(deafened, "已静音", "全静音"),
 				deafened, p.Danger, p.DangerSoft,
 				func() { st.ToggleOutputMute() },
 			)
-			dockToggleBtn(c, p, "away", btnH,
+			dockToggleBtn(p, "away", btnH,
 				theme.IconAway,
 				chooseString(away, "离开中", "离开"),
 				away, p.Away, p.AwaySoft,
@@ -101,86 +108,105 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 
 			// Quick audio & whisper popover trigger
 			hasWhisper := vs.WhisperTarget != nil
-			qBtn := ui.ButtonBase(c.Key("quick-audio")).Height(btnH).Padding(0, 8).Gap(4).Radius(6).
-				Center().Cursor(ui.CursorPointer).Tooltip("快捷音频与悄悄话").Label("快捷音频")
+			qBtn := ui.ButtonBase().Key("quick-audio").Style(s.Height(btnH), s.Padding(0, 8), s.Gap(4), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Tooltip("快捷音频与悄悄话").Label("快捷音频")
 			fg := p.TextSecondary
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if hasWhisper || st.QuickAudioPopoverOpen {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				qBtn.Background(p.WhisperSoft)
 				fg = p.Whisper
 			} else if qBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				qBtn.Background(p.Hover)
 				fg = p.Text
 			} else {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				qBtn.Background(p.Surface)
 			}
 			qBtn.Children(func() {
-				ui.Icon(c, theme.IconSliders).Size(13, 13).TextColor(fg)
-				ui.Icon(c, theme.IconChevronU).Size(10, 10).TextColor(fg)
+				// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconSliders).Style(s.Width(13), s.Height(13), s.TextColor(fg))
+				// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconChevronU).Style(s.Width(10), s.Height(10), s.TextColor(fg))
 			})
-			if qBtn.Clicked() {
+			// TODO(mygo 1.0): this handler changes st.QuickAudioPopoverOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			qBtn.OnClick(func() {
 				st.QuickAudioPopoverOpen = !st.QuickAudioPopoverOpen
-			}
-			quickAudioPopover(c, st, qBtn, p)
+			})
+			quickAudioPopover(st, qBtn, p)
 		})
 	})
 }
 
-func dockToggleBtn(c *ui.Context, p *theme.Palette, key string, height float32, ic *ui.SVG, label string, active bool, activeFG, activeBG ui.Color, onClick func()) {
-	btn := ui.ButtonBase(c.Key("dock-"+key)).Height(height).Grow(1).Basis(0).Padding(0, 6).Gap(4).
-		Radius(6).Center().Cursor(ui.CursorPointer).Tooltip(label).Label(label)
+func dockToggleBtn(p *theme.Palette, key string, height float32, ic *ui.SVG, label string, active bool, activeFG, activeBG s.Color, onClick func()) {
+	btn := ui.ButtonBase().Key("dock-"+key).Style(s.Height(height), s.Grow(1), s.Basis(0), s.Padding(0, 6), s.Gap(4), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Tooltip(label).Label(label)
 	fg := p.TextSecondary
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if active {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(activeBG)
 		fg = activeFG
 	} else if btn.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(p.Hover)
 		fg = p.Text
 	} else {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(p.Surface)
 	}
 	btn.Children(func() {
-		ui.Icon(c, ic).Size(13, 13).TextColor(fg).Shrink(0)
-		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(ic).Style(s.Width(13), s.Height(13), s.TextColor(fg), s.NoShrink(true))
+		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
 }
 
-func quickAudioPopover(c *ui.Context, st *store.AppStore, anchor ui.Element, p *theme.Palette) {
+func quickAudioPopover(st *store.AppStore, anchor ui.Element, p *theme.Palette) {
 	if st.PhoneMode {
 		return
 	}
-	ui.Popover(c, anchor, &st.QuickAudioPopoverOpen, func() {
-		ui.Column(c).Width(270).Padding(6).Gap(12).Children(func() {
-			QuickAudioContent(c, st, p)
+	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep st.QuickAudioPopoverOpen in a *ui.Signal and pass it
+	ui.Popover(anchor, &st.QuickAudioPopoverOpen, func() {
+		ui.Column().Style(s.Width(270), s.Padding(6), s.Gap(12)).Children(func() {
+			QuickAudioContent(st, p)
 		})
 	})
 }
 
 // QuickAudioContent renders the quick audio & whisper controls shared by desktop popovers
 // and mobile bottom sheets.
-func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func QuickAudioContent(st *store.AppStore, p *theme.Palette) {
 	vs := st.Voice
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "快捷音频控制").FontSize(14).Bold().TextColor(p.Text)
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("快捷音频控制").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Text))
 
 		// Master volume slider
 		volPct := math.Round(vs.MasterVolume * 100)
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Children(func() {
-				ui.Text(c, "整体播放音量").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f%%", volPct).FontSize(12.5).Bold().FontFeatures("tnum")
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("整体播放音量").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary), s.Grow(1))
+				ui.Textf("%.0f%%", volPct).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 			})
 			vol := vs.MasterVolume
-			if ui.Slider(c, &vol, 0, 2.0).WidthPercent(100).Changed() {
+			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep vol in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Slider(&vol, 0, 2.0).Style(s.Width(s.Percent(100))).Changed() {
 				st.SetMasterVolume(vol)
 			}
 		})
 
 		// Quick smart noise suppression selector
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, "智能降噪").FontSize(12.5).TextColor(p.TextSecondary)
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("智能降噪").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
 			tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
 			idx := 2
 			if runtime.GOOS == "android" {
@@ -191,32 +217,39 @@ func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 					idx = i
 				}
 			}
-			if ui.Segmented(c, &idx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
+			// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep idx in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Segmented(&idx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
 				st.SetNoiseSuppression(tiers[idx])
 			}
 		})
 
 		// Quick whisper action (desktop-only; triggered by hold hotkey)
 		if runtime.GOOS != "android" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("悄悄话").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary), s.Grow(1))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if vs.WhisperTarget != nil {
-					if ui.Button(c, "清除").Height(26).Clicked() {
+					ui.Button("清除").Style(s.Height(26)).OnClick(func() {
 						st.ClearWhisper()
-					}
+					})
 				}
-				if ui.Button(c, "选择对象").Height(26).Clicked() {
+				// TODO(mygo 1.0): this handler changes st.WhisperModal.Open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("选择对象").Style(s.Height(26)).OnClick(func() {
 					st.QuickAudioPopoverOpen = false
 					st.WhisperModal.Open = true
-				}
+				})
 			})
 		}
 
-		ui.Divider(c)
-		if ui.Button(c, "打开完整音频设置").WidthPercent(100).Clicked() {
+		ui.Divider()
+		// TODO(mygo 1.0): this handler changes st.QuickAudioPopoverOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Button("打开完整音频设置").Style(s.Width(s.Percent(100))).OnClick(func() {
 			st.QuickAudioPopoverOpen = false
 			st.Navigate(store.PageAudio)
-		}
+		})
 	})
 }
 

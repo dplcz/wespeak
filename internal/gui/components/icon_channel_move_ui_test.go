@@ -90,8 +90,8 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 
 	// 1. ChannelTreePane displays server, channel, member, and group icons.
 	// Server header exposes RoleImage directly; ui.Outline rows fold child labels into RoleTreeItem.
-	treeTester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	treeTester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 320, 640)
 	treeTester.Frame()
 	if _, found := treeTester.AccessByRole(ui.RoleImage, "服务器图标"); !found {
@@ -105,14 +105,14 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 
 	// 2. InspectorPane displays icons in Server, Channel, and Client views.
 	st.InspectServer()
-	srvInsp := ui.NewTester(func(c *ui.Context) { InspectorPane(c, st) }, 320, 640)
+	srvInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
 	srvInsp.Frame()
 	if _, found := srvInsp.AccessByRole(ui.RoleImage, "服务器图标"); !found {
 		t.Fatal("expected server custom icon in InspectorPane")
 	}
 
 	st.InspectChannel(ch.ID)
-	chInsp := ui.NewTester(func(c *ui.Context) { InspectorPane(c, st) }, 320, 640)
+	chInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
 	chInsp.Frame()
 	if _, found := chInsp.AccessByRole(ui.RoleImage, ch.Name+"图标"); !found {
 		t.Fatal("expected channel custom icon in InspectorPane")
@@ -124,7 +124,7 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	}
 
 	st.InspectClient(alice.ID)
-	clInsp := ui.NewTester(func(c *ui.Context) { InspectorPane(c, st) }, 320, 640)
+	clInsp := ui.NewTester(func() { InspectorPane(st) }, 320, 640)
 	clInsp.Frame()
 	for _, wantLabel := range []string{alice.Name + "图标", sg.Name + "图标", cg.Name + "图标"} {
 		if _, found := clInsp.AccessByRole(ui.RoleImage, wantLabel); !found {
@@ -148,8 +148,8 @@ func TestCustomIconsRenderInTreeInspectorAndFallback(t *testing.T) {
 	sess2.ClientsByID[2] = alice2
 	sess2.Tree[0].Clients[1] = alice2
 	sess2.TreeGen++
-	fallbackTester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st2)
+	fallbackTester := ui.NewTester(func() {
+		ChannelTreePane(st2)
 	}, 320, 640)
 	fallbackTester.Frame()
 	if _, found := fallbackTester.AccessByRole(ui.RoleImage, "服务器图标"); found {
@@ -179,8 +179,8 @@ func TestChannelTreeDragChannelReorderAndReparent(t *testing.T) {
 	src := roots[0]
 	dst := roots[2]
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChannelTreePane(c, st)
+	tester := ui.NewTester(func() {
+		ChannelTreePane(st)
 	}, 320, 640)
 	for range 3 {
 		tester.Frame()
@@ -263,8 +263,8 @@ func TestChannelMenuAndMoveChannelModalUI(t *testing.T) {
 	}
 
 	st.OpenMoveChannelModal(ch)
-	tester := ui.NewTester(func(c *ui.Context) {
-		Modals(c, st)
+	tester := ui.NewTester(func() {
+		Modals(st)
 	}, 640, 640)
 	tester.Frame()
 	for _, want := range []string{"移动与排序频道 · " + ch.Name, "目标上级频道", "同级排序位置", "确认移动"} {

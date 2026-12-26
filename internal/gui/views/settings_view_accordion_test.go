@@ -35,9 +35,10 @@ func TestSettingsViewAccordionDefaultsAndLiveSummaries(t *testing.T) {
 	st.Settings.Hotkeys.PushToTalk = "CapsLock"
 	st.Settings.Hotkeys.ToggleInputMute = "F3"
 
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		SettingsView(c, st)
+		SettingsView(st)
 	}, 1024, 1000)
 	view.Frame()
 
@@ -106,8 +107,8 @@ func TestSettingsViewNestedHotkeysAndNavigationReset(t *testing.T) {
 	st.Bootstrap()
 	st.ActivePage = store.PageSettings
 
-	view := ui.NewTester(func(c *ui.Context) {
-		AppView(c, st)
+	view := ui.NewTester(func() {
+		AppView(st)
 	}, 1200, 1200)
 	view.Frame()
 

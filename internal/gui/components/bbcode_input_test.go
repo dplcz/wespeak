@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/theme"
@@ -19,16 +20,17 @@ func TestBBCodeTextInputKeyboardAndClickAndUndo(t *testing.T) {
 	draft := ""
 	submitted := 0
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Padding(16).Gap(8).Children(func() {
-			in := bbcodeTextInput(c, "test-bb", &draft, p, bbcodeInputOptions{
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {
+			in := bbcodeTextInput("test-bb", &draft, p, bbcodeInputOptions{
 				placeholder: "输入内容",
 				autoFocus:   true,
 				widthPct:    100,
 			})
-			if in.Submitted() {
+			// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			in.OnSubmit(func() {
 				submitted++
-			}
+			})
 		})
 	}, 640, 480)
 	tester.Frame()
@@ -113,8 +115,8 @@ func TestBBCodeChatComposerEnterCompletesInsteadOfSending(t *testing.T) {
 	tab := sess.ActiveChatTab()
 	initialMsgs := len(tab.Messages)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	tester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 960, 640)
 	tester.Frame()
 
@@ -147,8 +149,8 @@ func TestBBCodePokeModalEscapeAndEnterDoNotCloseOrSend(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
 	st.OpenPokeModal(service.ClientDTO{ID: 2, Name: "队友"})
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		pokeModal(c, st)
+	tester := ui.NewTester(func() {
+		pokeModal(st)
 	}, 800, 600)
 	tester.Frame()
 
@@ -198,8 +200,8 @@ func TestBBCodeServerEditModalSetsDirtyOnCompletion(t *testing.T) {
 	st.ServerEditModal.WelcomeMessage = ""
 	st.ServerEditModal.HostMessage = ""
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		serverEditModal(c, st)
+	tester := ui.NewTester(func() {
+		serverEditModal(st)
 	}, 900, 700)
 	tester.Frame()
 
@@ -244,11 +246,12 @@ func TestBBCodePhoneModeKeyBackDismissesPopupOnly(t *testing.T) {
 	st.OpenPokeModal(service.ClientDTO{ID: 2, Name: "队友"})
 
 	backHandledByWindow := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		if c.Shortcut(0, ui.KeyBack) {
+	tester := ui.NewTester(func() {
+		// TODO(mygo 1.0): this handler changes backHandledByWindow, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Shortcut(0, ui.KeyBack, func() {
 			backHandledByWindow = true
-		}
-		pokeModal(c, st)
+		})
+		pokeModal(st)
 	}, 390, 844)
 	tester.Frame()
 
@@ -281,8 +284,8 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 	tab.RecordSentMessage("msg-2", 4)
 	tab.RecordSentMessage("msg-3", 4)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	tester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 960, 640)
 	tester.Frame()
 
@@ -375,9 +378,9 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 func TestBBCodeSlashTriggerAndEmbeddedSuppression(t *testing.T) {
 	p := theme.ForDark(true)
 	draft := ""
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Padding(16).Children(func() {
-			bbcodeTextInput(c, "slash-bb", &draft, p, bbcodeInputOptions{
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Padding(16)).Children(func() {
+			bbcodeTextInput("slash-bb", &draft, p, bbcodeInputOptions{
 				autoFocus: true,
 				widthPct:  100,
 			})

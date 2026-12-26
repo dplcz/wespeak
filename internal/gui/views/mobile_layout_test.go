@@ -100,7 +100,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	st := newMobileTestStore(t, false)
 
 	// Phone portrait (390x844): PhoneMode active, mobile bottom nav shown, no desktop Ctrl+K badge.
-	phone := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 390, 844)
+	phone := ui.NewTester(func() { AppView(st) }, 390, 844)
 	phone.Frame()
 	if !st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=true CompactMode=true at 390px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -113,7 +113,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	}
 
 	// Tablet (900x700): PhoneMode off, CompactMode on, existing desktop/tablet shell preserved.
-	tablet := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 900, 700)
+	tablet := ui.NewTester(func() { AppView(st) }, 900, 700)
 	tablet.Frame()
 	if st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=true at 900px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -123,7 +123,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	}
 
 	// Desktop (1280x800): both compact and phone modes off.
-	desktop := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1280, 800)
+	desktop := ui.NewTester(func() { AppView(st) }, 1280, 800)
 	desktop.Frame()
 	if st.PhoneMode || st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=false at 1280px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -140,7 +140,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newMobileTestStore(t, false)
-			tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, tc.w, tc.h)
+			tester := ui.NewTester(func() { AppView(st) }, tc.w, tc.h)
 			tester.Frame()
 
 			maxW := float32(tc.w)
@@ -159,7 +159,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 
 func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	st := newMobileTestStore(t, true)
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 780)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
 	tester.Frame()
 
 	// Default connected tab on phone is Channel Tree with inline Join button and VoiceDock.
@@ -233,7 +233,7 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 
 func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	st := newMobileTestStore(t, false)
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 780)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
 
 	// Bookmarks page
 	st.Navigate(store.PageBookmarks)
@@ -314,7 +314,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		DeviceManager:          ts3mock.NewAudioDeviceManager(),
 		AudioLevelInterval:     20 * time.Millisecond,
 		AllowCustomLicenseRoot: true,
-		ServerStatsTTL:     -1,
+		ServerStatsTTL:         -1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -360,10 +360,10 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		return st.IsConnected() && st.ActiveSessionID != ""
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		uiMu.Lock()
 		defer uiMu.Unlock()
-		AppView(c, st)
+		AppView(st)
 	}, 360, 780)
 	tester.Frame()
 
@@ -509,10 +509,10 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	st.ActivePage = store.PageIdentities
 	st.SelectIdentity(id.ID)
 	st.MobileIdentityEditing = true
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		uiMu.Lock()
 		defer uiMu.Unlock()
-		AppView(c, st)
+		AppView(st)
 	}, 390, 844)
 	tester.Frame()
 	assertWithinWidth(t, tester, "导出 .ini", 390)
@@ -550,7 +550,7 @@ func TestSettingsDiagnosticsCardRendersWithinPhoneWidth(t *testing.T) {
 	st.ExportLogs = func() { exported = true }
 	st.ClearLogs = func() { cleared = true }
 
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 2200)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 2200)
 	tester.Frame()
 	assertWithinWidth(t, tester, "诊断日志", 360)
 	if err := tester.Click("诊断日志"); err != nil {

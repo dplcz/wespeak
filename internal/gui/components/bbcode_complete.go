@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 type bbCompleteMode uint8
@@ -29,7 +29,7 @@ type bbTagSpec struct {
 
 type bbColorSpec struct {
 	name  string
-	color ui.Color
+	color style.Color
 }
 
 type bbSizeSpec struct {
@@ -41,7 +41,7 @@ type bbCompletionItem struct {
 	display     string
 	description string
 	hasColor    bool
-	color       ui.Color
+	color       style.Color
 	// insert details relative to the computed replacement span
 	replaceStart int // rune offset in text
 	replaceEnd   int // rune offset in text
@@ -105,46 +105,46 @@ var bbPairedTagOrder = []struct {
 // orderedBBColors keeps a deterministic, common-first ordering of the 40 named
 // colors defined in namedBBColors (avoids map iteration in UI code).
 var orderedBBColors = []bbColorSpec{
-	{name: "red", color: ui.RGB(255, 0, 0)},
-	{name: "orange", color: ui.RGB(255, 165, 0)},
-	{name: "yellow", color: ui.RGB(255, 255, 0)},
-	{name: "green", color: ui.RGB(0, 128, 0)},
-	{name: "blue", color: ui.RGB(0, 0, 255)},
-	{name: "purple", color: ui.RGB(128, 0, 128)},
-	{name: "pink", color: ui.RGB(255, 192, 203)},
-	{name: "cyan", color: ui.RGB(0, 255, 255)},
-	{name: "gold", color: ui.RGB(255, 215, 0)},
-	{name: "white", color: ui.RGB(255, 255, 255)},
-	{name: "gray", color: ui.RGB(128, 128, 128)},
-	{name: "black", color: ui.RGB(0, 0, 0)},
-	{name: "aqua", color: ui.RGB(0, 255, 255)},
-	{name: "brown", color: ui.RGB(165, 42, 42)},
-	{name: "coral", color: ui.RGB(255, 127, 80)},
-	{name: "crimson", color: ui.RGB(220, 20, 60)},
-	{name: "darkblue", color: ui.RGB(0, 0, 139)},
-	{name: "darkgray", color: ui.RGB(169, 169, 169)},
-	{name: "darkgreen", color: ui.RGB(0, 100, 0)},
-	{name: "darkgrey", color: ui.RGB(169, 169, 169)},
-	{name: "darkred", color: ui.RGB(139, 0, 0)},
-	{name: "fuchsia", color: ui.RGB(255, 0, 255)},
-	{name: "grey", color: ui.RGB(128, 128, 128)},
-	{name: "indigo", color: ui.RGB(75, 0, 130)},
-	{name: "lightblue", color: ui.RGB(173, 216, 230)},
-	{name: "lightgray", color: ui.RGB(211, 211, 211)},
-	{name: "lightgreen", color: ui.RGB(144, 238, 144)},
-	{name: "lightgrey", color: ui.RGB(211, 211, 211)},
-	{name: "lime", color: ui.RGB(0, 255, 0)},
-	{name: "magenta", color: ui.RGB(255, 0, 255)},
-	{name: "maroon", color: ui.RGB(128, 0, 0)},
-	{name: "navy", color: ui.RGB(0, 0, 128)},
-	{name: "olive", color: ui.RGB(128, 128, 0)},
-	{name: "orangered", color: ui.RGB(255, 69, 0)},
-	{name: "salmon", color: ui.RGB(250, 128, 114)},
-	{name: "silver", color: ui.RGB(192, 192, 192)},
-	{name: "skyblue", color: ui.RGB(135, 206, 235)},
-	{name: "steelblue", color: ui.RGB(70, 130, 180)},
-	{name: "teal", color: ui.RGB(0, 128, 128)},
-	{name: "violet", color: ui.RGB(238, 130, 238)},
+	{name: "red", color: style.RGB(255, 0, 0)},
+	{name: "orange", color: style.RGB(255, 165, 0)},
+	{name: "yellow", color: style.RGB(255, 255, 0)},
+	{name: "green", color: style.RGB(0, 128, 0)},
+	{name: "blue", color: style.RGB(0, 0, 255)},
+	{name: "purple", color: style.RGB(128, 0, 128)},
+	{name: "pink", color: style.RGB(255, 192, 203)},
+	{name: "cyan", color: style.RGB(0, 255, 255)},
+	{name: "gold", color: style.RGB(255, 215, 0)},
+	{name: "white", color: style.RGB(255, 255, 255)},
+	{name: "gray", color: style.RGB(128, 128, 128)},
+	{name: "black", color: style.RGB(0, 0, 0)},
+	{name: "aqua", color: style.RGB(0, 255, 255)},
+	{name: "brown", color: style.RGB(165, 42, 42)},
+	{name: "coral", color: style.RGB(255, 127, 80)},
+	{name: "crimson", color: style.RGB(220, 20, 60)},
+	{name: "darkblue", color: style.RGB(0, 0, 139)},
+	{name: "darkgray", color: style.RGB(169, 169, 169)},
+	{name: "darkgreen", color: style.RGB(0, 100, 0)},
+	{name: "darkgrey", color: style.RGB(169, 169, 169)},
+	{name: "darkred", color: style.RGB(139, 0, 0)},
+	{name: "fuchsia", color: style.RGB(255, 0, 255)},
+	{name: "grey", color: style.RGB(128, 128, 128)},
+	{name: "indigo", color: style.RGB(75, 0, 130)},
+	{name: "lightblue", color: style.RGB(173, 216, 230)},
+	{name: "lightgray", color: style.RGB(211, 211, 211)},
+	{name: "lightgreen", color: style.RGB(144, 238, 144)},
+	{name: "lightgrey", color: style.RGB(211, 211, 211)},
+	{name: "lime", color: style.RGB(0, 255, 0)},
+	{name: "magenta", color: style.RGB(255, 0, 255)},
+	{name: "maroon", color: style.RGB(128, 0, 0)},
+	{name: "navy", color: style.RGB(0, 0, 128)},
+	{name: "olive", color: style.RGB(128, 128, 0)},
+	{name: "orangered", color: style.RGB(255, 69, 0)},
+	{name: "salmon", color: style.RGB(250, 128, 114)},
+	{name: "silver", color: style.RGB(192, 192, 192)},
+	{name: "skyblue", color: style.RGB(135, 206, 235)},
+	{name: "steelblue", color: style.RGB(70, 130, 180)},
+	{name: "teal", color: style.RGB(0, 128, 128)},
+	{name: "violet", color: style.RGB(238, 130, 238)},
 }
 
 // orderedBBSizes stays within [minBBFontSize, maxBBFontSize] (10..26) and relative deltas.
@@ -449,7 +449,7 @@ func buildAttrCompletions(triggerChar rune, openIdx, attrStart, caret int, tagNa
 	tailHasBracket := strings.HasPrefix(tail, "]")
 	tailHasClose := strings.Contains(strings.ToLower(tail), "[/"+tagName+"]")
 
-	makeItem := func(val, desc string, hasColor bool, col ui.Color) bbCompletionItem {
+	makeItem := func(val, desc string, hasColor bool, col style.Color) bbCompletionItem {
 		valRunes := len([]rune(val))
 		replaceStart := attrStart
 		prefix := ""
@@ -504,7 +504,7 @@ func buildAttrCompletions(triggerChar rune, openIdx, attrStart, caret int, tagNa
 			if query != "" && !strings.HasPrefix(s.value, query) {
 				continue
 			}
-			items = append(items, makeItem(s.value, s.description, false, ui.Color{}))
+			items = append(items, makeItem(s.value, s.description, false, style.Color{}))
 		}
 	}
 	return items

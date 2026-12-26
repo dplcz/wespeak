@@ -4,23 +4,24 @@ import (
 	"fmt"
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/theme"
 )
 
 type bbcodeInputOptions struct {
-	label        string
-	placeholder  string
-	popupAbove   bool
-	autoFocus    bool
-	grow         float32
-	hasMinWidth  bool
-	minWidth     float32
-	widthPct     float32
-	phoneMode    bool
-	history      []string // oldest->newest sent messages for Up/Down recall when popup is closed
-	historyRev   uint64
+	label       string
+	placeholder string
+	popupAbove  bool
+	autoFocus   bool
+	grow        float32
+	hasMinWidth bool
+	minWidth    float32
+	widthPct    float32
+	phoneMode   bool
+	history     []string // oldest->newest sent messages for Up/Down recall when popup is closed
+	historyRev  uint64
 }
 
 type bbcodeInputLocalKey struct{ id string }
@@ -50,12 +51,14 @@ type bbcodeInputState struct {
 // bbcodeTextInput wraps a single-line ui.TextInput with live BBCode tag,
 // attribute value, and closing-tag autocomplete while preserving undo history,
 // Changed() notifications, IME composition, and modal Escape handling.
-func bbcodeTextInput(c *ui.Context, key string, value *string, p *theme.Palette, opts bbcodeInputOptions) ui.Element {
+func bbcodeTextInput(key string, value *string, p *theme.Palette, opts bbcodeInputOptions) ui.Element {
+	c := ui.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	ps := ui.Local(c.Root(), bbcodeInputLocalKey{id: key}, func() bbcodeInputState {
 		return bbcodeInputState{dismissedStart: -1, historyIdx: -1}
 	})
 
-	in := ui.TextInput(c.Key(key), value)
+	in := ui.TextInput(value).Key(key)
 	if opts.label != "" {
 		in.Label(opts.label)
 	}
@@ -66,12 +69,15 @@ func bbcodeTextInput(c *ui.Context, key string, value *string, p *theme.Palette,
 		in.AutoFocus()
 	}
 	if opts.grow > 0 {
+		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
 		in.Grow(opts.grow)
 	}
 	if opts.hasMinWidth {
+		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
 		in.MinWidth(opts.minWidth)
 	}
 	if opts.widthPct > 0 {
+		// TODO(mygo 1.0): .WidthPercent is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		in.WidthPercent(opts.widthPct)
 	}
 
@@ -231,13 +237,13 @@ func bbcodeTextInput(c *ui.Context, key string, value *string, p *theme.Palette,
 	})
 
 	if open {
-		renderBBCodeCompletionOverlay(c, key, p, in, ps, ctx, opts, applyItem)
+		renderBBCodeCompletionOverlay(key, p, in, ps, ctx, opts, applyItem)
 	}
 	return in
 }
 
 func renderBBCodeCompletionOverlay(
-	c *ui.Context,
+
 	key string,
 	p *theme.Palette,
 	anchor ui.Element,
@@ -246,11 +252,13 @@ func renderBBCodeCompletionOverlay(
 	opts bbcodeInputOptions,
 	applyItem func(bbCompletionItem),
 ) {
-	at, self := ui.AnchorBottomStart, ui.AnchorTopStart
+	c := ui.Current()
+	at, self := s.AnchorBottomStart, s.AnchorTopStart
 	if opts.popupAbove {
-		at, self = ui.AnchorTopStart, ui.AnchorBottomStart
+		at, self = s.AnchorTopStart, s.AnchorBottomStart
 	}
 
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	winW, winH := c.Size()
 	panelW := min(max(anchor.Bounds().W, float32(220)), float32(360))
 	if winW > 24 && panelW > winW-16 {
@@ -272,79 +280,69 @@ func renderBBCodeCompletionOverlay(
 		}
 	}
 
-	ui.Overlay(c, func() {
-		panel := ui.Box(c.Key(key+"-bbcode-popup")).
-			Width(panelW).
-			Padding(4).
-			Radius(8).
-			Background(p.Elevated).
-			Border(1, p.Border).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.35)).
-			Margin(4).
+	ui.Overlay(func() {
+		// TODO(mygo 1.0): .Width(panelW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
+		panel := ui.Box().Key(key+"-bbcode-popup").
+			Style(s.Width(panelW), s.Padding(4), s.Radius(8), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Border), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}), s.Margin(4)).
 			Role(ui.RoleListBox).
 			AttachTo(anchor, at, self).
 			KeepFocus()
 
 		panel.Children(func() {
-			ui.Scroll(c.Key(key+"-bbcode-scroll")).WidthPercent(100).MaxHeight(maxH).MinHeight(0).Gap(2).Children(func() {
+			ui.ScrollView().Key(key+"-bbcode-scroll").Style(s.Width(s.Percent(100)), s.MaxHeight(maxH), s.MinHeight(0), s.Gap(2)).Children(func() {
 				for i, item := range ctx.items {
 					active := i == ps.activeIdx
-					row := ui.Row(c.Key(fmt.Sprintf("%s-bb-%d-%s", key, i, item.display))).
-						WidthPercent(100).
-						MinHeight(rowMinH).
-						Padding(rowPadV, 8).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(6).
-						Cursor(ui.CursorPointer).
+					row := ui.Row().Key(fmt.Sprintf("%s-bb-%d-%s", key, i, item.display)).
+						Style(s.Width(s.Percent(100)), s.MinHeight(rowMinH), s.Padding(rowPadV, 8), s.Gap(8), s.Align(s.Center), s.Radius(6), s.Cursor(s.CursorPointer)).
 						Role(ui.RoleOption).
 						Checked(active)
 
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 					if active {
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						row.Background(p.AccentSoft)
 					} else if row.Hovered() {
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						row.Background(p.Hover)
 					}
 
 					if ps.navigated && active {
+						// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 						row.ScrollIntoView()
 						ps.navigated = false
 					}
 
 					row.Children(func() {
 						if item.hasColor {
-							ui.Box(c).Size(12, 12).Radius(3).Background(item.color).Border(1, p.Border).Shrink(0)
+							// TODO(mygo 1.0): .Background(item.color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(s.Width(12), s.Height(12), s.Radius(3), s.Background(item.color), s.BorderWidth(1), s.BorderColor(p.Border), s.NoShrink(true))
 						}
-						ui.Text(c, item.display).
-							Font("monospace").
-							FontSize(12).
-							FontWeight(600).
-							TextColor(p.Text).
-							SingleLine().
-							Shrink(0)
-						ui.Text(c, item.description).
-							FontSize(11.5).
-							TextColor(p.TextSecondary).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(item.display).
+							Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(600), s.TextColor(p.Text), s.SingleLine(true), s.NoShrink(true))
+						// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(item.description).
+							Style(s.FontSize(11.5), s.TextColor(p.TextSecondary), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if active && !opts.phoneMode {
-							ui.Text(c, "Tab").
-								FontSize(10.5).
-								TextColor(p.TextMuted).
-								SingleLine().
-								Shrink(0)
+							// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("Tab").
+								Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						}
 					})
 
-					if row.Clicked() {
+					row.OnClick(func() {
 						applyItem(item)
-					}
+					})
 				}
 			})
 		})
 
+		// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
 		if panel.OverlayShortcut(0, ui.KeyBack) || panel.PressedOutside() {
 			ps.dismissedStart = ctx.start
 			ps.dismissedMode = ctx.mode

@@ -8,8 +8,8 @@ import (
 	"ts3client/internal/gui/store"
 )
 
-func hotkeyRecorder(c *ui.Context, _ *store.AppStore, _, label string) ui.Element {
-	return ui.PrimaryButton(c, label)
+func hotkeyRecorder(_ *store.AppStore, _, label string) ui.Element {
+	return ui.PrimaryButton(label)
 }
-func pollFocusedHoldKeys(*ui.Context, *store.AppStore) {}
-func holdKeyHint(*store.AppStore, bool) string         { return "" }
+func pollFocusedHoldKeys(*store.AppStore)      {}
+func holdKeyHint(*store.AppStore, bool) string { return "" }

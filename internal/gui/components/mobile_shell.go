@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 
@@ -16,37 +17,41 @@ const mobileKeyboardInsetThreshold = 120
 
 // MobileTopBar renders a compact touch-friendly header for narrow phone viewports
 // (< 640dp), replacing the desktop TitleBar without window-drag chrome or Ctrl+K badges.
-func MobileTopBar(c *ui.Context, st *store.AppStore) {
+func MobileTopBar(st *store.AppStore) {
 	p := st.PaletteTokens()
 	showAudioRoutes := st.ActivePage == store.PageWorkspace && st.IsSessionActive() && st.HasAudioRoutes()
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if showAudioRoutes {
-		ui.Column(c).Shrink(0).FillWidth().Children(func() {
-			renderMobileTopBarRow(c, st, p)
-			MobileAudioRouteBar(c, st)
+		ui.Column().Style(s.NoShrink(true), s.Width(s.Fill)).Children(func() {
+			renderMobileTopBarRow(st, p)
+			MobileAudioRouteBar(st)
 		})
 		return
 	}
-	renderMobileTopBarRow(c, st, p)
+	renderMobileTopBarRow(st, p)
 }
 
-func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) {
-	bar := ui.Row(c).Height(48).Shrink(0).Padding(0, 10, 0, 12).Gap(8).
-		AlignItems(ui.Center).Background(p.Rail).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle)
+func renderMobileTopBarRow(st *store.AppStore, p *theme.Palette) {
+	// TODO(mygo 1.0): .Background(p.Rail) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	bar := ui.Row().Style(s.Height(48), s.NoShrink(true), s.Padding(0, 10, 0, 12), s.Gap(8), s.Align(s.Center), s.Background(p.Rail), s.BorderColor(p.BorderSubtle), s.BorderWidth(0, 0, 1, 0))
 
 	bar.Children(func() {
 		// Subpage: Audio settings (with back button to caller page)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.ActivePage == store.PageAudio {
-			mobileBackButton(c, p, "返回", func() {
+			mobileBackButton(p, "返回", func() {
 				ret := st.MobileAudioReturnPage
 				if ret == "" || ret == store.PageAudio {
 					ret = store.PageSettings
 				}
 				st.Navigate(ret)
 			})
-			ui.Text(c, "音频设置").FontSize(16).Bold().TextColor(p.Text).Grow(1).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("音频设置").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
 			if runtime.GOOS != "android" {
-				mobileIconButton(c, p, "mob-audio-refresh", theme.IconRefresh, "刷新设备", false, func() {
+				mobileIconButton(p, "mob-audio-refresh", theme.IconRefresh, "刷新设备", false, func() {
 					st.RefreshDevices()
 					st.RefreshBluetoothAudio()
 				})
@@ -55,8 +60,9 @@ func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 		}
 
 		// Subpage: Identity detail editing on phone
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.ActivePage == store.PageIdentities && st.MobileIdentityEditing {
-			mobileBackButton(c, p, "返回身份列表", func() {
+			mobileBackButton(p, "返回身份列表", func() {
 				st.MobileIdentityEditing = false
 			})
 			title := "身份详情"
@@ -66,11 +72,13 @@ func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 					break
 				}
 			}
-			ui.Text(c, title).FontSize(16).Bold().TextColor(p.Text).Grow(1).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
 			return
 		}
 
 		// Connected (or retained session) Workspace header
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.ActivePage == store.PageWorkspace && (st.IsSessionActive() || st.HasSelectedSession()) {
 			sess := st.Session()
 			tabs := st.SessionTabs()
@@ -83,24 +91,31 @@ func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 				dotColor = p.Away
 			}
 
-			srvBtn := ui.ButtonBase(c.Key("mob-srv-switch")).Height(34).Grow(1).MinWidth(0).
-				Padding(0, 10).Gap(6).Radius(8).AlignItems(ui.Center).Background(p.Surface).
-				Border(1, p.BorderSubtle).Cursor(ui.CursorPointer).Label("切换服务器")
+			// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			srvBtn := ui.ButtonBase().Key("mob-srv-switch").Style(s.Height(34), s.Grow(1), s.MinWidth(0), s.Padding(0, 10), s.Gap(6), s.Radius(8), s.Align(s.Center), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Cursor(s.CursorPointer)).Label("切换服务器")
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if srvBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				srvBtn.Background(p.Hover)
 			}
 			srvBtn.Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
-				ui.Text(c, sess.DisplayTitle()).FontSize(13.5).Bold().TextColor(p.Text).Grow(1).MinWidth(0).SingleLine()
+				// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(dotColor), s.NoShrink(true))
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(sess.DisplayTitle()).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				if len(tabs) > 1 {
-					ui.Textf(c, "%d", len(tabs)).FontSize(10.5).Bold().TextColor(p.Accent).
-						Padding(1, 5).Radius(999).Background(p.AccentSoft).Shrink(0)
+					// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Textf("%d", len(tabs)).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.Accent), s.Padding(1, 5), s.Radius(999), s.Background(p.AccentSoft), s.NoShrink(true))
 				}
-				ui.Icon(c, theme.IconChevronD).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(theme.IconChevronD).Style(s.Width(13), s.Height(13), s.TextColor(p.TextMuted), s.NoShrink(true))
 			})
-			if srvBtn.Clicked() {
+			// TODO(mygo 1.0): this handler changes st.MobileSessionSheetOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			srvBtn.OnClick(func() {
 				st.MobileSessionSheetOpen = true
-			}
+			})
 
 			// Compact live latency pill -> Network Sheet
 			pingMs := sess.Server.PingMs
@@ -119,26 +134,28 @@ func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 			} else if pingMs >= 90 || loss >= 0.015 {
 				netDot = p.Away
 			}
-			netBtn := ui.ButtonBase(c.Key("mob-net-pill")).Height(32).Padding(0, 8).Gap(5).Radius(999).
-				Background(p.Surface).Border(1, p.Border).AlignItems(ui.Center).Shrink(0).
-				Cursor(ui.CursorPointer).Label("连接状态")
+			// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			netBtn := ui.ButtonBase().Key("mob-net-pill").Style(s.Height(32), s.Padding(0, 8), s.Gap(5), s.Radius(999), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).Label("连接状态")
 			netBtn.Children(func() {
-				ui.Box(c).Size(7, 7).Radius(4).Background(netDot).Shrink(0)
-				ui.Text(c, theme.FormatLatency(pingMs)).FontSize(11.5).FontWeight(500).FontFeatures("tnum").
-					TextColor(p.Text).SingleLine()
+				// TODO(mygo 1.0): .Background(netDot) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(netDot), s.NoShrink(true))
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(theme.FormatLatency(pingMs)).Style(s.FontSize(11.5), s.FontWeight(500), s.FontFeatures("tnum"), s.TextColor(p.Text), s.SingleLine(true))
 			})
-			if netBtn.Clicked() {
+			// TODO(mygo 1.0): this handler changes st.NetPopoverOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			netBtn.OnClick(func() {
 				st.NetPopoverOpen = !st.NetPopoverOpen
 				if st.NetPopoverOpen && st.IsConnected() {
 					st.RefreshConnectionStats()
 				}
-			}
+			})
 
-			OfflineInboxButton(c, st)
-			mobileIconButton(c, p, "mob-search", theme.IconSearch, "快捷搜索", false, func() {
+			OfflineInboxButton(st)
+			mobileIconButton(p, "mob-search", theme.IconSearch, "快捷搜索", false, func() {
 				st.Palette.Open = true
 			})
-			mobileIconButton(c, p, "mob-inspector", theme.IconPanel, "查看详情", st.MobileInspectorOpen, func() {
+			mobileIconButton(p, "mob-inspector", theme.IconPanel, "查看详情", st.MobileInspectorOpen, func() {
 				st.MobileInspectorOpen = !st.MobileInspectorOpen
 			})
 			return
@@ -155,25 +172,29 @@ func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) 
 			title = "通用设置"
 		}
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.ActivePage == store.PageWorkspace {
-				ui.Box(c).Size(26, 26).Radius(7).Background(p.AccentSoft).Center().Shrink(0).Children(func() {
-					ui.Icon(c, theme.IconBrand).Size(15, 15).TextColor(p.Accent)
+				// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(26), s.Height(26), s.Radius(7), s.Background(p.AccentSoft), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(theme.IconBrand).Style(s.Width(15), s.Height(15), s.TextColor(p.Accent))
 				})
 			}
-			ui.Text(c, title).FontSize(16).Bold().TextColor(p.Text).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.SingleLine(true))
 		})
 
 		if st.ActivePage == store.PageBookmarks {
-			mobileIconButton(c, p, "mob-add-bm", theme.IconPlus, "新建书签", false, func() {
+			mobileIconButton(p, "mob-add-bm", theme.IconPlus, "新建书签", false, func() {
 				st.OpenNewBookmarkModal()
 			})
 		} else if st.ActivePage == store.PageWorkspace {
-			mobileIconButton(c, p, "mob-quick-conn", theme.IconPlus, "快速连接", false, func() {
+			mobileIconButton(p, "mob-quick-conn", theme.IconPlus, "快速连接", false, func() {
 				st.QuickConnectModalOpen = true
 			})
 		}
-		mobileIconButton(c, p, "mob-search-top", theme.IconSearch, "快捷搜索", false, func() {
+		mobileIconButton(p, "mob-search-top", theme.IconSearch, "快捷搜索", false, func() {
 			st.Palette.Open = true
 		})
 	})
@@ -194,7 +215,9 @@ var mobileBottomTabs = []mobileTabItem{
 
 // MobileBottomNav renders the 4-tab bottom navigation bar on phone viewports.
 // It automatically hides while the soft keyboard is visible so inputs sit directly above it.
-func MobileBottomNav(c *ui.Context, st *store.AppStore) {
+func MobileBottomNav(st *store.AppStore) {
+	c := ui.Current()
+	// TODO(mygo 1.0): c.SafeArea() returns a ui.Reader[ui.Insets] in 1.0: read it with Get in a binding to follow it
 	_, _, bottom, _ := c.SafeArea()
 	if bottom > mobileKeyboardInsetThreshold {
 		return
@@ -203,58 +226,64 @@ func MobileBottomNav(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
 	unread := st.TotalUnreadMessages()
 
-	ui.Row(c).Height(58).Shrink(0).FillWidth().Padding(4, 6).Gap(2).
-		AlignItems(ui.Center).Background(p.Rail).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).
+	// TODO(mygo 1.0): .Background(p.Rail) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Style(s.Height(58), s.NoShrink(true), s.Width(s.Fill), s.Padding(4, 6), s.Gap(2), s.Align(s.Center), s.Background(p.Rail), s.BorderColor(p.BorderSubtle), s.BorderWidth(1, 0, 0, 0)).
 		Role(ui.RoleTabList).Children(func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, tab := range mobileBottomTabs {
 			active := st.ActivePage == tab.page || (tab.page == store.PageSettings && st.ActivePage == store.PageAudio)
 			fg := p.TextMuted
 			if active {
 				fg = p.Accent
 			}
-			btn := ui.Column(c.Key("mob-tab-" + string(tab.page))).Grow(1).Basis(0).Height(50).
-				AlignItems(ui.Center).Justify(ui.Center).Gap(2).Radius(10).Cursor(ui.CursorPointer).
+			btn := ui.Column().Key("mob-tab-"+string(tab.page)).Style(s.Grow(1), s.Basis(0), s.Height(50), s.Align(s.Center), s.Justify(s.Center), s.Gap(2), s.Radius(10), s.Cursor(s.CursorPointer)).
 				Role(ui.RoleTab).Label(tab.label).Checked(active)
 			btn.Children(func() {
-				pill := ui.Box(c).Size(48, 26).Radius(13).Center()
+				pill := ui.Box().Style(s.Width(48), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center))
 				if active {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					pill.Background(p.AccentSoft)
 				}
 				pill.Children(func() {
-					ui.Icon(c, tab.icon).Size(19, 19).TextColor(fg)
+					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(tab.icon).Style(s.Width(19), s.Height(19), s.TextColor(fg))
 					if tab.page == store.PageWorkspace && st.IsConnected() {
 						dotColor := p.Talking
 						if st.Voice.OutputMuted || st.Voice.InputMuted {
 							dotColor = p.Danger
 						}
-						ui.Box(c).Absolute().Right(8).Bottom(2).Size(8, 8).Radius(4).
-							Background(dotColor).Border(1.5, p.Rail)
+						// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Border(p.Rail) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(s.Position(s.Absolute), s.Right(8), s.Bottom(2), s.Width(8), s.Height(8), s.Radius(4), s.Background(dotColor), s.BorderWidth(1.5), s.BorderColor(p.Rail))
 					}
 					if tab.page == store.PageWorkspace && unread > 0 && (!active || st.MobileWorkspaceTab != store.MobileTabChat) {
 						badge := fmt.Sprintf("%d", unread)
 						if unread > 99 {
 							badge = "99+"
 						}
-						ui.Text(c, badge).Absolute().Right(2).Top(-2).FontSize(9.5).Bold().
-							TextColor(ui.RGB(255, 255, 255)).Padding(0, 4).Radius(999).Background(p.Danger).SingleLine()
+						// TODO(mygo 1.0): .Background(p.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(badge).Style(s.Position(s.Absolute), s.Right(2), s.Top(-2), s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(s.RGB(255, 255, 255)), s.Padding(0, 4), s.Radius(999), s.Background(p.Danger), s.SingleLine(true))
 					}
 				})
-				ui.Text(c, tab.label).FontSize(11).FontWeight(chooseWeight(active, 600, 500)).
-					TextColor(fg).SingleLine()
+				// TODO(mygo 1.0): .FontWeight(chooseWeight(active, 600, 500)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(tab.label).Style(s.FontSize(11), s.FontWeight(s.Weight(chooseWeight(active, 600, 500))), s.TextColor(fg), s.SingleLine(true))
 			})
-			if btn.Clicked() {
+			// TODO(mygo 1.0): this handler changes st.MobileIdentityEditing, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			btn.OnClick(func() {
 				if tab.page == store.PageIdentities {
 					st.MobileIdentityEditing = false
 				}
 				st.Navigate(tab.page)
-			}
+			})
 		}
 	})
 }
 
 // MobileOverlays renders bottom sheets used exclusively in PhoneMode (server switcher,
 // network diagnostics, quick audio controls, and contextual inspector).
-func MobileOverlays(c *ui.Context, st *store.AppStore) {
+func MobileOverlays(st *store.AppStore) {
 	if !st.PhoneMode {
 		return
 	}
@@ -262,47 +291,47 @@ func MobileOverlays(c *ui.Context, st *store.AppStore) {
 	bg := p.Surface
 
 	// 1. Server session tabs switcher sheet
-	mobileSheet(c, &st.MobileSessionSheetOpen, mobile.SheetOptions{
+	mobileSheet(&st.MobileSessionSheetOpen, mobile.SheetOptions{
 		Detents:    []float32{0.5, 0.78},
 		Background: &bg,
 		Label:      "服务器会话",
 	}, func() {
-		renderMobileSessionSheetBody(c, st, p)
+		renderMobileSessionSheetBody(st, p)
 	})
 
 	// 2. Network diagnostics sheet (replaces desktop anchored popover)
-	mobileSheet(c, &st.NetPopoverOpen, mobile.SheetOptions{
+	mobileSheet(&st.NetPopoverOpen, mobile.SheetOptions{
 		Detents:    []float32{0.6, 0.88},
 		Background: &bg,
 		Label:      "连接状态",
 	}, func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(8, 16, 16, 16).Children(func() {
-			NetworkStatusContent(c, st)
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 16, 16, 16)).Children(func() {
+			NetworkStatusContent(st)
 		})
 	})
 
 	// 3. Quick audio controls sheet (replaces desktop anchored popover)
-	mobileSheet(c, &st.QuickAudioPopoverOpen, mobile.SheetOptions{
+	mobileSheet(&st.QuickAudioPopoverOpen, mobile.SheetOptions{
 		Detents:    []float32{0.58, 0.82},
 		Background: &bg,
 		Label:      "快捷音频控制",
 	}, func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(8, 16, 16, 16).Children(func() {
-			QuickAudioContent(c, st, p)
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 16, 16, 16)).Children(func() {
+			QuickAudioContent(st, p)
 		})
 	})
 
 	// 4. Mobile call audio output route picker sheet
-	MobileAudioRouteSheet(c, st)
+	MobileAudioRouteSheet(st)
 
 	// 5. Contextual Inspector bottom sheet (only when viewing a session in workspace)
 	if st.ActivePage == store.PageWorkspace && (st.IsSessionActive() || st.HasSelectedSession()) {
-		mobileSheet(c, &st.MobileInspectorOpen, mobile.SheetOptions{
+		mobileSheet(&st.MobileInspectorOpen, mobile.SheetOptions{
 			Detents:    []float32{0.68, 0.92},
 			Background: &bg,
 			Label:      "详情",
 		}, func() {
-			InspectorPane(c, st)
+			InspectorPane(st)
 		})
 	}
 }
@@ -317,7 +346,9 @@ type mobileSheetPulseState struct {
 // mobileSheet wraps mobile.Sheet and schedules the follow-up animation frames
 // needed in mygo v0.11.1 after open/close transitions so the sheet spring starts
 // immediately even when the rest of the view is idle.
-func mobileSheet(c *ui.Context, open *bool, opts mobile.SheetOptions, content func()) {
+func mobileSheet(open *bool, opts mobile.SheetOptions, content func()) {
+	c := ui.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	ps := ui.Local(c.Root(), mobileSheetPulseKey{open}, func() mobileSheetPulseState {
 		return mobileSheetPulseState{}
 	})
@@ -325,27 +356,32 @@ func mobileSheet(c *ui.Context, open *bool, opts mobile.SheetOptions, content fu
 		ps.lastOpen = *open
 		ps.pulses = 2
 	}
-	mobile.Sheet(c, open, opts, content)
+	mobile.Sheet(open, opts, content)
 	if ps.pulses > 0 {
 		ps.pulses--
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 }
 
-func renderMobileSessionSheetBody(c *ui.Context, st *store.AppStore, p *theme.Palette) {
+func renderMobileSessionSheetBody(st *store.AppStore, p *theme.Palette) {
 	tabs := st.SessionTabs()
-	ui.Column(c).Grow(1).MinHeight(0).Padding(8, 16, 16, 16).Gap(12).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "服务器会话").FontSize(16).Bold().TextColor(p.Text).Grow(1)
-			if ui.Button(c, "关闭").Height(28).Clicked() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 16, 16, 16), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("服务器会话").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
+			ui.Button("关闭").Style(s.Height(28)).OnClick(func() {
 				st.MobileSessionSheetOpen = false
-			}
+			})
 		})
 
-		ui.Scroll(c).Grow(1).MinHeight(0).Gap(8).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(tabs) == 0 {
-				ui.Text(c, "当前没有活跃或保留的服务器会话").FontSize(13).TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("当前没有活跃或保留的服务器会话").Style(s.FontSize(13), s.TextColor(p.TextMuted))
 			}
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, tab := range tabs {
 				isSelected := st.ActiveSessionID == tab.SessionID
 				isConnected := tab.State == service.ConnectionStateConnected
@@ -366,80 +402,93 @@ func renderMobileSessionSheetBody(c *ui.Context, st *store.AppStore, p *theme.Pa
 					statusText = "连接中"
 				}
 
-				card := ui.Row(c.Key("mob-sess-"+tab.SessionID)).Padding(12).Gap(10).Radius(10).
-					AlignItems(ui.Center).Background(p.Elevated).Border(1, p.BorderSubtle)
+				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				card := ui.Row().Key("mob-sess-"+tab.SessionID).Style(s.Padding(12), s.Gap(10), s.Radius(10), s.Align(s.Center), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle))
 				if isSelected {
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 					card.Border(1.5, p.Accent)
 				}
 				card.Children(func() {
-					selArea := ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+					selArea := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer))
 					selArea.Children(func() {
-						ui.Box(c).Size(9, 9).Radius(5).Background(dotColor).Shrink(0)
-						ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-							ui.Text(c, tab.DisplayTitle()).FontSize(14).Bold().TextColor(p.Text).SingleLine()
-							ui.Text(c, statusText).FontSize(12).TextColor(p.TextMuted).SingleLine()
+						// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(s.Width(9), s.Height(9), s.Radius(5), s.Background(dotColor), s.NoShrink(true))
+						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(tab.DisplayTitle()).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Text), s.SingleLine(true))
+							// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(statusText).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.SingleLine(true))
 						})
 					})
-					if selArea.Clicked() {
+					selArea.OnClick(func() {
 						st.SelectSessionTab(tab.SessionID)
 						st.MobileSessionSheetOpen = false
-					}
+					})
 
 					if !isConnected && !isConnecting && !isReconnecting {
-						if ui.Button(c, "重连").Height(30).Clicked() {
+						ui.Button("重连").Style(s.Height(30)).OnClick(func() {
 							st.ReconnectSessionTab(tab.SessionID)
 							st.MobileSessionSheetOpen = false
-						}
+						})
 					}
 					closeLbl := "关闭"
 					if isConnected || isConnecting || isReconnecting {
 						closeLbl = "断开"
 					}
-					if ui.Button(c, closeLbl).Height(30).Clicked() {
+					ui.Button(closeLbl).Style(s.Height(30)).OnClick(func() {
 						st.CloseSessionTab(tab.SessionID)
 						if len(st.SessionTabs()) == 0 {
 							st.MobileSessionSheetOpen = false
 						}
-					}
+					})
 				})
 			}
 		})
 
-		if ui.PrimaryButton(c, "快速连接新服务器").WidthPercent(100).Height(38).Clicked() {
+		// TODO(mygo 1.0): this handler changes st.MobileSessionSheetOpen, st.QuickConnectModalOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.PrimaryButton("快速连接新服务器").Style(s.Width(s.Percent(100)), s.Height(38)).OnClick(func() {
 			st.MobileSessionSheetOpen = false
 			st.QuickConnectModalOpen = true
-		}
+		})
 	})
 }
 
-func mobileBackButton(c *ui.Context, p *theme.Palette, label string, onClick func()) {
-	btn := ui.ButtonBase(c.Key("mob-back")).Size(36, 36).Radius(8).Center().
-		Cursor(ui.CursorPointer).Label(label)
+func mobileBackButton(p *theme.Palette, label string, onClick func()) {
+	btn := ui.ButtonBase().Key("mob-back").Style(s.Width(36), s.Height(36), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(label)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if btn.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(p.Hover)
 	}
 	btn.Children(func() {
-		ui.Icon(c, theme.IconChevronL).Size(18, 18).TextColor(p.Text)
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(theme.IconChevronL).Style(s.Width(18), s.Height(18), s.TextColor(p.Text))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
 }
 
-func mobileIconButton(c *ui.Context, p *theme.Palette, key string, icon *ui.SVG, label string, active bool, onClick func()) {
-	btn := ui.ButtonBase(c.Key(key)).Size(34, 34).Radius(8).Center().Shrink(0).
-		Cursor(ui.CursorPointer).Label(label)
+func mobileIconButton(p *theme.Palette, key string, icon *ui.SVG, label string, active bool, onClick func()) {
+	btn := ui.ButtonBase().Key(key).Style(s.Width(34), s.Height(34), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).Label(label)
 	fg := p.TextSecondary
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if active {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(p.AccentSoft)
 		fg = p.Accent
 	} else if btn.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(p.Hover)
 		fg = p.Text
 	}
 	btn.Children(func() {
-		ui.Icon(c, icon).Size(16, 16).TextColor(fg)
+		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(icon).Style(s.Width(16), s.Height(16), s.TextColor(fg))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}

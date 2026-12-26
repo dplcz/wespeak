@@ -70,8 +70,8 @@ func TestAppViewDesktopDragMovesClientAndKeepsInspectorButtons(t *testing.T) {
 		t.Fatal("missing target channel")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		AppView(c, st)
+	tester := ui.NewTester(func() {
+		AppView(st)
 	}, 1280, 760)
 	tester.Frame()
 

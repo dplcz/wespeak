@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/components"
@@ -17,16 +18,20 @@ const (
 )
 
 // AppView is the root view callback rendered by mygo on every UI frame.
-func AppView(c *ui.Context, st *store.AppStore) {
+func AppView(st *store.AppStore) {
 	// 1. Apply Calm Studio Dark/Light theme and responsive breakpoints
+	c := ui.Current()
 	p := st.PaletteTokens()
 	c.SetTheme(p.UI)
 	c.SetMenuPresentation(ui.PopoverMenus)
 
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	w, _ := c.Size()
 	st.PhoneMode = runtime.GOOS == "android" || (w > 0 && w < phoneBreakpoint)
 	st.CompactMode = w > 0 && w < compactBreakpoint
+	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 	st.WindowActive = c.WindowActive()
+	// TODO(mygo 1.0): c.WindowHidden() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 	st.SetWindowVisible(!c.WindowHidden())
 
 	// 2. Drain any queued toasts from background events/actions
@@ -48,61 +53,67 @@ func AppView(c *ui.Context, st *store.AppStore) {
 	// Sample holds before shortcut recording can consume a key and clear its mode.
 	st.Typing = c.FocusTakesText()
 	if runtime.GOOS != "android" {
-		pollFocusedHoldKeys(c, st)
+		pollFocusedHoldKeys(st)
 	}
-	handleWindowKeys(c, st)
+	handleWindowKeys(st)
 
 	// 4. Compose responsive shell:
 	//    - Phone (< 640dp): MobileTopBar + Full-Width Active Page + MobileBottomNav + Mobile Bottom Sheets
 	//    - Tablet / Desktop (>= 640dp): L0 TitleBar + (L1 NavRail | L2 Active Page)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.PhoneMode {
-		ui.Column(c).Fill().Background(p.Base).Children(func() {
-			components.MobileTopBar(c, st)
-			ui.Box(c).Grow(1).MinHeight(0).MinWidth(0).Fill().Children(func() {
-				renderActivePage(c, st)
+		// TODO(mygo 1.0): .Background(p.Base) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Base)).Children(func() {
+			components.MobileTopBar(st)
+			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				renderActivePage(st)
 			})
-			components.MobileBottomNav(c, st)
+			components.MobileBottomNav(st)
 		})
-		components.MobileOverlays(c, st)
+		components.MobileOverlays(st)
 	} else {
-		ui.Column(c).Fill().Background(p.Base).Children(func() {
-			components.TitleBar(c, st)
-			ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-				components.NavRail(c, st)
-				ui.Box(c).Grow(1).MinWidth(0).Fill().Children(func() {
-					renderActivePage(c, st)
+		// TODO(mygo 1.0): .Background(p.Base) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Base)).Children(func() {
+			components.TitleBar(st)
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+				components.NavRail(st)
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					renderActivePage(st)
 				})
 			})
 		})
 	}
 
 	// 5. L3 Modals, Alerts, and Quick Command Palette
-	components.Modals(c, st)
-	components.CommandPalette(c, st)
+	components.Modals(st)
+	components.CommandPalette(st)
 }
 
-func renderActivePage(c *ui.Context, st *store.AppStore) {
+func renderActivePage(st *store.AppStore) {
 	switch st.ActivePage {
 	case store.PageBookmarks:
-		BookmarksView(c, st)
+		BookmarksView(st)
 	case store.PageIdentities:
-		IdentitiesView(c, st)
+		IdentitiesView(st)
 	case store.PageAudio:
-		AudioView(c, st)
+		AudioView(st)
 	case store.PageSettings:
-		SettingsView(c, st)
+		SettingsView(st)
 	default:
-		WorkspaceView(c, st)
+		WorkspaceView(st)
 	}
 }
 
-func handleWindowKeys(c *ui.Context, st *store.AppStore) {
+func handleWindowKeys(st *store.AppStore) {
 	// While recording, leave even application shortcuts to the recording button.
+	c := ui.Current()
 	if kind := st.RecordingHotkey; runtime.GOOS != "android" && kind != "" {
 		visible := st.ActivePage == store.PageSettings
 		if st.ActivePage == store.PageAudio {
 			visible = kind == "whisper" || (kind == "ptt" && !st.PhoneMode && st.Voice.CaptureMode == service.CaptureModePTT)
 		}
+		// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
+		// TODO(mygo 1.0): c.WindowHidden() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 		if !visible || !c.WindowActive() || c.WindowHidden() {
 			st.CancelHotkeyRecording()
 		}
@@ -112,6 +123,7 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 	// Phone back navigation (Android Back / Escape):
 	// close overlays -> exit secondary page -> return to call tab -> leave unhandled so Android calls moveTaskToBack(true).
 	if st.PhoneMode {
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		backPressed := c.Shortcut(0, ui.KeyBack) || (!c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape))
 		if backPressed && handlePhoneBack(st) {
 			return
@@ -123,12 +135,15 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 	}
 
 	// Ctrl+K / Cmd+K opens quick command palette
+	// TODO(mygo 1.0):  (left as it is: the if has an init, an else, or leaves the function)
+	// TODO(mygo 1.0): c.Shortcut(mods, key) is gone: use ui.Shortcut(mods, key, func() { … })
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		st.Palette.Open = !st.Palette.Open
 		return
 	}
 
 	// Ctrl+1..5 switches L1 pages
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !c.FocusTakesText() {
 		pages := []store.Page{
 			store.PageWorkspace,
@@ -138,6 +153,8 @@ func handleWindowKeys(c *ui.Context, st *store.AppStore) {
 			store.PageSettings,
 		}
 		for i, pg := range pages {
+			// TODO(mygo 1.0):  (left as it is: the if has an init, an else, or leaves the function)
+			// TODO(mygo 1.0): c.Shortcut(mods, key) is gone: use ui.Shortcut(mods, key, func() { … })
 			if c.Shortcut(ui.Cmd, ui.Key1+ui.Key(i)) {
 				st.Navigate(pg)
 				return

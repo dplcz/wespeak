@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -37,7 +38,7 @@ func UnsavedPulseAlpha(now time.Time) float32 {
 }
 
 // UnsavedBorderColor returns the active border color for an edit container or card.
-func UnsavedBorderColor(p *theme.Palette, dirty bool, now time.Time) ui.Color {
+func UnsavedBorderColor(p *theme.Palette, dirty bool, now time.Time) s.Color {
 	if !dirty {
 		return p.Border
 	}
@@ -47,11 +48,14 @@ func UnsavedBorderColor(p *theme.Palette, dirty bool, now time.Time) ui.Color {
 
 // ApplyUnsavedBorder highlights el with a pulsing amber border when dirty and restores p.Border when clean.
 func ApplyUnsavedBorder(el ui.Element, p *theme.Palette, dirty bool, now time.Time) ui.Element {
+	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 	return el.Border(1, UnsavedBorderColor(p, dirty, now))
 }
 
-func resolveSavedBannerVisible(c *ui.Context, st *store.AppStore, formKey string, dirty bool) (showSaved bool, remaining time.Duration) {
+func resolveSavedBannerVisible(st *store.AppStore, formKey string, dirty bool) (showSaved bool, remaining time.Duration) {
+	c := ui.Current()
 	seq, active, resetGen, _ := st.FormSavedState(formKey)
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	local := ui.Local(c.Root(), unsavedLocalKey{formKey}, func() unsavedLocalState {
 		return unsavedLocalState{}
 	})
@@ -86,49 +90,55 @@ func resolveSavedBannerVisible(c *ui.Context, st *store.AppStore, formKey string
 // UnsavedStatusPill renders a reusable pulsing amber "未保存修改" pill while dirty,
 // or a brief green "已保存" confirmation pill immediately after a successful save.
 // It returns true when either indicator is visible.
-func UnsavedStatusPill(c *ui.Context, st *store.AppStore, formKey string, dirty bool) bool {
+func UnsavedStatusPill(st *store.AppStore, formKey string, dirty bool) bool {
+	c := ui.Current()
 	p := st.PaletteTokens()
 	if dirty {
-		_, _ = resolveSavedBannerVisible(c, st, formKey, true)
+		_, _ = resolveSavedBannerVisible(st, formKey, true)
 		alpha := UnsavedPulseAlpha(c.Now())
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(unsavedPulseStep)
-		ui.Row(c.Key("unsaved-pill-"+formKey)).Padding(3, 9).Gap(5).Radius(999).
-			AlignItems(ui.Center).Shrink(0).
-			Background(p.WhisperSoft).
-			Border(1, p.Whisper.Alpha(0.35+0.40*alpha)).
+		// TODO(mygo 1.0): .Background(p.WhisperSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.Whisper.Alpha(0.35 + 0.40*alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Key("unsaved-pill-"+formKey).Style(s.Padding(3, 9), s.Gap(5), s.Radius(999), s.Align(s.Center), s.NoShrink(true), s.Background(p.WhisperSoft), s.BorderWidth(1), s.BorderColor(p.Whisper.Alpha(0.35+0.40*alpha))).
 			Children(func() {
-				ui.Box(c).Size(7, 7).Radius(4).Background(p.Whisper.Alpha(alpha)).Shrink(0)
-				ui.Text(c, "未保存修改").FontSize(11.5).FontWeight(600).TextColor(p.Whisper).SingleLine()
+				// TODO(mygo 1.0): .Background(p.Whisper.Alpha(alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(p.Whisper.Alpha(alpha)), s.NoShrink(true))
+				// TODO(mygo 1.0): .TextColor(p.Whisper) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("未保存修改").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Whisper), s.SingleLine(true))
 			})
 		return true
 	}
 
-	showSaved, remaining := resolveSavedBannerVisible(c, st, formKey, false)
+	showSaved, remaining := resolveSavedBannerVisible(st, formKey, false)
 	if !showSaved {
 		return false
 	}
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(min(remaining, 250*time.Millisecond))
-	ui.Row(c.Key("saved-pill-"+formKey)).Padding(3, 9).Gap(4).Radius(999).
-		AlignItems(ui.Center).Shrink(0).
-		Background(p.TalkingSoft).
-		Border(1, p.Talking.Alpha(0.45)).
+	// TODO(mygo 1.0): .Background(p.TalkingSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Talking.Alpha(0.45)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("saved-pill-"+formKey).Style(s.Padding(3, 9), s.Gap(4), s.Radius(999), s.Align(s.Center), s.NoShrink(true), s.Background(p.TalkingSoft), s.BorderWidth(1), s.BorderColor(p.Talking.Alpha(0.45))).
 		Children(func() {
-			ui.Icon(c, theme.IconCheck).Size(12, 12).TextColor(p.Talking).Shrink(0)
-			ui.Text(c, "已保存").FontSize(11.5).FontWeight(600).TextColor(p.Talking).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.Talking) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(theme.IconCheck).Style(s.Width(12), s.Height(12), s.TextColor(p.Talking), s.NoShrink(true))
+			// TODO(mygo 1.0): .TextColor(p.Talking) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("已保存").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Talking), s.SingleLine(true))
 		})
 	return true
 }
 
 // UnsavedAccentBar renders a fixed-height 2px strip so dirty/saved feedback never shifts modal layout.
-func UnsavedAccentBar(c *ui.Context, st *store.AppStore, formKey string, dirty bool) {
+func UnsavedAccentBar(st *store.AppStore, formKey string, dirty bool) {
+	c := ui.Current()
 	p := st.PaletteTokens()
-	col := ui.Transparent
+	col := s.Transparent
 	if dirty {
-		_, _ = resolveSavedBannerVisible(c, st, formKey, true)
+		_, _ = resolveSavedBannerVisible(st, formKey, true)
 		alpha := UnsavedPulseAlpha(c.Now())
 		col = p.Whisper.Alpha(0.30 + 0.55*alpha)
-	} else if showSaved, _ := resolveSavedBannerVisible(c, st, formKey, false); showSaved {
+	} else if showSaved, _ := resolveSavedBannerVisible(st, formKey, false); showSaved {
 		col = p.Talking.Alpha(0.55)
 	}
-	ui.Box(c.Key("unsaved-bar-" + formKey)).Height(2).WidthPercent(100).Radius(1).Background(col)
+	ui.Box().Key("unsaved-bar-"+formKey).Style(s.Height(2), s.Width(s.Percent(100)), s.Radius(1), s.Background(col))
 }

@@ -44,10 +44,11 @@ func TestUnsavedStatusPillLifecycle(t *testing.T) {
 	dirty := false
 	formKey := "test-pill"
 
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		ui.Row(c).Children(func() {
-			UnsavedStatusPill(c, st, formKey, dirty)
+		ui.Row().Children(func() {
+			UnsavedStatusPill(st, formKey, dirty)
 		})
 	}, 320, 100)
 
@@ -146,9 +147,10 @@ func drainNext(t *testing.T, posted chan func()) {
 
 func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 	srv, st, posted := newConnectedUnsavedTestStore(t)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		serverEditModal(c, st)
+		serverEditModal(st)
 	}, 900, 700)
 
 	st.OpenServerEditModal()
@@ -215,9 +217,10 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 	srv, st, posted := newConnectedUnsavedTestStore(t)
 	ch := st.Session().ChannelsByID[1]
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		channelEditorModal(c, st)
+		channelEditorModal(st)
 	}, 900, 700)
 
 	st.OpenEditChannelModal(ch)
@@ -304,9 +307,10 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 
 func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 	_, st, posted := newConnectedUnsavedTestStore(t)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		bookmarkModal(c, st)
+		bookmarkModal(st)
 	}, 900, 700)
 
 	st.OpenNewBookmarkModal()
@@ -372,9 +376,10 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 
 func TestProfileModalUnsavedAndStayOpen(t *testing.T) {
 	srv, st, posted := newConnectedUnsavedTestStore(t)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		profileModal(c, st)
+		profileModal(st)
 	}, 900, 700)
 
 	st.OpenProfileModal()

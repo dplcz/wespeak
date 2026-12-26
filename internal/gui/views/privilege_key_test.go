@@ -12,7 +12,7 @@ import (
 func TestPrivilegeKeyDismissalClearsInput(t *testing.T) {
 	for _, width := range []int{360, 1280} {
 		st := newMobileTestStore(t, true)
-		tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, width, 780)
+		tester := ui.NewTester(func() { AppView(st) }, width, 780)
 		tester.Frame()
 		st.OpenPrivilegeKeyModal("", true)
 		tester.Frame()

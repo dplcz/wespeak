@@ -41,7 +41,7 @@ func TestProfileCommanderRoundTrip(t *testing.T) {
 	}
 	posted := make(chan func(), 4)
 	st.Dispatch = func(fn func()) { posted <- fn }
-	view := ui.NewTester(func(c *ui.Context) { c.SetTheme(st.PaletteTokens().UI); profileModal(c, st) }, 360, 680)
+	view := ui.NewTester(func() { c := ui.Current(); c.SetTheme(st.PaletteTokens().UI); profileModal(st) }, 360, 680)
 	for _, want := range []bool{true, false} {
 		sess.ClientsByID[conn.OwnClientID] = read()
 		st.OpenProfileModal()
@@ -84,8 +84,8 @@ func TestRecordingAndCommanderFlags(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
 	for _, details := range []bool{false, true} {
 		var cl service.ClientDTO
-		view := ui.NewTester(func(c *ui.Context) {
-			ui.Row(c).Children(func() { clientFlags(c, st.PaletteTokens(), cl, details) })
+		view := ui.NewTester(func() {
+			ui.Row().Children(func() { clientFlags(st.PaletteTokens(), cl, details) })
 		}, 320, 180)
 		for _, state := range []int{0, 1, 2, 3, 0} {
 			cl.IsRecording, cl.IsChannelCommander = state&1 != 0, state&2 != 0

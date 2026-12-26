@@ -16,8 +16,10 @@ import (
 // retained, and Enter/Space cannot activate the button and cancel recording.
 // Use a separate widget ID: the next Enter press after recording must not
 // click the newly assigned shortcut button and restart recording.
-func hotkeyRecorder(c *ui.Context, st *store.AppStore, kind, label string) ui.Element {
-	button := ui.PrimaryButton(c.Key("recording-"+kind), label)
+func hotkeyRecorder(st *store.AppStore, kind, label string) ui.Element {
+	button := ui.PrimaryButton(label).Key("recording-" + kind)
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
+	// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 	return button.Focus().HandleInput(func(ev ui.InputEvent) bool {
 		if st.RecordingHotkey != kind || ev.Kind != ui.InputKeyDown {
 			return false
@@ -77,7 +79,8 @@ func globalHotkey(key ui.Key, mods ui.Modifiers) string {
 	return strings.Join(append(parts, name), "+")
 }
 
-func pollFocusedHoldKeys(c *ui.Context, st *store.AppStore) {
+func pollFocusedHoldKeys(st *store.AppStore) {
+	c := ui.Current()
 	if st.WaitForKeyRelease && st.RecordingHotkey == "" && len(c.KeysDown()) == 0 {
 		st.WaitForKeyRelease = false
 	}

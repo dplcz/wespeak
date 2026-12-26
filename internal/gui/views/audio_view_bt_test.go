@@ -33,8 +33,8 @@ func TestAudioViewBluetoothCardHeadlessRender(t *testing.T) {
 	render := func(expand bool) {
 		t.Helper()
 		const height = 900
-		tester := ui.NewTester(func(c *ui.Context) {
-			AudioView(c, st)
+		tester := ui.NewTester(func() {
+			AudioView(st)
 		}, 1024, height)
 		tester.Frame()
 		if expand {
