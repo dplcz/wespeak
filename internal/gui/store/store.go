@@ -148,6 +148,7 @@ type SessionState struct {
 	ConnectReq           *service.ConnectReq
 	OwnClientID          uint16
 	OwnChannelID         uint64
+	ChannelPasswords     map[uint64]string // in-memory only for manual reconnect; never persisted
 	JoiningChannelID     uint64
 	PrivilegeKeyPrompted bool
 	LastHostMessageMode  string
@@ -796,16 +797,24 @@ func (s *AppStore) IsSessionClosed(sessionID string) bool {
 }
 
 // Stop operations tied to one connection, including before reusing a retained tab.
-func (s *AppStore) resetSessionOperations(sessionID string) {
+// When preserveVisualCache is true (disconnect or tab-ID adoption), loaded avatars and
+// custom icons remain visible while in-flight transfers are canceled.
+func (s *AppStore) resetSessionOperations(sessionID string, preserveVisualCache bool) {
 	if m := s.ClientDBModal; m != nil && m.SessionID == sessionID {
 		s.CloseClientDBModal()
 	}
 	s.resetPrivilegeKeySession(sessionID)
 	if sess := s.Sessions[sessionID]; sess != nil {
-		sess.clearAvatars()
+		if preserveVisualCache {
+			sess.cancelAvatarDownloads()
+			sess.cancelIconDownloads()
+		} else {
+			sess.clearAvatars()
+			sess.clearIcons()
+			sess.ChannelPasswords = nil
+		}
 		sess.Inbox = nil
 		sess.offlineCount = offlineCount{}
-		sess.clearIcons()
 		sess.clearRemoteImages()
 		sess.clearHostMedia()
 	}
@@ -818,7 +827,18 @@ func (s *AppStore) markSessionClosed(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	s.resetSessionOperations(sessionID)
+	s.resetSessionOperations(sessionID, false)
+	if s.ClosedSessions == nil {
+		s.ClosedSessions = make(map[string]bool)
+	}
+	s.ClosedSessions[sessionID] = true
+}
+
+func (s *AppStore) markSessionClosedPreservingCache(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.resetSessionOperations(sessionID, true)
 	if s.ClosedSessions == nil {
 		s.ClosedSessions = make(map[string]bool)
 	}
@@ -949,7 +969,7 @@ func (s *AppStore) markSessionDisconnected(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	s.resetSessionOperations(sessionID)
+	s.resetSessionOperations(sessionID, true)
 	sess, ok := s.Sessions[sessionID]
 	if !ok || sess == nil {
 		return
@@ -976,6 +996,7 @@ func (s *AppStore) removeSessionTab(sessionID string) {
 		sess.clearIcons()
 		sess.clearRemoteImages()
 		sess.clearHostMedia()
+		sess.ChannelPasswords = nil
 	}
 	delete(s.Sessions, sessionID)
 	s.SessionOrder = slices.DeleteFunc(s.SessionOrder, func(id string) bool {
@@ -987,7 +1008,7 @@ func (s *AppStore) replaceSessionTabID(oldID, newID string) {
 	if oldID == "" || newID == "" || oldID == newID {
 		return
 	}
-	s.markSessionClosed(oldID)
+	s.markSessionClosedPreservingCache(oldID)
 	oldIdx := slices.Index(s.SessionOrder, oldID)
 	if oldIdx < 0 {
 		delete(s.Sessions, oldID)

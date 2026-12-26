@@ -32,6 +32,14 @@ func TestHotkeyRecording(t *testing.T) {
 	view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 2200)
 	view.SetWindowActive(true)
 	view.Frame()
+	if err := view.Click("快捷键"); err != nil {
+		t.Fatalf("expand 快捷键: %v", err)
+	}
+	advanceFrames(view, 300*time.Millisecond)
+	if err := view.Click("全局快捷切换"); err != nil {
+		t.Fatalf("expand 全局快捷切换: %v", err)
+	}
+	advanceFrames(view, 300*time.Millisecond)
 	begin := func(t *testing.T, label, action string) {
 		t.Helper()
 		if err := view.Click(label); err != nil {
@@ -168,6 +176,14 @@ func TestStandaloneGlobalHotkeys(t *testing.T) {
 			view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 2200)
 			view.SetWindowActive(true)
 			view.Frame()
+			if err := view.Click("快捷键"); err != nil {
+				t.Fatalf("expand 快捷键: %v", err)
+			}
+			advanceFrames(view, 300*time.Millisecond)
+			if err := view.Click("全局快捷切换"); err != nil {
+				t.Fatalf("expand 全局快捷切换: %v", err)
+			}
+			advanceFrames(view, 300*time.Millisecond)
 			label := map[string]string{"show": "F1", "away": "F2", "mute": "F3", "deafen": "F4"}[tc.kind]
 			if err := view.Click(label); err != nil {
 				t.Fatal(err)

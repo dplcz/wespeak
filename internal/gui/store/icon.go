@@ -22,10 +22,11 @@ const (
 	builtinIconMaxID = 1000
 )
 
-// All cache mutations run on the UI thread. A reconnect gets an entirely new cache.
+// All cache mutations run on the UI thread. Loaded bitmaps survive disconnects until tab close.
 type iconCache struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
+	gen     uint64
 	entries map[uint32]iconEntry
 	loading map[uint32]bool
 }
@@ -41,6 +42,22 @@ func (sess *SessionState) iconCache() *iconCache {
 		}
 	}
 	return sess.icons
+}
+
+func (sess *SessionState) cancelIconDownloads() {
+	cache := sess.icons
+	if cache == nil {
+		return
+	}
+	cache.cancel()
+	cache.ctx, cache.cancel = context.WithCancel(context.Background())
+	cache.gen++
+	clear(cache.loading)
+	for id, v := range cache.entries {
+		if v.bitmap == nil {
+			delete(cache.entries, id)
+		}
+	}
 }
 
 func (sess *SessionState) clearIcons() {
@@ -70,21 +87,29 @@ func (cache *iconCache) put(id uint32, bitmap *ui.Bitmap) {
 
 // IconBitmap lazily downloads and caches custom TS3 icons (/icon_<id>).
 // Built-in icon IDs (<= 1000), loading entries, and failures return nil so callers fall back cleanly.
+// When disconnected, already-loaded bitmaps remain visible without starting new network transfers.
 func (s *AppStore) IconBitmap(iconID uint32) *ui.Bitmap {
-	if iconID == 0 || iconID <= builtinIconMaxID || !s.IsConnected() || s.App == nil {
+	if iconID == 0 || iconID <= builtinIconMaxID || s.App == nil {
 		return nil
 	}
 	sess := s.Session()
-	cache := sess.iconCache()
-	if v, found := cache.entries[iconID]; found && (v.bitmap != nil || time.Now().Before(v.retryAt)) {
-		v.lastUsed = time.Now()
-		cache.entries[iconID] = v
-		return v.bitmap
+	if cache := sess.icons; cache != nil {
+		if v, found := cache.entries[iconID]; found && (v.bitmap != nil || (s.IsConnected() && time.Now().Before(v.retryAt))) {
+			v.lastUsed = time.Now()
+			cache.entries[iconID] = v
+			return v.bitmap
+		}
 	}
+	if !s.IsConnected() {
+		return nil
+	}
+	cache := sess.iconCache()
 	if cache.loading[iconID] || len(cache.loading) >= maxConcurrentIcons {
 		return nil
 	}
 	cache.loading[iconID] = true
+	reqCtx := cache.ctx
+	gen := cache.gen
 	configDir := s.cacheConfigDir()
 	diskKey, hasDiskKey := iconDiskKey(sess.Server.UID, iconID)
 	req := service.GetIconReq{SessionID: sess.SessionID, IconID: iconID}
@@ -102,27 +127,30 @@ func (s *AppStore) IconBitmap(iconID uint32) *ui.Bitmap {
 			}
 		}
 		if bitmap == nil {
-			if cache.ctx.Err() != nil {
+			if reqCtx.Err() != nil {
 				s.DispatchUI(func() {
-					delete(cache.loading, iconID)
+					if sess.icons == cache && cache.gen == gen {
+						delete(cache.loading, iconID)
+					}
 				})
 				return
 			}
-			ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
+			ctx, cancel := context.WithTimeout(reqCtx, 12*time.Second)
 			icon, err := s.App.Connection.GetIcon(ctx, req)
 			cancel()
 			if err == nil {
 				bitmap, _ = ui.DecodeBitmap(icon.PNG)
-				if bitmap != nil && dc != nil && cache.ctx.Err() == nil {
+				if bitmap != nil && dc != nil && reqCtx.Err() == nil {
 					_ = dc.put(diskKey, icon.PNG)
 				}
 			}
 		}
 		s.DispatchUI(func() {
-			delete(cache.loading, iconID)
-			if sess.icons == cache {
-				cache.put(iconID, bitmap)
+			if sess.icons != cache || cache.gen != gen {
+				return
 			}
+			delete(cache.loading, iconID)
+			cache.put(iconID, bitmap)
 		})
 	}()
 	return nil

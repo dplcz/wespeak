@@ -553,6 +553,10 @@ func TestSettingsDiagnosticsCardRendersWithinPhoneWidth(t *testing.T) {
 	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 2200)
 	tester.Frame()
 	assertWithinWidth(t, tester, "诊断日志", 360)
+	if err := tester.Click("诊断日志"); err != nil {
+		t.Fatalf("expand diagnostics section: %v", err)
+	}
+	advanceFrames(tester, 300*time.Millisecond)
 	assertWithinWidth(t, tester, "导出日志 (.log)", 360)
 	assertWithinWidth(t, tester, "清空日志", 360)
 

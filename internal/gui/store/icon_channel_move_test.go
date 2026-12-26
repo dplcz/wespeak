@@ -123,12 +123,31 @@ func TestIconBitmapCachingAndBuiltinSkip(t *testing.T) {
 		t.Fatal("expected failed icon fetch to cache negative retry backoff")
 	}
 
-	// Resetting session clears cached icons.
+	// Disconnect reset preserves loaded icons while dropping failed backoff entries.
 	uiMu.Lock()
-	st.resetSessionOperations(resp.SessionID)
+	sess.State = service.ConnectionStateDisconnected
+	st.resetSessionOperations(resp.SessionID, true)
+	if sess.icons == nil || len(sess.icons.loading) != 0 {
+		uiMu.Unlock()
+		t.Fatal("expected icon cache retained with zero in-flight transfers on disconnect")
+	}
+	if _, hasFailed := sess.icons.entries[missingID]; hasFailed {
+		uiMu.Unlock()
+		t.Fatal("expected failed icon backoff entry pruned on disconnect")
+	}
+	if st.IconBitmap(customID) == nil {
+		uiMu.Unlock()
+		t.Fatal("expected loaded icon to stay visible while disconnected")
+	}
+	if st.IconBitmap(missingID) != nil || len(sess.icons.loading) != 0 {
+		uiMu.Unlock()
+		t.Fatal("expected disconnected icon lookup not to start network transfer")
+	}
+	// Closing session clears cached icons completely.
+	st.resetSessionOperations(resp.SessionID, false)
 	if sess.icons != nil {
 		uiMu.Unlock()
-		t.Fatal("expected icon cache to be cleared on session reset")
+		t.Fatal("expected icon cache to be cleared on session close")
 	}
 	uiMu.Unlock()
 }

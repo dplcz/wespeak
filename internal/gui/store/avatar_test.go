@@ -126,9 +126,33 @@ func TestAvatarChooseConfirmAndDownload(t *testing.T) {
 	if st.ClientAvatar(me.ID, me.UID) != nil || len(sess.avatars.loading) != 0 {
 		t.Fatal("retrying a failed lookup every frame")
 	}
+	// Disconnect keeps already-loaded avatar bitmaps visible while canceling transfers
+	// and dropping failed backoff entries.
 	st.markSessionDisconnected(resp.SessionID)
-	if sess.avatars != nil || st.ProfileModal.Open {
-		t.Fatal("retained avatar state after disconnect")
+	if st.ProfileModal.Open {
+		t.Fatal("retained profile modal after disconnect")
+	}
+	if sess.avatars == nil || len(sess.avatars.loading) != 0 {
+		t.Fatal("expected avatar cache retained with zero in-flight transfers after disconnect")
+	}
+	if _, hasFailed := sess.avatars.entries[avatarKey{me.UID, strings.Repeat("1", 32)}]; hasFailed {
+		t.Fatal("expected failed backoff entry pruned on disconnect")
+	}
+	cl.AvatarHash = hash
+	sess.ClientsByID[me.ID] = cl
+	if st.ClientAvatar(me.ID, me.UID) == nil {
+		t.Fatal("loaded avatar disappeared after manual disconnect")
+	}
+	// Uncached avatars must not trigger network requests while disconnected.
+	cl.AvatarHash = strings.Repeat("2", 32)
+	sess.ClientsByID[me.ID] = cl
+	if st.ClientAvatar(me.ID, me.UID) != nil || len(sess.avatars.loading) != 0 {
+		t.Fatal("started avatar download while disconnected")
+	}
+	// Closing the tab releases all avatar bitmaps and cancels transfers.
+	st.markSessionClosed(resp.SessionID)
+	if sess.avatars != nil {
+		t.Fatal("retained avatar cache after tab close")
 	}
 }
 

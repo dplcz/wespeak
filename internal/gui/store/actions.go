@@ -201,10 +201,13 @@ func (s *AppStore) ReconnectSessionTab(sessionID string) {
 		s.QuickConnectModalOpen = true
 		return
 	}
-	// Manual reconnect intentionally enters the server's (or bookmark's) default channel;
-	// restoring the previous channel is reserved for automatic disconnection recovery in client/.
+	restoreChannelID := sess.OwnChannelID
+	restoreChannelPw := ""
+	if restoreChannelID != 0 && sess.ChannelPasswords != nil {
+		restoreChannelPw = sess.ChannelPasswords[restoreChannelID]
+	}
 	s.ActivePage = PageWorkspace
-	s.connectAsync(req, false, sessionID)
+	s.connectAsyncWithRestore(req, false, sessionID, restoreChannelID, restoreChannelPw)
 }
 
 // DisconnectSessionTab disconnects the specified server tab manually without closing or removing
@@ -345,6 +348,10 @@ func (s *AppStore) findMatchingDisconnectedTab(req service.ConnectReq) string {
 }
 
 func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceTabID string) {
+	s.connectAsyncWithRestore(req, fromQuick, replaceTabID, 0, "")
+}
+
+func (s *AppStore) connectAsyncWithRestore(req service.ConnectReq, fromQuick bool, replaceTabID string, restoreChannelID uint64, restoreChannelPw string) {
 	if s.DefaultSession.Connecting || s.Session().Connecting {
 		return
 	}
@@ -437,6 +444,26 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		resp, err := s.App.Connection.Connect(ctx, req)
+		var (
+			restoreAttempted bool
+			restoreJoinErr   error
+		)
+		if err == nil && restoreChannelID != 0 {
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var curChID uint64
+			if tree, treeErr := s.App.Channel.GetTree(joinCtx, service.GetChannelTreeReq{SessionID: resp.SessionID}); treeErr == nil {
+				curChID = findClientChannelInTree(tree.Tree, resp.OwnClientID)
+			}
+			if curChID != restoreChannelID {
+				restoreAttempted = true
+				_, restoreJoinErr = s.App.Channel.Join(joinCtx, service.JoinChannelReq{
+					SessionID: resp.SessionID,
+					ChannelID: restoreChannelID,
+					Password:  restoreChannelPw,
+				})
+			}
+			joinCancel()
+		}
 		s.DispatchUI(func() {
 			s.DefaultSession.Connecting = false
 			s.DefaultSession.State = service.ConnectionStateDisconnected
@@ -498,9 +525,19 @@ func (s *AppStore) connectAsync(req service.ConnectReq, fromQuick bool, replaceT
 			sess.BookmarkID = resp.BookmarkID
 			sess.BookmarkName = resp.BookmarkName
 			sess.OwnClientID = resp.OwnClientID
+			if restoreChannelID != 0 && restoreJoinErr == nil {
+				sess.OwnChannelID = restoreChannelID
+			}
 			sess.Server = resp.Server
 			s.SyncHostMedia(sess)
 			s.ActivePage = PageWorkspace
+			if restoreAttempted && restoreJoinErr != nil {
+				s.PushToast(ToastNotice{
+					Title:       "未能回到原频道",
+					Description: theme.FriendlyError(restoreJoinErr),
+					Type:        "warning",
+				})
+			}
 			s.RefreshBookmarks()
 			s.RefreshIdentities()
 			s.RefreshVoiceStatus()
@@ -651,10 +688,30 @@ func (s *AppStore) JoinChannel(channelID uint64, password string) {
 				s.ChannelPasswordModal.Error = ""
 			}
 			cur.OwnChannelID = channelID
+			if password != "" {
+				if cur.ChannelPasswords == nil {
+					cur.ChannelPasswords = make(map[uint64]string)
+				}
+				cur.ChannelPasswords[channelID] = password
+			}
 			s.RefreshVoiceStatus()
 			s.RefreshChannelTree()
 		})
 	}()
+}
+
+func findClientChannelInTree(nodes []service.ChannelTreeNodeDTO, clientID uint16) uint64 {
+	for _, n := range nodes {
+		for _, cl := range n.Clients {
+			if cl.ID == clientID {
+				return cl.ChannelID
+			}
+		}
+		if cid := findClientChannelInTree(n.Children, clientID); cid != 0 {
+			return cid
+		}
+	}
+	return 0
 }
 
 // SubscribeAllChannels subscribes to every channel so all members are visible.

@@ -23,10 +23,11 @@ type avatarEntry struct {
 
 const avatarCacheLimit = 64
 
-// All cache mutations run on the UI thread. A reconnect gets an entirely new cache.
+// All cache mutations run on the UI thread. Loaded bitmaps survive disconnects until tab close.
 type avatarCache struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
+	gen       uint64
 	entries   map[avatarKey]avatarEntry
 	loading   map[avatarKey]bool
 	uploading bool
@@ -38,6 +39,23 @@ func (sess *SessionState) avatarCache() *avatarCache {
 		sess.avatars = &avatarCache{ctx: ctx, cancel: cancel, entries: make(map[avatarKey]avatarEntry), loading: make(map[avatarKey]bool)}
 	}
 	return sess.avatars
+}
+
+func (sess *SessionState) cancelAvatarDownloads() {
+	cache := sess.avatars
+	if cache == nil {
+		return
+	}
+	cache.cancel()
+	cache.ctx, cache.cancel = context.WithCancel(context.Background())
+	cache.gen++
+	clear(cache.loading)
+	cache.uploading = false
+	for k, v := range cache.entries {
+		if v.bitmap == nil {
+			delete(cache.entries, k)
+		}
+	}
 }
 
 func (sess *SessionState) clearAvatars() {
@@ -66,23 +84,31 @@ func (cache *avatarCache) put(key avatarKey, bitmap *ui.Bitmap) {
 }
 
 // ClientAvatar loads only visible badges. Never substitute a new occupant of a reused client ID.
+// When disconnected, already-loaded bitmaps remain visible without starting new network transfers.
 func (s *AppStore) ClientAvatar(id uint16, uid string) *ui.Bitmap {
 	sess := s.Session()
 	cl, ok := sess.ClientsByID[id]
-	if !ok || uid == "" || uid != cl.UID || len(cl.AvatarHash) != 32 || !s.IsConnected() || s.App == nil {
+	if !ok || uid == "" || uid != cl.UID || len(cl.AvatarHash) != 32 || s.App == nil {
+		return nil
+	}
+	key := avatarKey{uid, cl.AvatarHash}
+	if cache := sess.avatars; cache != nil {
+		if v, found := cache.entries[key]; found && (v.bitmap != nil || (s.IsConnected() && time.Now().Before(v.retryAt))) {
+			v.lastUsed = time.Now()
+			cache.entries[key] = v
+			return v.bitmap
+		}
+	}
+	if !s.IsConnected() {
 		return nil
 	}
 	cache := sess.avatarCache()
-	key := avatarKey{uid, cl.AvatarHash}
-	if v, found := cache.entries[key]; found && (v.bitmap != nil || time.Now().Before(v.retryAt)) {
-		v.lastUsed = time.Now()
-		cache.entries[key] = v
-		return v.bitmap
-	}
 	if cache.loading[key] || len(cache.loading) >= 2 || (cache.uploading && id == sess.OwnClientID) {
 		return nil
 	}
 	cache.loading[key] = true
+	reqCtx := cache.ctx
+	gen := cache.gen
 	configDir := s.cacheConfigDir()
 	diskKey, hasDiskKey := avatarDiskKey(cl.AvatarHash)
 	req := service.GetAvatarReq{SessionID: sess.SessionID, ClientID: id, UID: uid, Hash: cl.AvatarHash}
@@ -100,26 +126,31 @@ func (s *AppStore) ClientAvatar(id uint16, uid string) *ui.Bitmap {
 			}
 		}
 		if bitmap == nil {
-			if cache.ctx.Err() != nil {
+			if reqCtx.Err() != nil {
 				s.DispatchUI(func() {
-					delete(cache.loading, key)
+					if sess.avatars == cache && cache.gen == gen {
+						delete(cache.loading, key)
+					}
 				})
 				return
 			}
-			ctx, cancel := context.WithTimeout(cache.ctx, 12*time.Second)
+			ctx, cancel := context.WithTimeout(reqCtx, 12*time.Second)
 			avatar, err := s.App.Connection.GetAvatar(ctx, req)
 			cancel()
 			if err == nil {
 				bitmap, _ = ui.DecodeBitmap(avatar.PNG)
-				if bitmap != nil && dc != nil && cache.ctx.Err() == nil {
+				if bitmap != nil && dc != nil && reqCtx.Err() == nil {
 					_ = dc.put(diskKey, avatar.PNG)
 				}
 			}
 		}
 		s.DispatchUI(func() {
+			if sess.avatars != cache || cache.gen != gen {
+				return
+			}
 			delete(cache.loading, key)
 			cur := sess.ClientsByID[id]
-			if sess.avatars == cache && cur.UID == key.uid && cur.AvatarHash == key.hash {
+			if cur.UID == key.uid && cur.AvatarHash == key.hash {
 				cache.put(key, bitmap)
 			}
 		})
@@ -219,22 +250,27 @@ func (s *AppStore) UploadAvatar() {
 	sess := s.Session()
 	cache := sess.avatarCache()
 	cache.uploading, d.Error = true, ""
+	reqCtx := cache.ctx
+	gen := cache.gen
 	configDir := s.cacheConfigDir()
 	req := service.UploadAvatarReq{SessionID: d.sessionID, UID: d.uid, PNG: d.data}
 	preview := d.Preview
 	me, _ := s.OwnClient()
 	go func() {
-		ctx, cancel := context.WithTimeout(cache.ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
 		defer cancel()
 		avatar, err := s.App.Connection.UploadAvatar(ctx, req)
-		if err == nil && configDir != "" && cache.ctx.Err() == nil {
+		if err == nil && configDir != "" && reqCtx.Err() == nil {
 			if diskKey, ok := avatarDiskKey(avatar.Hash); ok {
 				_ = newAvatarDiskCache(configDir).put(diskKey, req.PNG)
 			}
 		}
 		s.DispatchUI(func() {
+			if sess.avatars != cache || cache.gen != gen {
+				return
+			}
 			cache.uploading = false
-			if sess.avatars != cache || sess.State != service.ConnectionStateConnected {
+			if sess.State != service.ConnectionStateConnected {
 				return
 			}
 			if err != nil {
