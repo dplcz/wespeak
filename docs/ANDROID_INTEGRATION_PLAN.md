@@ -1,7 +1,7 @@
 # WeSpeak Android 平台接入设计方案
 
-> **文档状态**：Phase A1–A3 及诊断日志已合入 `main`（PR #12 / `3a48ef5`）并完成 Android 实机测试通过（2026-12-22）；Phase A4 正式 Keystore 签名与多机型保活指南见 `TASK-011`  
-> **适用基线**：`main`（`v0.2.0`，基于 `egoist/mygo v0.11.1` 加速路径；`mygo v1.0` 大版本升级已解耦至 `TASK-006`）  
+> **文档状态**：Phase A1–A3 及诊断日志已合入 `main`（PR #12 / `3a48ef5`）并完成 Android 实机测试通过（2026-12-22）；通话态音频路由一键切换（`FEAT-022`）已于 PR #34 合入并随 `v0.2.4` 发布（待真机验收）；Phase A4 正式 Keystore 签名与多机型保活指南见 `TASK-011`  
+> **适用基线**：`main`（`v0.2.4`，基于 `egoist/mygo v0.11.1` 加速路径；`mygo v1.0` 大版本升级已解耦至 `TASK-006`）  
 > **目标平台**：Android 8.0+（`minSdk = 26`，主推 `arm64-v8a`，可选 `armeabi-v7a` / `x86_64`）  
 > **核心策略**：复用 100% 现有纯 Go 协议/语音/状态/服务层，通过 `internal/gui/` 共享层 + `cmd/ts3android/` 薄入口 + `egoist/mygo` 移动端构建链，分阶段落地 AAudio 原生音频后端、薄 Kotlin 通话插件与触控 UI。
 
@@ -114,7 +114,7 @@ cmd/
 }
 ```
 > **说明**：
-> - `identifier` 与 `scripts/build-macos.sh` 中的 `io.github.dplcz.wespeak` 保持一致。
+> - `identifier` 与 `scripts/build-macos.sh` 中的 `io.github.dplcz.wespeak` 保持一致；上方 `"version": "0.2.0"` 为仓库默认静态值，发布构建由 `scripts/build-android.sh` 通过 `VERSION`（如 `v0.2.4`）覆盖注入。
 > - `mygo v0.11.1` 的 `android` 配置段不含 `gradle.mirror` / `gradle.networkTimeout`（相关字段随 `TASK-006` 升级后可用）；`android.adaptiveIcon` 将在 Phase A4 补齐 432×432+（含 72/108 安全区）前景图后启用。
 > - 发布阶段可按需扩展 `"abis": ["arm64", "arm"]` 或输出 AAB（Google Play）与单 ABI APK（GitHub Release 直装）。
 

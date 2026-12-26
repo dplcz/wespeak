@@ -107,21 +107,21 @@
   * Complete encrypted UDP handshake: AES-128-EAX, P-256 identity (LibTomCrypt DER), async Hashcash security-level mining, ECDSA proof, cancelable RSA puzzle, and pinned ECQV license-chain validation.
   * Spec-driven codegen (`cmd/tsgen`) for 16 enums, 196 errors, 249 permissions, 228 S2C/C2S messages, and thread-safe `book/` state synchronization.
   * QuickLZ 1.5.0 compression, dual-channel Selective Repeat ARQ, 60s sliding-window ping/jitter/loss telemetry, exponential-backoff auto-reconnect preserving prior channel & cached channel password hash, and `HostMessage` (`log`/`modal`/`modalquit`) + `HostBanner`/`HostButton`.
-  * Server management: privilege key redemption/CRUD, kick/ban/move/talk-power moderation, server/channel group assignment, channel CRUD & reorder, server settings, ban list, client DB search, offline messages, and TCP `30033` avatars & custom icons.
+  * Server management & ops: privilege key redemption/CRUD, kick/ban/move/talk-power moderation, server/channel group assignment, channel CRUD & reorder, server settings, ban list (incl. `bandelall` API), client DB search, offline messages, complaints, temp server passwords, server log viewing, `SendChatClosed` service API (`FEAT-026`), and TCP `30033` avatars & custom icons.
 * **Pure-Go Real-Time Voice Engine & Phone Bluetooth Sink (`voice/`)**
   * Pure-Go `gopus` (`OpusVoice` 48 kHz mono / `OpusMusic` 48 kHz stereo, FEC, PLC), pure-Go `rnnoise-go` neural noise suppression (auto-bypass on music channels), and opt-in pure-Go dual-filter **PBFDAF software AEC**.
   * Automatic neural+SNR VAD (60 ms pre-roll, 500 ms hangover), Manual Gate, PTT, Continuous TX, TX gain/limiter/AGC, `NP=0`/`NP=1` Whisper routing, adaptive jitter buffer, and **per-UID 0%–400% stereo mixer**.
   * Native OS audio backends over lock-free SPSC rings: **WASAPI** (Windows), **Core Audio / Audio Queue** (macOS), **PulseAudio / PipeWire** via `libpulse` (Linux), and **AAudio** hardware AEC/NS (Android).
   * **Phone Bluetooth A2DP Sink** (`voice/btaudio/`): Zero-CGO Windows 10/11 WinRT `AudioPlaybackConnection` with per-session `AudioPolicyConfig` silent-reconnect route wakeup; Linux BlueZ D-Bus media sink.
 * **Cross-Platform Native GPU UI & Android (`internal/gui/` · `cmd/ts3gui/` · `cmd/ts3android/`)**
-  * 5 shared views (Workspace, Bookmarks, Identities, Audio & Mic Test, Settings), Dark/Light/System themes, virtualized channel tree with drag-and-drop admin controls, `Ctrl+K` command palette, multi-server tabs with cumulative traffic counters, and 29 lossless embedded sound cues.
+  * 5 shared views (Workspace, Bookmarks, Identities, Audio & Mic Test, Settings) with collapsible accordion sections in Audio & Settings (`UI-006`, `UI-007`), unsaved-change indicators (`UI-005`), Dark/Light/System themes, virtualized channel tree with drag-and-drop admin controls, `Ctrl+K` command palette, multi-server tabs with cumulative traffic counters, avatar/icon retention across disconnect & previous-channel restore on manual reconnect (`BUG-010`), bounded LRU disk caches for avatars/icons/BBCode images (`FEAT-023`), and 29 lossless embedded sound cues.
   * Safe BBCode rendering & autocomplete (SSRF-hardened remote images, chat history recall `↑`/`↓`), timed QR identity transfer (desktop display → Android offline ZXing scan), system tray, global hotkeys & `HoldKeyMonitor` (Windows/macOS/X11/Wayland Portal), and Ed25519-signed in-app updater.
-  * Responsive Android mobile UI with `WeSpeakCallService` foreground keepalive, `AudioManager` focus/routing, `NetworkCallback` fast reconnect, and rotating diagnostic/crash log export.
+  * Responsive Android mobile UI with quick in-call audio-route switcher (`FEAT-022`), `WeSpeakCallService` foreground keepalive, `AudioManager` focus/routing, `NetworkCallback` fast reconnect, and rotating diagnostic/crash log export.
 * **Experimental Channel VLAN (`FEAT-029`, Desktop & CLI only — `internal/vlan/` · `cmd/ts3vlan/`)**
   * Zero extra server ports for small 2–4 player self-hosted TS3 servers: `prime256v1`-signed `plugincmd` control plane + E2EE `VoiceWhisper` (`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 64-bit replay window) data plane with channel-isolated `10.244.<cid%250>.x/24` addressing.
-  * Desktop GUI dual-condition auto-activation (local opt-in + `_vlan` channel suffix) with live 2s `DataPing` RTT/loss popover; standalone `cmd/ts3vlan` supports driverless TCP (SACK)/UDP port forwarding and optional zero-CGO Windows Wintun L3 TUN.
+  * Desktop GUI dual-condition auto-activation (local opt-in + `_vlan` channel suffix) with live 2s `DataPing` RTT/loss popover, Windows elevated relaunch prompt when starting TUN without admin, and adapter-not-running guidance that hides channel metrics until TUN starts; standalone `cmd/ts3vlan` supports driverless TCP (SACK)/UDP port forwarding and optional zero-CGO Windows Wintun L3 TUN.
 * **Local Persistence & Interactive CLI (`storage/` · `cmd/ts3cli/`)**
-  * Zero-dependency atomic JSON storage (`identities.json`, `bookmarks.json`, `settings.json`), bidirectional official TS3 `.ini` identity import/export, and full-featured `ts3cli` with offline management, online REPL, `/voice meter`, and `/stats`.
+  * Zero-dependency atomic JSON storage (`identities.json`, `bookmarks.json`, `settings.json`), bidirectional official TS3 `.ini` identity import/export, optional stdlib `PassphraseProtector` (PBKDF2-HMAC-SHA256 + AES-256-GCM) with atomic migration API (`FEAT-027`, plaintext default), and full-featured `ts3cli` with offline management, online REPL, `/voice meter`, and `/stats`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -316,11 +316,11 @@ _For deeper design details, see the documentation:_
 - [x] Cross-platform native GPU desktop GUI, Android app (`WeSpeakCallService`, QR identity transfer), and interactive CLI
 - [x] Server `HostMessage`/`HostBanner`/`HostButton`, safe BBCode, avatars/icons, client DB, offline mail, and Ed25519-signed updater
 - [x] Zero-allocation packet/crypto hot paths (`TASK-012`) & Experimental Channel VLAN (`FEAT-029`, GUI + `cmd/ts3vlan`)
-- [ ] Android in-call quick audio-route switcher button (`FEAT-022`)
-- [ ] Persistent bounded LRU disk cache for avatars, custom icons, and BBCode images (`FEAT-023`)
+- [x] Android in-call quick audio-route switcher button (`FEAT-022`, pending device QA)
+- [x] Persistent bounded LRU disk cache for avatars, custom icons, and BBCode images (`FEAT-023`, pending full QA)
 - [ ] Full server/channel group & permission matrix management UI (`FEAT-024`)
-- [ ] Remaining social/ops protocol coverage: complaints, temp passwords, server log viewer (`FEAT-026`)
-- [ ] Master-password / OS Keyring backend for `storage.SecretProtector` (`FEAT-027`)
+- [x] Remaining social/ops protocol coverage: complaints, temp passwords, server log viewer, `bandelall`, `SendChatClosed` (`FEAT-026`, service layer API, pending live QA)
+- [x] Passphrase-based AES-256-GCM `storage.SecretProtector` & migration API (`FEAT-027`, plaintext default; GUI prompt pending)
 - [ ] macOS Developer ID signing & notarization (`TASK-003`) and `mygo v1.0` migration (`TASK-006`)
 
 See the [open issues](https://github.com/dplcz/wespeak/issues) and [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) for the complete backlog and verification checklist.
