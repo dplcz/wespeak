@@ -765,7 +765,8 @@ func serverEditModal(st *store.AppStore) {
 	ui.Dialog(open, func(panel ui.Element) {
 		dirtyRev := ui.NewSignal[uint64](0)
 		markDirty := func() {
-			m.Dirty = m.SyncDirty()
+			m.Dirty = true
+			m.SyncDirty()
 			dirtyRev.Set(dirtyRev.Peek() + 1)
 		}
 		pageSig := overlaySync(st, func() int { return m.Page }, func(v int) { m.Page = v })

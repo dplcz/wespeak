@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,11 +247,35 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	})
 
 	st := store.NewAppStore(app)
+	var dispatchMu sync.Mutex
+	var pendingDispatch []func()
+	st.Dispatch = func(fn func()) {
+		dispatchMu.Lock()
+		pendingDispatch = append(pendingDispatch, fn)
+		dispatchMu.Unlock()
+	}
+	drainDispatch := func() {
+		for {
+			dispatchMu.Lock()
+			if len(pendingDispatch) == 0 {
+				dispatchMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			dispatchMu.Unlock()
+			for _, fn := range batch {
+				fn()
+			}
+		}
+	}
+	defer st.Shutdown()
 	st.Bootstrap()
 
 	// Helper to build one full frame cleanly without panics, duplicate keys, or reactive mistakes.
 	renderAt := func(w, h int) {
 		t.Helper()
+		drainDispatch()
 		tt := ui.NewTester(func() {
 			views.AppView(st)
 		}, float32(w), float32(h))

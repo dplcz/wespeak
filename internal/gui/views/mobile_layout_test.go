@@ -509,14 +509,24 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	var uiMu sync.Mutex
 	var gotName string
 	var gotBytes []byte
-	var exportedToast bool
+	var pendingDispatch []func()
 	st.Dispatch = func(fn func()) {
 		uiMu.Lock()
-		defer uiMu.Unlock()
-		fn()
-		for _, toast := range st.PendingToasts {
-			if toast.Type == "success" && toast.Title == "身份文件已导出" {
-				exportedToast = true
+		pendingDispatch = append(pendingDispatch, fn)
+		uiMu.Unlock()
+	}
+	drainDispatch := func() {
+		for {
+			uiMu.Lock()
+			if len(pendingDispatch) == 0 {
+				uiMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			uiMu.Unlock()
+			for _, fn := range batch {
+				fn()
 			}
 		}
 	}
@@ -534,8 +544,6 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	st.SelectIdentity(id.ID)
 	st.MobileIdentityEditing = true
 	tester := ui.NewTester(func() {
-		uiMu.Lock()
-		defer uiMu.Unlock()
 		AppView(st)
 	}, 390, 844)
 	tester.Frame()
@@ -544,14 +552,13 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	st.ExportIdentityINIToDialog(id)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		uiMu.Lock()
-		ok := exportedToast
-		uiMu.Unlock()
-		if ok {
+		drainDispatch()
+		tester.Frame()
+		if tester.HasText("身份文件已导出") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for SaveDataDialog export")
+			t.Fatalf("timed out waiting for SaveDataDialog export toast; texts=%v", tester.Texts())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}

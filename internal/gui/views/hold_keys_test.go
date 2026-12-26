@@ -1,6 +1,7 @@
 package views
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,15 +32,42 @@ func TestFocusedHoldFallback(t *testing.T) {
 	tester := ui.NewTester(func() {
 		c := ui.Current()
 		winActive := c.WindowActive()
-		ui.Watch(func() bool {
+		winHidden := c.WindowHidden()
+		ui.WatchFunc(func() holdPollSnapshot {
 			if st.Revision != nil {
 				st.Revision.Get()
 			}
-			_ = c.KeysDown()
-			return winActive.Get()
-		}, func(active, _ bool) {
-			st.WindowActive = active
+			keys := c.KeysDown()
+			active := winActive.Get()
+			hidden := winHidden.Get()
+			typing := ui.Untrack(c.FocusTakesText)
+			pttRaw := st.Settings.Hotkeys.PushToTalk
+			whisperRaw := st.Settings.Hotkeys.Whisper
+			_, pttGlobal := st.HoldKeyStatus("ptt", pttRaw)
+			_, whisperGlobal := st.HoldKeyStatus("whisper", whisperRaw)
+			return holdPollSnapshot{
+				keys:           slices.Clone(keys),
+				active:         active,
+				hidden:         hidden,
+				visible:        st.WindowVisible,
+				connected:      st.IsConnected(),
+				blocked:        st.RecordingHotkey != "" || (st.WindowVisible && active && typing),
+				typing:         typing,
+				waitRelease:    st.WaitForKeyRelease,
+				recording:      st.RecordingHotkey,
+				pttRaw:         pttRaw,
+				whisperRaw:     whisperRaw,
+				pttGlobal:      pttGlobal,
+				whisperGlobal:  whisperGlobal,
+				pttPressed:     st.PTTPressed,
+				whisperPressed: st.WhisperPressed,
+			}
+		}, func(snap, _ holdPollSnapshot) {
+			st.Typing = snap.typing
+			st.WindowActive = snap.active
 			pollFocusedHoldKeys(st)
+		}, func(a, b holdPollSnapshot) bool {
+			return a.equal(b)
 		})
 	}, 400, 300)
 	tester.SetWindowActive(true)
