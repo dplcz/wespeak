@@ -25,13 +25,14 @@ type androidCallController struct {
 	st     *store.AppStore
 	svcApp *service.App
 
-	mu          sync.Mutex
-	hasDesired  bool
-	desired     callSyncCmd
-	lastActive  bool
-	lastState   androidvoice.CallServiceState
-	taskClosing bool
-	stopped     bool
+	mu           sync.Mutex
+	hasDesired   bool
+	desired      callSyncCmd
+	lastActive   bool
+	lastState    androidvoice.CallServiceState
+	routesSynced bool
+	taskClosing  bool
+	stopped      bool
 
 	wakeCh chan struct{}
 	doneCh chan struct{}
@@ -64,6 +65,8 @@ func installAndroidBridge(st *store.AppStore, svcApp *service.App) {
 	}
 	activeCallCtrl = ctrl
 	st.ScanIdentityQR = androidvoice.ScanIdentity
+	st.ListAudioRoutes = listAndroidAudioRoutes
+	st.SetAudioRoute = androidvoice.SetRoute
 
 	ctrl.unsubs = append(ctrl.unsubs,
 		androidvoice.OnCallAction(ctrl.handleAction),
@@ -82,8 +85,31 @@ func clearAndroidBridge() {
 	if ctrl := activeCallCtrl; ctrl != nil {
 		activeCallCtrl = nil
 		ctrl.stop()
+		if ctrl.st != nil {
+			ctrl.st.ClearAudioRouteProviders()
+		}
 	}
 	androidvoice.Uninstall()
+}
+
+func listAndroidAudioRoutes(ctx context.Context) ([]store.AudioRouteItem, error) {
+	devs, err := androidvoice.ListRoutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.AudioRouteItem, 0, len(devs))
+	for _, d := range devs {
+		if d.ID == "" {
+			continue
+		}
+		out = append(out, store.AudioRouteItem{
+			ID:     d.ID,
+			Name:   d.Name,
+			Kind:   store.ClassifyAudioRouteKind(d.ID, d.Name),
+			Active: d.IsDefault,
+		})
+	}
+	return out, nil
 }
 
 func fetchNativeDiagnostics() (deviceInfo string, extra []diagSection, hasCrash bool) {
@@ -156,6 +182,9 @@ func (c *androidCallController) run() {
 			c.mu.Unlock()
 
 			if !cmd.active {
+				c.mu.Lock()
+				c.routesSynced = false
+				c.mu.Unlock()
 				c.resetFocusState()
 				if prevActive {
 					if err := androidvoice.StopCallService(nil); err != nil {
@@ -167,6 +196,18 @@ func (c *androidCallController) run() {
 					c.mu.Unlock()
 				}
 				continue
+			}
+
+			c.mu.Lock()
+			needRoutes := !c.routesSynced
+			if needRoutes {
+				c.routesSynced = true
+			}
+			c.mu.Unlock()
+			if needRoutes {
+				c.st.DispatchUI(func() {
+					c.st.RefreshAudioRoutes()
+				})
 			}
 
 			if prevActive && cmd.state == prevState {
@@ -281,6 +322,7 @@ func (c *androidCallController) resetFocusState() {
 func (c *androidCallController) handleRoutesChanged() {
 	c.st.DispatchUI(func() {
 		c.st.RefreshDevices()
+		c.st.RefreshAudioRoutes()
 	})
 }
 
