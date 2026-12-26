@@ -588,6 +588,9 @@ type AppStore struct {
 	// Phone Bluetooth audio receiver (A2DP Sink) UI state
 	BluetoothAudio BluetoothAudioUIState
 
+	// Mobile call audio output route state (populated via Android bridge hooks)
+	AudioRoutes AudioRouteUIState
+
 	// Desktop-only experimental channel VLAN UI state
 	VLAN           VLANUIState
 	vlanPollCancel context.CancelFunc
@@ -660,6 +663,8 @@ type AppStore struct {
 	SaveFileDialog           func(title, defaultName string, exts []string) (string, error)
 	SaveDataDialog           func(title, defaultName string, data []byte, exts []string) (string, error)
 	ScanIdentityQR           func(context.Context) (string, error)
+	ListAudioRoutes          func(context.Context) ([]AudioRouteItem, error)
+	SetAudioRoute            func(context.Context, string) error
 	LogStatus                func() string
 	ExportLogs               func()
 	ClearLogs                func()
@@ -670,8 +675,10 @@ type AppStore struct {
 	RelaunchAfterUpdate      func(exePath string) error
 	QuitAfterUpdate          func()
 
-	msgSeq atomic.Uint64
-	actSeq atomic.Uint64
+	msgSeq               atomic.Uint64
+	actSeq               atomic.Uint64
+	audioRouteRefreshSeq atomic.Uint64
+	audioRouteSwitchSeq  atomic.Uint64
 
 	// Debounce timers for continuous sliders (per-user volume, gain, vad)
 	debounceMu sync.Mutex

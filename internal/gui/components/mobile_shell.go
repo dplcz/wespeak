@@ -18,7 +18,19 @@ const mobileKeyboardInsetThreshold = 120
 // (< 640dp), replacing the desktop TitleBar without window-drag chrome or Ctrl+K badges.
 func MobileTopBar(c *ui.Context, st *store.AppStore) {
 	p := st.PaletteTokens()
+	showAudioRoutes := st.ActivePage == store.PageWorkspace && st.IsSessionActive() && st.HasAudioRoutes()
 
+	if showAudioRoutes {
+		ui.Column(c).Shrink(0).FillWidth().Children(func() {
+			renderMobileTopBarRow(c, st, p)
+			MobileAudioRouteBar(c, st)
+		})
+		return
+	}
+	renderMobileTopBarRow(c, st, p)
+}
+
+func renderMobileTopBarRow(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 	bar := ui.Row(c).Height(48).Shrink(0).Padding(0, 10, 0, 12).Gap(8).
 		AlignItems(ui.Center).Background(p.Rail).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle)
 
@@ -200,7 +212,7 @@ func MobileBottomNav(c *ui.Context, st *store.AppStore) {
 			if active {
 				fg = p.Accent
 			}
-			btn := ui.Column(c.Key("mob-tab-"+string(tab.page))).Grow(1).Basis(0).Height(50).
+			btn := ui.Column(c.Key("mob-tab-" + string(tab.page))).Grow(1).Basis(0).Height(50).
 				AlignItems(ui.Center).Justify(ui.Center).Gap(2).Radius(10).Cursor(ui.CursorPointer).
 				Role(ui.RoleTab).Label(tab.label).Checked(active)
 			btn.Children(func() {
@@ -280,7 +292,10 @@ func MobileOverlays(c *ui.Context, st *store.AppStore) {
 		})
 	})
 
-	// 4. Contextual Inspector bottom sheet (only when viewing a session in workspace)
+	// 4. Mobile call audio output route picker sheet
+	MobileAudioRouteSheet(c, st)
+
+	// 5. Contextual Inspector bottom sheet (only when viewing a session in workspace)
 	if st.ActivePage == store.PageWorkspace && (st.IsSessionActive() || st.HasSelectedSession()) {
 		mobileSheet(c, &st.MobileInspectorOpen, mobile.SheetOptions{
 			Detents:    []float32{0.68, 0.92},
