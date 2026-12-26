@@ -11,14 +11,28 @@ import (
 // MicMeter renders the GPU-drawn 20Hz live microphone level bar with intuitive visual markers
 // for background sound level, trigger threshold, live speech energy, and peak indicator.
 func MicMeter(st *store.AppStore) {
-	p := st.PaletteTokens()
-	lvl := st.AudioLevel()
-	vs := st.Voice
-	live := st.MicTest.Running || (st.IsConnected() && vs.Running && !vs.InputMuted && !vs.OutputMuted)
+	isLive := func() bool {
+		vs := st.Voice
+		return st.MicTest.Running || (st.IsConnected() && vs.Running && !vs.InputMuted && !vs.OutputMuted)
+	}
 
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Height(28), s.Width(s.Percent(100)), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.Border)).Draw(func(painter *ui.Painter, r ui.Rect) {
+		bar := ui.Box().Style(
+			s.Height(28),
+			s.Width(s.Percent(100)),
+			s.Radius(8),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Border
+			}),
+		)
+		bar.Draw(func(painter *ui.Painter, r ui.Rect) {
+			p := st.PaletteTokens()
+			lvl := st.AudioLevel()
+			vs := st.Voice
+			live := isLive()
+
 			// Background track
 			painter.Fill(r, p.MeterTrack, 7)
 
@@ -112,46 +126,86 @@ func MicMeter(st *store.AppStore) {
 			}
 		})
 
+		// Repaint bar smoothly on isolated 20Hz audio ticks or store state changes.
+		ui.Effect(func() {
+			st.AudioLevelSeq.Get()
+			st.Revision.Get()
+			bar.Repaint()
+		})
+
 		// Plain-language visual legend row (zero technical jargon)
 		ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
-			legendDot(p.MeterNoise, "背景音", p.TextMuted)
-			if vs.CaptureMode == "" || vs.CaptureMode == service.CaptureModeVAD {
-				legendDot(p.MeterThreshold, "触发线", p.TextMuted)
-			}
-			legendDot(p.Talking, "人声收音", p.TextMuted)
+			legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().MeterNoise }, "背景音", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
+			ui.Show(func() bool {
+				st.Revision.Get()
+				return st.Voice.CaptureMode == "" || st.Voice.CaptureMode == service.CaptureModeVAD
+			}, func() {
+				legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().MeterThreshold }, "触发线", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
+			})
+			legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Talking }, "人声收音", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
 			ui.Spacer()
 
-			stateText := "待机"
-			stateColor := p.TextMuted
-			stateBG := p.Elevated
-			switch {
-			case !live:
-				stateText = "未启动"
-			case lvl.Active:
-				stateText = "正在收音"
-				stateColor = p.Talking
-				stateBG = p.TalkingSoft
-			default:
-				stateText = "安静待机"
-				stateColor = p.TextSecondary
-			}
-			// TODO(mygo 1.0): .TextColor(stateColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(stateBG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(stateText).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(stateColor), s.Padding(2, 8), s.Radius(999), s.Background(stateBG))
+			ui.Text(func() string {
+				st.AudioLevelSeq.Get()
+				st.Revision.Get()
+				if !isLive() {
+					return "未启动"
+				}
+				if st.AudioLevel().Active {
+					return "正在收音"
+				}
+				return "安静待机"
+			}).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Semibold),
+				s.Padding(2, 8),
+				s.Radius(999),
+				s.TextColor(func() s.Color {
+					st.AudioLevelSeq.Get()
+					st.Revision.Get()
+					p := st.PaletteTokens()
+					if !isLive() {
+						return p.TextMuted
+					}
+					if st.AudioLevel().Active {
+						return p.Talking
+					}
+					return p.TextSecondary
+				}),
+				s.Background(func() s.Color {
+					st.AudioLevelSeq.Get()
+					st.Revision.Get()
+					p := st.PaletteTokens()
+					if isLive() && st.AudioLevel().Active {
+						return p.TalkingSoft
+					}
+					return p.Elevated
+				}),
+			)
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if live && lvl.Active && lvl.SpeechProb >= 0.55 {
-				// TODO(mygo 1.0): .TextColor(p.Encrypted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.EncryptedSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("人声清晰").Style(s.FontSize(11.5), s.TextColor(p.Encrypted), s.Padding(2, 8), s.Radius(999), s.Background(p.EncryptedSoft))
-			}
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("防爆音已开启").Style(s.FontSize(11), s.TextColor(p.TextMuted))
+			ui.Show(func() bool {
+				st.AudioLevelSeq.Get()
+				st.Revision.Get()
+				lvl := st.AudioLevel()
+				return isLive() && lvl.Active && lvl.SpeechProb >= 0.55
+			}, func() {
+				ui.Text("人声清晰").Style(
+					s.FontSize(11.5),
+					s.Padding(2, 8),
+					s.Radius(999),
+					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Encrypted }),
+					s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().EncryptedSoft }),
+				)
+			})
+			ui.Text("防爆音已开启").Style(
+				s.FontSize(11),
+				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
+			)
 		})
 	})
 }
 
-func legendDot(dotCol s.Color, label string, textCol s.Color) {
+func legendDotFn(dotCol func() s.Color, label string, textCol func() s.Color) {
 	ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(dotCol))
 		ui.Text(label).Style(s.FontSize(11.5), s.TextColor(textCol))
