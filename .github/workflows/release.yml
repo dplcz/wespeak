@@ -36,15 +36,104 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      - name: Run go vet (experimental VLAN)
+        run: go vet -tags experimental_vlan ./...
+
       - name: Run all tests
         run: go test -count=1 ./...
 
-      - name: Build Windows GUI binary
+      - name: Run experimental VLAN tests
+        run: go test -count=1 -tags experimental_vlan ./internal/vlan ./client ./service ./cmd/ts3gui
+
+      - name: Download & verify official Wintun 0.14.1 (amd64)
+        id: wintun
+        shell: pwsh
+        env:
+          WINTUN_VERSION: "0.14.1"
+          WINTUN_URL: "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          WINTUN_ZIP_SHA256: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+          WINTUN_AMD64_DLL_SHA256: "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workDir = Join-Path $env:RUNNER_TEMP "wintun-$($env:WINTUN_VERSION)"
+          $zipPath = Join-Path $workDir "wintun-$($env:WINTUN_VERSION).zip"
+          $extractDir = Join-Path $workDir "extracted"
+          New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Write-Host "Downloading $($env:WINTUN_URL) (attempt $attempt/3)..."
+              Invoke-WebRequest -Uri $env:WINTUN_URL -OutFile $zipPath -MaximumRedirection 5 -TimeoutSec 60
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Attempt $attempt failed: $_"
+              if ($attempt -lt 3) { Start-Sleep -Seconds ($attempt * 3) }
+            }
+          }
+          if (-not $downloaded) {
+            throw "Failed to download official Wintun archive from $($env:WINTUN_URL)"
+          }
+
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($zipHash -ne $env:WINTUN_ZIP_SHA256.ToLowerInvariant()) {
+            throw "Wintun zip SHA-256 mismatch: got $zipHash, want $($env:WINTUN_ZIP_SHA256)"
+          }
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+          $dllPath = Join-Path $extractDir "wintun\bin\amd64\wintun.dll"
+          if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+            throw "Expected amd64 wintun.dll not found at $dllPath"
+          }
+
+          $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($dllHash -ne $env:WINTUN_AMD64_DLL_SHA256.ToLowerInvariant()) {
+            throw "wintun.dll SHA-256 mismatch: got $dllHash, want $($env:WINTUN_AMD64_DLL_SHA256)"
+          }
+
+          $sig = Get-AuthenticodeSignature -LiteralPath $dllPath
+          if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "WireGuard LLC") {
+            throw "wintun.dll signature check failed: status=$($sig.Status), signer=$($sig.SignerCertificate.Subject)"
+          }
+
+          Write-Host "Verified official Wintun $($env:WINTUN_VERSION) amd64 DLL (sha256=$dllHash, signer=$($sig.SignerCertificate.Subject))"
+          "dll_path=$dllPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "dll_sha256=$dllHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build Windows GUI binary (experimental VLAN + embedded Wintun)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $tag = "${{ github.ref_name }}"
+          $outExe = "release\WeSpeak-$tag-windows-amd64.exe"
+          $dllPath = "${{ steps.wintun.outputs.dll_path }}"
+          $dllSHA = "${{ steps.wintun.outputs.dll_sha256 }}"
           New-Item -ItemType Directory -Path "release" -Force | Out-Null
-          .\scripts\build-windows.ps1 -Arch amd64 -Version $tag -Output "release\WeSpeak-$tag-windows-amd64.exe"
+          .\scripts\build-windows.ps1 `
+            -Arch amd64 `
+            -Version $tag `
+            -WintunPath $dllPath `
+            -WintunSHA256 $dllSHA `
+            -Output $outExe
+
+          $meta = (go version -m $outExe | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "go version -m failed for $outExe"
+          }
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,embed_wintun\s*$') {
+            throw "Built release binary missing experimental_vlan,embed_wintun build tags:`n$meta"
+          }
+          if ($meta -notmatch '(?m)^\s*build\s+CGO_ENABLED=0\s*$') {
+            throw "Built release binary is not CGO_ENABLED=0:`n$meta"
+          }
+          $exeAscii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($outExe))
+          if ($exeAscii.IndexOf($dllSHA, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Built release binary missing pinned embeddedWintunSHA256 ($dllSHA)"
+          }
+          if (Test-Path -LiteralPath "internal\vlan\embedded") {
+            throw "Staged internal\vlan\embedded directory was not cleaned up"
+          }
 
       - name: Build & package cross-platform CLI (ts3cli)
         shell: pwsh

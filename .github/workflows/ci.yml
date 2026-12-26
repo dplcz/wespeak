@@ -118,15 +118,35 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      - name: Run go vet (experimental VLAN)
+        run: go vet -tags experimental_vlan ./...
+
       - name: Run all tests
         run: go test -count=1 ./...
+
+      - name: Run experimental VLAN tests
+        run: go test -count=1 -tags experimental_vlan ./internal/vlan ./client ./service ./cmd/ts3gui
 
       - name: Check all four release assets and the manifest signature
         run: go test -count=1 ./scripts/release_manifest.go ./scripts/release_manifest_test.go
 
-      - name: Verify Windows GUI build
+      - name: Verify Windows GUI build (default)
         shell: pwsh
         run: .\scripts\build-windows.ps1
+
+      - name: Verify Windows GUI build (experimental VLAN)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outExe = "dist\WeSpeak-vlan.exe"
+          .\scripts\build-windows.ps1 -EnableVLAN -Output $outExe
+          $meta = (go version -m $outExe | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "go version -m failed for $outExe"
+          }
+          if ($meta -notmatch '-tags=.*experimental_vlan') {
+            throw "Built VLAN binary missing experimental_vlan build tag:`n$meta"
+          }
 
   linux-core-test:
     name: Core tests and audio loopback (Linux)

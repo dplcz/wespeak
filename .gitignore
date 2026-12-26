@@ -15,6 +15,7 @@ ts3gui.exe
 cmd/ts3gui/rsrc_*.syso
 cmd/ts3gui/winres/icon.png
 cmd/ts3android/.mygo/
+internal/vlan/embedded/
 
 # Go tooling & profiling
 coverage.txt
