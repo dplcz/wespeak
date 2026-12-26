@@ -2,6 +2,7 @@ package components
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -18,12 +19,30 @@ const (
 	unsavedPulseStep    = 60 * time.Millisecond
 )
 
-type unsavedLocalKey struct{ form string }
+type unsavedLocalKey struct {
+	st   *store.AppStore
+	form string
+}
 
 type unsavedLocalState struct {
 	lastSeq      uint64
 	lastResetGen uint64
 	savedUntil   time.Time
+}
+
+var (
+	unsavedStateMu sync.Mutex
+	unsavedStates  = make(map[unsavedLocalKey]*unsavedLocalState)
+)
+
+func unsavedStateFor(st *store.AppStore, formKey string) *unsavedLocalState {
+	key := unsavedLocalKey{st: st, form: formKey}
+	local := unsavedStates[key]
+	if local == nil {
+		local = &unsavedLocalState{}
+		unsavedStates[key] = local
+	}
+	return local
 }
 
 // UnsavedPulseAlpha returns a subtle breathing opacity in [0.55, 1.0] for active unsaved indicators.
@@ -48,18 +67,17 @@ func UnsavedBorderColor(p *theme.Palette, dirty bool, now time.Time) s.Color {
 
 // ApplyUnsavedBorder highlights el with a pulsing amber border when dirty and restores p.Border when clean.
 func ApplyUnsavedBorder(el ui.Element, p *theme.Palette, dirty bool, now time.Time) ui.Element {
-	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	return el.Border(1, UnsavedBorderColor(p, dirty, now))
+	return el.Style(s.BorderWidth(1), s.BorderColor(UnsavedBorderColor(p, dirty, now)))
 }
 
 func resolveSavedBannerVisible(st *store.AppStore, formKey string, dirty bool) (showSaved bool, remaining time.Duration) {
 	c := ui.Current()
 	seq, active, resetGen, _ := st.FormSavedState(formKey)
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	local := ui.Local(c.Root(), unsavedLocalKey{formKey}, func() unsavedLocalState {
-		return unsavedLocalState{}
-	})
 	now := c.Now()
+
+	unsavedStateMu.Lock()
+	defer unsavedStateMu.Unlock()
+	local := unsavedStateFor(st, formKey)
 	if resetGen != local.lastResetGen {
 		local.lastResetGen = resetGen
 		local.lastSeq = seq
@@ -87,26 +105,85 @@ func resolveSavedBannerVisible(st *store.AppStore, formKey string, dirty bool) (
 	return true, remaining
 }
 
+func clearExpiredSavedBanner(st *store.AppStore, formKey string) {
+	unsavedStateMu.Lock()
+	defer unsavedStateMu.Unlock()
+	if local := unsavedStates[unsavedLocalKey{st: st, form: formKey}]; local != nil {
+		local.savedUntil = time.Time{}
+	}
+}
+
+func startUnsavedPulse(c *ui.Context) *ui.Signal[float32] {
+	pulse := ui.NewSignal(UnsavedPulseAlpha(c.Now()))
+	var cancel func()
+	var schedule func()
+	schedule = func() {
+		cancel = c.After(unsavedPulseStep, func() {
+			pulse.Set(UnsavedPulseAlpha(c.Now()))
+			schedule()
+		})
+	}
+	schedule()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return pulse
+}
+
+func startSavedExpiry(c *ui.Context, st *store.AppStore, formKey string, remaining time.Duration) *ui.Signal[bool] {
+	expired := ui.NewSignal(false)
+	cancel := c.After(remaining, func() {
+		clearExpiredSavedBanner(st, formKey)
+		expired.Set(true)
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return expired
+}
+
 // UnsavedStatusPill renders a reusable pulsing amber "未保存修改" pill while dirty,
 // or a brief green "已保存" confirmation pill immediately after a successful save.
 // It returns true when either indicator is visible.
 func UnsavedStatusPill(st *store.AppStore, formKey string, dirty bool) bool {
 	c := ui.Current()
-	p := st.PaletteTokens()
 	if dirty {
 		_, _ = resolveSavedBannerVisible(st, formKey, true)
-		alpha := UnsavedPulseAlpha(c.Now())
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(unsavedPulseStep)
-		// TODO(mygo 1.0): .Background(p.WhisperSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(p.Whisper.Alpha(0.35 + 0.40*alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Key("unsaved-pill-"+formKey).Style(s.Padding(3, 9), s.Gap(5), s.Radius(999), s.Align(s.Center), s.NoShrink(true), s.Background(p.WhisperSoft), s.BorderWidth(1), s.BorderColor(p.Whisper.Alpha(0.35+0.40*alpha))).
-			Children(func() {
-				// TODO(mygo 1.0): .Background(p.Whisper.Alpha(alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(p.Whisper.Alpha(alpha)), s.NoShrink(true))
-				// TODO(mygo 1.0): .TextColor(p.Whisper) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("未保存修改").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Whisper), s.SingleLine(true))
-			})
+		pulse := startUnsavedPulse(c)
+		ui.Row().Key("unsaved-pill-"+formKey).Style(
+			s.Padding(3, 9),
+			s.Gap(5),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.NoShrink(true),
+			s.Background(overlayColor(st, func(p *theme.Palette) s.Color { return p.WhisperSoft })),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Whisper.Alpha(0.35 + 0.40*pulse.Get())
+			}),
+		).Children(func() {
+			ui.Box().Style(
+				s.Width(7),
+				s.Height(7),
+				s.Radius(4),
+				s.Background(func() s.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().Whisper.Alpha(pulse.Get())
+				}),
+				s.NoShrink(true),
+			)
+			ui.Text("未保存修改").Style(
+				s.FontSize(11.5),
+				s.FontWeight(600),
+				s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.Whisper })),
+				s.SingleLine(true),
+			)
+		})
 		return true
 	}
 
@@ -114,31 +191,71 @@ func UnsavedStatusPill(st *store.AppStore, formKey string, dirty bool) bool {
 	if !showSaved {
 		return false
 	}
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(min(remaining, 250*time.Millisecond))
-	// TODO(mygo 1.0): .Background(p.TalkingSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.Talking.Alpha(0.45)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Row().Key("saved-pill-"+formKey).Style(s.Padding(3, 9), s.Gap(4), s.Radius(999), s.Align(s.Center), s.NoShrink(true), s.Background(p.TalkingSoft), s.BorderWidth(1), s.BorderColor(p.Talking.Alpha(0.45))).
-		Children(func() {
-			// TODO(mygo 1.0): .TextColor(p.Talking) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Icon(theme.IconCheck).Style(s.Width(12), s.Height(12), s.TextColor(p.Talking), s.NoShrink(true))
-			// TODO(mygo 1.0): .TextColor(p.Talking) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("已保存").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Talking), s.SingleLine(true))
+	expired := startSavedExpiry(c, st, formKey, remaining)
+	ui.Show(func() bool { return !expired.Get() }, func() {
+		ui.Row().Key("saved-pill-"+formKey).Style(
+			s.Padding(3, 9),
+			s.Gap(4),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.NoShrink(true),
+			s.Background(overlayColor(st, func(p *theme.Palette) s.Color { return p.TalkingSoft })),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Talking.Alpha(0.45)
+			}),
+		).Children(func() {
+			ui.Icon(theme.IconCheck).Style(
+				s.Width(12),
+				s.Height(12),
+				s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.Talking })),
+				s.NoShrink(true),
+			)
+			ui.Text("已保存").Style(
+				s.FontSize(11.5),
+				s.FontWeight(600),
+				s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.Talking })),
+				s.SingleLine(true),
+			)
 		})
+	})
 	return true
 }
 
 // UnsavedAccentBar renders a fixed-height 2px strip so dirty/saved feedback never shifts modal layout.
 func UnsavedAccentBar(st *store.AppStore, formKey string, dirty bool) {
 	c := ui.Current()
-	p := st.PaletteTokens()
-	col := s.Transparent
 	if dirty {
 		_, _ = resolveSavedBannerVisible(st, formKey, true)
-		alpha := UnsavedPulseAlpha(c.Now())
-		col = p.Whisper.Alpha(0.30 + 0.55*alpha)
-	} else if showSaved, _ := resolveSavedBannerVisible(st, formKey, false); showSaved {
-		col = p.Talking.Alpha(0.55)
+		pulse := startUnsavedPulse(c)
+		ui.Box().Key("unsaved-bar-"+formKey).Style(
+			s.Height(2),
+			s.Width(s.Percent(100)),
+			s.Radius(1),
+			s.Background(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Whisper.Alpha(0.30 + 0.55*pulse.Get())
+			}),
+		)
+		return
 	}
-	ui.Box().Key("unsaved-bar-"+formKey).Style(s.Height(2), s.Width(s.Percent(100)), s.Radius(1), s.Background(col))
+	showSaved, remaining := resolveSavedBannerVisible(st, formKey, false)
+	if !showSaved {
+		ui.Box().Key("unsaved-bar-"+formKey).Style(s.Height(2), s.Width(s.Percent(100)), s.Radius(1), s.Background(s.Transparent))
+		return
+	}
+	expired := startSavedExpiry(c, st, formKey, remaining)
+	ui.Box().Key("unsaved-bar-"+formKey).Style(
+		s.Height(2),
+		s.Width(s.Percent(100)),
+		s.Radius(1),
+		s.Background(func() s.Color {
+			st.Revision.Get()
+			if expired.Get() {
+				return s.Transparent
+			}
+			return st.PaletteTokens().Talking.Alpha(0.55)
+		}),
+	)
 }

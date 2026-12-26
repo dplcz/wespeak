@@ -41,16 +41,20 @@ func TestUnsavedPulseAlphaAndBorder(t *testing.T) {
 
 func TestUnsavedStatusPillLifecycle(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
-	dirty := false
+	dirty := ui.NewSignal(false)
 	formKey := "test-pill"
 
 	view := ui.NewTester(func() {
 		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
 		ui.Row().Children(func() {
-			UnsavedStatusPill(st, formKey, dirty)
+			ui.Dynamic(func() {
+				st.Revision.Get()
+				UnsavedStatusPill(st, formKey, dirty.Get())
+			})
 		})
 	}, 320, 100)
+	defer view.Close()
 
 	view.Frame()
 	if view.HasText("未保存修改") || view.HasText("已保存") {
@@ -58,15 +62,16 @@ func TestUnsavedStatusPillLifecycle(t *testing.T) {
 	}
 
 	// Dirty state shows amber pulsing pill.
-	dirty = true
+	dirty.Set(true)
 	view.Frame()
 	if !view.HasText("未保存修改") || view.HasText("已保存") {
 		t.Fatalf("dirty state mismatch, texts=%v", view.Texts())
 	}
 
 	// Saving clears dirty and shows green saved confirmation pill.
-	dirty = false
+	dirty.Set(false)
 	st.MarkFormSaved(formKey)
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") || !view.HasText("已保存") {
 		t.Fatalf("saved state mismatch, texts=%v", view.Texts())
@@ -81,21 +86,23 @@ func TestUnsavedStatusPillLifecycle(t *testing.T) {
 
 	// New edit immediately switches to unsaved pill even if a save just occurred.
 	st.MarkFormSaved(formKey)
+	st.Bump()
 	view.Frame()
 	if !view.HasText("已保存") {
 		t.Fatalf("expected 已保存 pill, texts=%v", view.Texts())
 	}
-	dirty = true
+	dirty.Set(true)
 	view.Frame()
 	if !view.HasText("未保存修改") || view.HasText("已保存") {
 		t.Fatalf("editing right after save should replace 已保存 with 未保存修改, texts=%v", view.Texts())
 	}
 	// Reverting manually after editing must NOT resurrect the old 已保存 pill.
-	dirty = false
+	dirty.Set(false)
 	view.Frame()
 	if view.HasText("未保存修改") || view.HasText("已保存") {
 		t.Fatalf("reverting after edit should return clean without resurrecting 已保存, texts=%v", view.Texts())
 	}
+	assertCleanReactiveTest(t, view)
 }
 
 func newConnectedUnsavedTestStore(t *testing.T) (*ts3mock.Server, *store.AppStore, chan func()) {
@@ -152,8 +159,10 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 		c.SetTheme(st.PaletteTokens().UI)
 		serverEditModal(st)
 	}, 900, 700)
+	defer view.Close()
 
 	st.OpenServerEditModal()
+	st.Bump()
 	drainNext(t, posted) // initial GetServerInfo refresh
 	view.Frame()
 	if view.HasText("未保存修改") || view.HasText("已保存") {
@@ -162,6 +171,7 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 
 	origName := st.ServerEditModal.Name
 	st.ServerEditModal.Name = "Edited Server"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") || !st.ServerEditModal.Dirty {
 		t.Fatalf("expected unsaved indicator after edit, texts=%v", view.Texts())
@@ -169,6 +179,7 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 
 	// Reverting back to saved snapshot clears dirty automatically.
 	st.ServerEditModal.Name = origName
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") || st.ServerEditModal.Dirty {
 		t.Fatalf("expected reverting field to clear dirty, texts=%v", view.Texts())
@@ -176,6 +187,7 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 
 	// Error during save keeps modal open, dirty state, and user edits intact.
 	st.ServerEditModal.Name = "Rejected Server"
+	st.Bump()
 	view.Frame()
 	srv.InjectPermissionDenied("serveredit")
 	if err := view.Click("保存设置"); err != nil {
@@ -212,6 +224,7 @@ func TestServerEditModalUnsavedAndStayOpen(t *testing.T) {
 	if st.ServerEditModal.Open {
 		t.Fatal("expected cancel to close server edit modal")
 	}
+	assertCleanReactiveTest(t, view)
 }
 
 func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
@@ -222,14 +235,17 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 		c.SetTheme(st.PaletteTokens().UI)
 		channelEditorModal(st)
 	}, 900, 700)
+	defer view.Close()
 
 	st.OpenEditChannelModal(ch)
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") {
 		t.Fatalf("expected clean channel modal on open, texts=%v", view.Texts())
 	}
 
 	st.ChannelEditorModal.Name = "Updated Lobby"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected unsaved indicator after channel edit, texts=%v", view.Texts())
@@ -277,6 +293,7 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 	st.OpenEditChannelModal(nonDefault)
 	st.ChannelEditorModal.Name = "First In-Flight"
 	st.ChannelEditorModal.Password = "newpw"
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存修改"); err != nil {
 		t.Fatal(err)
@@ -284,6 +301,7 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 	// Simulate user continuing to edit before the async dispatch lands.
 	st.ChannelEditorModal.Name = "Second Unsaved"
 	st.ChannelEditorModal.ClearPassword = true
+	st.Bump()
 	deadline := time.After(3 * time.Second)
 	for st.ChannelEditorModal.Submitting {
 		select {
@@ -303,6 +321,7 @@ func TestChannelEditorModalUnsavedAndStayOpen(t *testing.T) {
 	if !view.HasText("未保存修改") || view.HasText("已保存") {
 		t.Fatalf("expected 未保存修改 (not 已保存) when in-flight edits exist, texts=%v", view.Texts())
 	}
+	assertCleanReactiveTest(t, view)
 }
 
 func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
@@ -312,8 +331,10 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 		c.SetTheme(st.PaletteTokens().UI)
 		bookmarkModal(st)
 	}, 900, 700)
+	defer view.Close()
 
 	st.OpenNewBookmarkModal()
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") {
 		t.Fatalf("expected clean new bookmark modal on open, texts=%v", view.Texts())
@@ -321,6 +342,7 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 
 	// Missing address keeps modal open with error & dirty preserved.
 	st.BookmarkModal.Name = "My Voice"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected unsaved indicator after bookmark name edit, texts=%v", view.Texts())
@@ -336,6 +358,7 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 	// Create succeeds -> stays open, transitions to edit mode, clears secret inputs, shows 已保存.
 	st.BookmarkModal.Address = "voice.example.com:9987"
 	st.BookmarkModal.ServerPassword = "secret"
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存书签"); err != nil {
 		t.Fatal(err)
@@ -356,6 +379,7 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 
 	// Subsequent save updates existing bookmark (no duplicate) and stays open.
 	st.BookmarkModal.Notes = "Team channel"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected unsaved indicator on follow-up edit, texts=%v", view.Texts())
@@ -372,6 +396,7 @@ func TestBookmarkModalUnsavedCreateToEditAndStayOpen(t *testing.T) {
 	if len(st.Bookmarks) != 1 {
 		t.Fatalf("expected 1 bookmark (updated in place), got %d", len(st.Bookmarks))
 	}
+	assertCleanReactiveTest(t, view)
 }
 
 func TestProfileModalUnsavedAndStayOpen(t *testing.T) {
@@ -381,14 +406,17 @@ func TestProfileModalUnsavedAndStayOpen(t *testing.T) {
 		c.SetTheme(st.PaletteTokens().UI)
 		profileModal(st)
 	}, 900, 700)
+	defer view.Close()
 
 	st.OpenProfileModal()
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") {
 		t.Fatalf("expected clean profile modal on open, texts=%v", view.Texts())
 	}
 
 	st.ProfileModal.Nickname = "RenamedUser"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected unsaved indicator after nickname edit, texts=%v", view.Texts())
@@ -397,6 +425,7 @@ func TestProfileModalUnsavedAndStayOpen(t *testing.T) {
 	// Failed save keeps modal open, dirty, and edits.
 	srv.InjectPermissionDenied("clientupdate")
 	st.ProfileModal.Description = "bio"
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存"); err != nil {
 		t.Fatal(err)
@@ -417,4 +446,5 @@ func TestProfileModalUnsavedAndStayOpen(t *testing.T) {
 	if !st.ProfileModal.Open || st.ProfileModal.Error != "" || view.HasText("未保存修改") || !view.HasText("已保存") {
 		t.Fatalf("expected open clean saved profile modal: %+v texts=%v", st.ProfileModal, view.Texts())
 	}
+	assertCleanReactiveTest(t, view)
 }
