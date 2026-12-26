@@ -82,6 +82,7 @@ func TestSettingsViewAccordionDefaultsAndLiveSummaries(t *testing.T) {
 
 	// Dirty download mirror surfaces on collapsed header badge & summary.
 	st.UpdateMirrorInput = "https://mirror.example.com/"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存") || !view.HasText("有未保存修改") {
 		t.Fatalf("expected dirty mirror summary while collapsed, texts=%v", view.Texts())
@@ -135,8 +136,10 @@ func TestSettingsViewNestedHotkeysAndNavigationReset(t *testing.T) {
 
 	// Navigating away and back resets accordion local state cleanly.
 	st.ActivePage = store.PageBookmarks
+	st.Bump()
 	view.Frame()
 	st.ActivePage = store.PageSettings
+	st.Bump()
 	view.Frame()
 	if view.HasText("按键说话（按住）") || view.HasText("切换闭麦（全局）") {
 		t.Fatalf("expected shortcuts collapsed again after page navigation, texts=%v", view.Texts())

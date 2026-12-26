@@ -140,7 +140,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newMobileTestStore(t, false)
-			tester := ui.NewTester(func() { AppView(st) }, tc.w, tc.h)
+			tester := ui.NewTester(func() { AppView(st) }, float32(tc.w), float32(tc.h))
 			tester.Frame()
 
 			maxW := float32(tc.w)
@@ -178,6 +178,7 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	// OpenPrivateChat jumps directly to MobileTabChat and closes Inspector sheet.
 	st.MobileInspectorOpen = true
 	st.OpenPrivateChat(service.ClientDTO{ID: 2, UID: "uid-alice", Name: "Alice"})
+	st.Bump()
 	tester.Frame()
 	if st.MobileWorkspaceTab != store.MobileTabChat {
 		t.Fatalf("expected OpenPrivateChat to switch to MobileTabChat, got %v", st.MobileWorkspaceTab)
@@ -199,24 +200,31 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 
 	// Exercise all mobile bottom sheets cleanly without panics.
 	st.MobileSessionSheetOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.MobileSessionSheetOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.NetPopoverOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.NetPopoverOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.QuickAudioPopoverOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.QuickAudioPopoverOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.InspectClient(2)
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 1200*time.Millisecond)
 	if !st.MobileInspectorOpen {
@@ -228,6 +236,7 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	}
 	assertWithinWidth(t, tester, "TA 的通话音量", 360)
 	st.MobileInspectorOpen = false
+	st.Bump()
 	advanceFrames(tester, 1200*time.Millisecond)
 }
 
@@ -248,6 +257,7 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	assertWithinWidth(t, tester, "默认账号", 360)
 
 	st.MobileIdentityEditing = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "身份属性", 360)
 	assertWithinWidth(t, tester, "提升安全等级", 360)
@@ -270,39 +280,53 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 
 	// Exercise all modals at narrow 360px phone viewport
 	st.QuickConnectModalOpen = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "快速连接服务器", 360)
 	st.QuickConnectModalOpen = false
+	st.Bump()
 
 	st.OpenNewBookmarkModal()
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "新建书签", 360)
 	st.BookmarkModal.Open = false
+	st.Bump()
 
 	st.ChannelPasswordModal = store.ChannelPasswordModalState{Open: true, ChannelName: "私密房"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "输入频道密码", 360)
 	st.ChannelPasswordModal.Open = false
+	st.Bump()
 
 	st.ProfileModal = store.ProfileModalState{Open: true, Nickname: "PhoneUser"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "个人资料与状态", 360)
 	st.ProfileModal.Open = false
+	st.Bump()
 
 	st.PokeModal = store.PokeModalState{Open: true, ClientName: "Alice"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "戳一戳 Alice", 360)
 	st.PokeModal.Open = false
+	st.Bump()
 
 	st.WhisperModal.Open = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "选择悄悄话对象", 360)
 	st.WhisperModal.Open = false
+	st.Bump()
 
 	st.IdentityCreateModal = store.IdentityCreateModalState{Open: true, MinLevel: 10}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "新建身份", 360)
 	st.IdentityCreateModal.Open = false
+	st.Bump()
 }
 
 func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
@@ -433,7 +457,7 @@ func TestHandlePhoneBackPriority(t *testing.T) {
 	st.QuickAudioPopoverOpen = true
 	st.MobileInspectorOpen = true
 	st.QuickConnectModalOpen = true
-	st.Palette.Open = true
+	st.Palette.Open.Set(true)
 
 	// 1. Overlays close before any navigation.
 	for _, want := range []string{"palette", "quickconnect", "inspector", "quickaudio", "net", "session"} {

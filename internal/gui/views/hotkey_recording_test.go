@@ -66,19 +66,19 @@ func TestHotkeyRecording(t *testing.T) {
 		t.Run(tc.action, func(t *testing.T) {
 			begin(t, *tc.value, tc.action)
 			if tc.action == "ptt" || tc.action == "whisper" {
-				view.KeyDown(tc.key)
+				view.KeyPress(0, tc.key)
 				view.Frame()
 				if st.PTTPressed || st.WhisperPressed {
 					t.Fatal("recording activated a voice key")
 				}
-				view.KeyUp(tc.key)
+				view.KeyUp(0, tc.key)
 				view.Frame()
-				view.KeyDown(tc.key)
+				view.KeyPress(0, tc.key)
 				view.Frame()
 				if st.PTTPressed != (tc.action == "ptt") || st.WhisperPressed != (tc.action == "whisper") {
 					t.Errorf("fresh %s press did not activate its binding", tc.action)
 				}
-				view.KeyUp(tc.key)
+				view.KeyUp(0, tc.key)
 				view.Frame()
 				if st.PTTPressed || st.WhisperPressed {
 					t.Error("release left a voice key active")
@@ -94,9 +94,9 @@ func TestHotkeyRecording(t *testing.T) {
 	}
 	t.Run("record only new presses", func(t *testing.T) {
 		before := st.Prefs.ShowWindowHotkey
-		view.KeyDown(ui.KeyF9)
+		view.KeyPress(0, ui.KeyF9)
 		begin(t, before, "show")
-		view.KeyUp(ui.KeyF9)
+		view.KeyUp(0, ui.KeyF9)
 		view.KeyRepeat(ui.Cmd, ui.KeyG)
 		view.Key(0, ui.KeyF)
 		view.Key(0, ui.KeySpace)
@@ -111,13 +111,14 @@ func TestHotkeyRecording(t *testing.T) {
 	t.Run("app shortcut", func(t *testing.T) {
 		begin(t, st.Prefs.ShowWindowHotkey, "show")
 		view.Key(ui.Cmd, ui.KeyK)
-		if st.Palette.Open || st.Prefs.ShowWindowHotkey != "CmdOrCtrl+K" {
+		if st.Palette.Open.Peek() || st.Prefs.ShowWindowHotkey != "CmdOrCtrl+K" {
 			t.Fatal("application shortcut intercepted the recording")
 		}
 	})
 	t.Run("audio settings", func(t *testing.T) {
 		begin(t, hk.ToggleInputMute, "mute")
 		st.ActivePage = store.PageAudio
+		st.Bump()
 		view.Frame()
 		if st.RecordingHotkey != "" {
 			t.Fatal("recording outlived its settings button")

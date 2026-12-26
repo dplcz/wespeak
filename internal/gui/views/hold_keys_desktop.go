@@ -17,11 +17,12 @@ import (
 // Use a separate widget ID: the next Enter press after recording must not
 // click the newly assigned shortcut button and restart recording.
 func hotkeyRecorder(st *store.AppStore, kind, label string) ui.Element {
-	button := ui.PrimaryButton(label).Key("recording-" + kind)
-	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-	// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-	return button.Focus().HandleInput(func(ev ui.InputEvent) bool {
-		if st.RecordingHotkey != kind || ev.Kind != ui.InputKeyDown {
+	button := ui.PrimaryButton(label).Key("recording-" + kind).AutoFocus()
+	return button.OnKey(func(ev ui.KeyEvent) bool {
+		if st.RecordingHotkey != kind {
+			return false
+		}
+		if ev.Key == ui.KeyUnknown {
 			return false
 		}
 		if ev.Repeat {
@@ -30,6 +31,7 @@ func hotkeyRecorder(st *store.AppStore, kind, label string) ui.Element {
 		key := ev.Key
 		if key == ui.KeyEscape {
 			st.CancelHotkeyRecording()
+			st.Bump()
 			return true
 		}
 		name := desktop.KeyNameFromUIKey(key)
@@ -39,6 +41,7 @@ func hotkeyRecorder(st *store.AppStore, kind, label string) ui.Element {
 		if name != "" {
 			st.CancelHotkeyRecording()
 			st.SetHotkey(kind, name)
+			st.Bump()
 		}
 		return true
 	})
@@ -81,16 +84,19 @@ func globalHotkey(key ui.Key, mods ui.Modifiers) string {
 
 func pollFocusedHoldKeys(st *store.AppStore) {
 	c := ui.Current()
-	if st.WaitForKeyRelease && st.RecordingHotkey == "" && len(c.KeysDown()) == 0 {
+	keys := c.KeysDown()
+	if st.WaitForKeyRelease && st.RecordingHotkey == "" && len(keys) == 0 {
 		st.WaitForKeyRelease = false
 	}
 	blocked := st.HoldKeysBlocked() || !st.IsConnected()
+	changed := false
 	poll := func(action, raw string, pressed bool, focused *bool, set func(bool)) {
 		if _, global := st.HoldKeyStatus(action, raw); !blocked && global {
 			// A newly available monitor ignores keys already down. Clear
 			// only the old window press so it cannot outlive its owner.
 			if *focused {
 				set(false)
+				changed = true
 			}
 			return
 		}
@@ -99,10 +105,14 @@ func pollFocusedHoldKeys(st *store.AppStore) {
 		if down != pressed {
 			set(down)
 			*focused = down
+			changed = true
 		}
 	}
 	poll("ptt", st.Settings.Hotkeys.PushToTalk, st.PTTPressed, &st.FocusedPTT, st.SetPTT)
 	poll("whisper", st.Settings.Hotkeys.Whisper, st.WhisperPressed, &st.FocusedWhisper, st.SetWhisperActive)
+	if changed {
+		st.Bump()
+	}
 }
 
 func holdKeyHint(st *store.AppStore, includeWhisper bool) string {

@@ -30,13 +30,21 @@ func TestFocusedHoldFallback(t *testing.T) {
 	st.WhisperPressed = true // Received from the native monitor.
 	tester := ui.NewTester(func() {
 		c := ui.Current()
-		// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-		st.WindowActive = c.WindowActive()
-		pollFocusedHoldKeys(st)
+		winActive := c.WindowActive()
+		ui.Watch(func() bool {
+			if st.Revision != nil {
+				st.Revision.Get()
+			}
+			_ = c.KeysDown()
+			return winActive.Get()
+		}, func(active, _ bool) {
+			st.WindowActive = active
+			pollFocusedHoldKeys(st)
+		})
 	}, 400, 300)
 	tester.SetWindowActive(true)
 	tester.Frame()
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	if !st.PTTPressed || !st.WhisperPressed {
 		t.Fatal("fallback must handle V without overwriting the global F4 press")
@@ -47,20 +55,22 @@ func TestFocusedHoldFallback(t *testing.T) {
 		t.Fatal("blur should release only the focused binding")
 	}
 	st.BeginHotkeyRecording("ptt")
+	st.Bump()
 	if st.WhisperPressed {
 		t.Fatal("recording a shortcut left the previous hold active")
 	}
 	tester.SetWindowActive(true)
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	st.CancelHotkeyRecording()
+	st.Bump()
 	tester.Frame()
 	if st.PTTPressed {
 		t.Fatal("recording key activated the microphone before release")
 	}
-	tester.KeyUp(ui.KeyV)
+	tester.KeyUp(0, ui.KeyV)
 	tester.Frame()
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	if !st.PTTPressed {
 		t.Fatal("fresh press did not activate the fallback")
@@ -75,6 +85,7 @@ func TestFocusedHoldFallback(t *testing.T) {
 		t.Fatal("window did not recover its focused binding")
 	}
 	st.GlobalHoldKey = func(string, string) (string, bool) { return "", true }
+	st.Bump()
 	tester.Frame()
 	if st.PTTPressed {
 		t.Fatal("switching to the native monitor kept a stale window press")

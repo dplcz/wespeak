@@ -95,10 +95,10 @@ func TestAppViewDesktopDragMovesClientAndKeepsInspectorButtons(t *testing.T) {
 	}
 	ax, ay := aliceRect.X+aliceRect.W/2, aliceRect.Y+aliceRect.H/2
 	tx, ty := targetRect.X+targetRect.W/2, targetRect.Y+targetRect.H/2
-	tester.Press(ax, ay)
-	tester.Move(ax+12, ay+12)
-	tester.Move(tx, ty)
-	tester.Release(tx, ty)
+	tester.Press(ui.Point{X: ax, Y: ay}, 0)
+	tester.MoveTo(ui.Point{X: ax + 12, Y: ay + 12})
+	tester.MoveTo(ui.Point{X: tx, Y: ty})
+	tester.Release(ui.Point{X: tx, Y: ty})
 
 	deadline := time.After(3 * time.Second)
 	for {
