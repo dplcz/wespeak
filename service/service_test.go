@@ -270,9 +270,9 @@ func TestSevenServicesEndToEndAndErrorBranches(t *testing.T) {
 		}
 	}
 	_ = app.FlushVoiceTX()
-	if srv.VoiceRxCount() == 0 {
-		t.Fatal("expected mock server to receive encrypted C2S voice frames")
-	}
+	waitForCondition(t, 2*time.Second, "mock server to receive encrypted C2S voice frames", func() bool {
+		return srv.VoiceRxCount() > 0
+	})
 
 	if _, err := app.AudioDevice.SetInputDevice(ctx, SetAudioDeviceReq{DeviceID: "mic-usb"}); err != nil {
 		t.Fatal(err)
@@ -545,6 +545,25 @@ func TestBatch2AdminServices(t *testing.T) {
 	}
 	if _, err := app.Connection.DeleteBan(ctx, DeleteBanReq{BanID: 9999}); CodeOf(err) != ErrCodeNotFound {
 		t.Fatalf("expected NOT_FOUND for invalid ban id, got %v", err)
+	}
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, desc string, pred func() bool) {
+	t.Helper()
+	if pred() {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		<-ticker.C
+		if pred() {
+			return
+		}
+	}
+	if !pred() {
+		t.Fatalf("timed out after %s waiting for %s", timeout, desc)
 	}
 }
 
