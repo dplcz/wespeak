@@ -111,7 +111,8 @@ func TestAdminModalsAndChannelCRUD(t *testing.T) {
 
 	waitUntil("edited channel name synced", func() bool {
 		ch, ok := st.Session().ChannelsByID[createdCh.ID]
-		return !st.ChannelEditorModal.Open && ok && ch.Name == "Raid Alpha"
+		return st.ChannelEditorModal.Open && !st.ChannelEditorModal.Submitting &&
+			!st.ChannelEditorModal.HasUnsavedChanges() && ok && ch.Name == "Raid Alpha"
 	})
 
 	// 3. Move, grant talk power, kick channel, ban.
@@ -292,7 +293,8 @@ func TestAdminBatch2Modals(t *testing.T) {
 
 	waitUntil("server edit applied in store", func() bool {
 		srvDTO := st.Session().Server
-		return !st.ServerEditModal.Open && srvDTO.Name == "Guild Voice" && srvDTO.WelcomeMessage == "Welcome aboard" &&
+		return st.ServerEditModal.Open && !st.ServerEditModal.Submitting && !st.ServerEditModal.SyncDirty() &&
+			st.ServerEditModal.Password == "" && srvDTO.Name == "Guild Voice" && srvDTO.WelcomeMessage == "Welcome aboard" &&
 			srvDTO.HostMessage == "Be nice" && srvDTO.HostMessageMode == "modal" && srvDTO.MaxClients == 50 &&
 			srvDTO.HasPassword != nil && *srvDTO.HasPassword && srvDTO.NeededSecurityLevel != nil && *srvDTO.NeededSecurityLevel == 12
 	})

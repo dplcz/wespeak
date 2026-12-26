@@ -42,6 +42,7 @@ func (s *AppStore) OpenClientDBModal() {
 }
 
 func (s *AppStore) CloseClientDBModal() {
+	s.ClearFormSaved(FormKeyClientDBDesc)
 	if m := s.ClientDBModal; m != nil {
 		m.Open = false
 		if m.cancel != nil {
@@ -52,6 +53,7 @@ func (s *AppStore) CloseClientDBModal() {
 }
 
 func (s *AppStore) BackClientDBModal() {
+	s.ClearFormSaved(FormKeyClientDBDesc)
 	m := s.ClientDBModal
 	switch {
 	case m == nil:
@@ -120,6 +122,7 @@ func (s *AppStore) SearchClientDB(offset uint32) {
 		return
 	}
 	q := service.ListClientDBReq{SessionID: m.SessionID, Mode: m.Mode, Pattern: pattern, Offset: offset, Limit: ClientDBPageSize}
+	s.ClearFormSaved(FormKeyClientDBDesc)
 	m.Selected, m.Members, m.Channels = nil, nil, nil
 	m.Searched, m.ConfirmDelete, m.HasMore, m.VisibleOnly = false, false, false, false
 	m.GroupID, m.Description, m.ConfirmID = 0, "", ""
@@ -141,6 +144,7 @@ func (s *AppStore) SelectClientDBMember(member service.ClientRecordDTO) {
 	if !s.clientDBActive(m) || m.Busy {
 		return
 	}
+	s.ClearFormSaved(FormKeyClientDBDesc)
 	m.Selected, m.Verified = &member, false
 	m.Description = member.Description
 	m.GroupID, m.ConfirmID, m.ConfirmDelete = 0, "", false
@@ -199,6 +203,7 @@ func (s *AppStore) SaveClientDBDescription() {
 				}
 			}
 			m.Notice = "描述已保存"
+			s.MarkFormSaved(FormKeyClientDBDesc)
 		}, err
 	})
 }

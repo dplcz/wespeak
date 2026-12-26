@@ -866,7 +866,12 @@ func (s *AppStore) SubmitProfileModal() {
 	if desc != prevMe.Description {
 		profile.Description = &desc
 	}
-	s.ProfileModal.Open = false
+	origAvatar := s.ProfileModal.Avatar
+	token, started := s.BeginFormSubmit(FormKeyProfile)
+	if !started {
+		return
+	}
+	s.ProfileModal.Error = ""
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -882,12 +887,40 @@ func (s *AppStore) SubmitProfileModal() {
 			_, err = s.App.Connection.SetChannelCommander(ctx, service.SetChannelCommanderReq{SessionID: sessID, Enabled: commander})
 		}
 		s.DispatchUI(func() {
+			matched := s.FinishFormSubmit(FormKeyProfile, token)
 			if s.ActiveSessionID != sessID || s.Session() != session || !s.IsConnected() {
 				return
 			}
+			sameModal := matched && s.ProfileModal.Open && s.ProfileModal.Avatar == origAvatar
 			if err != nil {
-				s.PushErrorToast(err)
+				if sameModal {
+					s.ProfileModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
 				return
+			}
+			if cl, exists := session.ClientsByID[prevMe.ID]; exists {
+				cl.Name = nick
+				cl.Description = desc
+				cl.IsAway = away
+				cl.AwayMessage = awayMsg
+				cl.IsChannelCommander = commander
+				session.ClientsByID[prevMe.ID] = cl
+			}
+			if sameModal {
+				s.ProfileModal.Error = ""
+				s.ProfileModal.originalCommander = commander
+				if strings.TrimSpace(s.ProfileModal.Nickname) == nick {
+					s.ProfileModal.Nickname = nick
+				}
+				s.MarkFormSavedWithSnapshot(FormKeyProfile, ProfileFormSnapshot{
+					Nickname:         nick,
+					Description:      desc,
+					ChannelCommander: commander,
+					Away:             away,
+					AwayMessage:      awayMsg,
+				})
 			}
 			if away != prevAway {
 				if away {
@@ -1509,7 +1542,34 @@ func (s *AppStore) SubmitChannelEditorModal() {
 				return
 			}
 			if sameModal {
-				s.ChannelEditorModal = ChannelEditorModalState{}
+				if editing && err == nil {
+					s.ChannelEditorModal.Error = ""
+					if strings.TrimSpace(s.ChannelEditorModal.Name) == name {
+						s.ChannelEditorModal.Name = name
+					}
+					if req.Password != nil {
+						s.ChannelEditorModal.HasPassword = (*req.Password != "")
+						if s.ChannelEditorModal.Password == *req.Password {
+							s.ChannelEditorModal.Password = ""
+						}
+						if s.ChannelEditorModal.ClearPassword {
+							s.ChannelEditorModal.ClearPassword = false
+						}
+					}
+					snap := s.ChannelEditorModal
+					snap.Submitting = false
+					snap.Error = ""
+					snap.initial = nil
+					s.ChannelEditorModal.initial = &snap
+					s.MarkFormSaved(FormKeyChannelEditor)
+				} else if editing {
+					// Partial update: keep modal open and preserve dirty state so user can review/retry.
+					s.ChannelEditorModal.Error = "部分设置已保存，图标或订阅权限未全部保存：" + theme.FriendlyError(err)
+				} else {
+					// CreateChannel does not return the new channel ID; close after creation.
+					s.ChannelEditorModal = ChannelEditorModalState{}
+					s.ClearFormSaved(FormKeyChannelEditor)
+				}
 			}
 			if !s.IsSessionClosed(sessID) {
 				if cur, exists := s.Sessions[sessID]; exists && cur != nil {
@@ -2370,31 +2430,36 @@ func (s *AppStore) SubmitBookmarkModal() {
 	autoSub := s.BookmarkModal.AutoSubscribeAll
 	editingID := s.BookmarkModal.EditingID
 	m := s.BookmarkModal
-	s.BookmarkModal.Open = false
+	nick := strings.TrimSpace(m.Nickname)
+	ch := strings.TrimSpace(m.DefaultChannel)
+	notes := strings.TrimSpace(m.Notes)
+	idRef := m.IdentityID
+	tokTrim := strings.TrimSpace(m.DefaultToken)
+	token, started := s.BeginFormSubmit(FormKeyBookmark)
+	if !started {
+		return
+	}
 	s.BookmarkModal.Error = ""
 
 	go func() {
 		ctx := context.Background()
+		var saved service.BookmarkDTO
 		var err error
 		if editingID == "" {
-			_, err = s.App.Bookmark.Create(ctx, service.CreateBookmarkReq{
+			saved, err = s.App.Bookmark.Create(ctx, service.CreateBookmarkReq{
 				Name:             name,
 				Host:             host,
 				Port:             port,
 				ServerPassword:   m.ServerPassword,
-				DefaultChannel:   strings.TrimSpace(m.DefaultChannel),
+				DefaultChannel:   ch,
 				ChannelPassword:  m.ChannelPassword,
-				IdentityIDOrName: m.IdentityID,
-				Nickname:         strings.TrimSpace(m.Nickname),
-				DefaultToken:     strings.TrimSpace(m.DefaultToken),
+				IdentityIDOrName: idRef,
+				Nickname:         nick,
+				DefaultToken:     tokTrim,
 				AutoSubscribeAll: &autoSub,
-				Notes:            strings.TrimSpace(m.Notes),
+				Notes:            notes,
 			})
 		} else {
-			nick := strings.TrimSpace(m.Nickname)
-			ch := strings.TrimSpace(m.DefaultChannel)
-			notes := strings.TrimSpace(m.Notes)
-			idRef := m.IdentityID
 			req := service.UpdateBookmarkReq{
 				IDOrName:         editingID,
 				Name:             &name,
@@ -2415,16 +2480,63 @@ func (s *AppStore) SubmitBookmarkModal() {
 				cpw := m.ChannelPassword
 				req.ChannelPassword = &cpw
 			}
-			if strings.TrimSpace(m.DefaultToken) != "" {
-				tok := strings.TrimSpace(m.DefaultToken)
+			if tokTrim != "" {
+				tok := tokTrim
 				req.DefaultToken = &tok
 			}
-			_, err = s.App.Bookmark.Update(ctx, req)
+			saved, err = s.App.Bookmark.Update(ctx, req)
 		}
 		s.DispatchUI(func() {
+			matched := s.FinishFormSubmit(FormKeyBookmark, token)
+			sameModal := matched && s.BookmarkModal.Open && s.BookmarkModal.EditingID == editingID
 			if err != nil {
-				s.PushErrorToast(err)
+				if sameModal {
+					s.BookmarkModal.Error = theme.FriendlyError(err)
+				} else {
+					s.PushErrorToast(err)
+				}
 				return
+			}
+			if sameModal {
+				s.BookmarkModal.Error = ""
+				s.BookmarkModal.EditingID = saved.ID
+				s.BookmarkModal.HasServerPassword = saved.HasServerPassword
+				s.BookmarkModal.HasChannelPassword = saved.HasChannelPassword
+				s.BookmarkModal.HasDefaultToken = saved.HasDefaultToken
+				if strings.TrimSpace(s.BookmarkModal.Name) == name {
+					s.BookmarkModal.Name = name
+				}
+				if strings.TrimSpace(s.BookmarkModal.Address) == addr {
+					s.BookmarkModal.Address = addr
+				}
+				if strings.TrimSpace(s.BookmarkModal.Nickname) == nick {
+					s.BookmarkModal.Nickname = nick
+				}
+				if strings.TrimSpace(s.BookmarkModal.DefaultChannel) == ch {
+					s.BookmarkModal.DefaultChannel = ch
+				}
+				if strings.TrimSpace(s.BookmarkModal.Notes) == notes {
+					s.BookmarkModal.Notes = notes
+				}
+				if s.BookmarkModal.ServerPassword == m.ServerPassword {
+					s.BookmarkModal.ServerPassword = ""
+				}
+				if s.BookmarkModal.ChannelPassword == m.ChannelPassword {
+					s.BookmarkModal.ChannelPassword = ""
+				}
+				if strings.TrimSpace(s.BookmarkModal.DefaultToken) == tokTrim {
+					s.BookmarkModal.DefaultToken = ""
+				}
+				s.MarkFormSavedWithSnapshot(FormKeyBookmark, BookmarkFormSnapshot{
+					EditingID:        saved.ID,
+					Name:             name,
+					Address:          addr,
+					Nickname:         nick,
+					IdentityID:       idRef,
+					DefaultChannel:   ch,
+					AutoSubscribeAll: autoSub,
+					Notes:            notes,
+				})
 			}
 			s.PushToast(ToastNotice{Title: "书签已保存", Type: "success"})
 			s.RefreshBookmarks()
@@ -2733,6 +2845,22 @@ func (s *AppStore) SaveSelectedIdentity() {
 				s.PushErrorToast(err)
 				return
 			}
+			for i := range s.Identities {
+				if s.Identities[i].ID == id {
+					s.Identities[i].Name = name
+					s.Identities[i].DefaultNickname = nick
+					break
+				}
+			}
+			if s.SelectedIdentityID == id {
+				if strings.TrimSpace(s.IdentityEditName) == name {
+					s.IdentityEditName = name
+				}
+				if strings.TrimSpace(s.IdentityEditNick) == nick {
+					s.IdentityEditNick = nick
+				}
+			}
+			s.MarkFormSaved(IdentityFormKey(id))
 			s.PushToast(ToastNotice{Title: "身份信息已保存", Type: "success"})
 			s.RefreshIdentities()
 		})

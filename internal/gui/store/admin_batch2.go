@@ -325,6 +325,7 @@ func (s *AppStore) OpenServerEditModal() {
 	nextSeq := s.ServerEditModal.LoadSeq + 1
 	s.ServerEditModal = serverEditorState(sessID, srv, nextSeq)
 	s.ServerEditModal.Loading = true
+	s.ClearFormSaved(FormKeyServerEdit)
 	initial := s.ServerEditModal.initial
 
 	go func() {
@@ -345,7 +346,7 @@ func (s *AppStore) OpenServerEditModal() {
 			if sess := s.Sessions[sessID]; sess != nil {
 				sess.Server = info.Server
 			}
-			if s.ServerEditModal.Dirty {
+			if s.ServerEditModal.SyncDirty() {
 				return
 			}
 			page := s.ServerEditModal.Page
@@ -397,7 +398,11 @@ func (s *AppStore) SubmitServerEditModal() {
 				s.AppendActivity(sess, "server", fmt.Sprintf("已更新服务器设置「%s」", info.Server.Name))
 			}
 			if sameModal {
-				s.ServerEditModal = ServerEditModalState{}
+				page := s.ServerEditModal.Page
+				next := serverEditorState(sessID, info.Server, s.ServerEditModal.LoadSeq)
+				next.Page = page
+				s.ServerEditModal = next
+				s.MarkFormSaved(FormKeyServerEdit)
 			}
 			s.PushToast(ToastNotice{Title: "服务器设置已保存", Type: "success"})
 			s.notifyTrayDirty()

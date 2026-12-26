@@ -202,10 +202,16 @@ func clientDBDetail(c *ui.Context, st *store.AppStore, m *store.ClientDBModalSta
 		return
 	}
 	if row.HasDescription {
-		labeledField(c, p, "成员描述", func() {
+		descDirty := m.Description != row.Description
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "成员描述").FontSize(12.5).TextColor(p.TextSecondary).Grow(1).MinWidth(0)
+				UnsavedStatusPill(c, st, store.FormKeyClientDBDesc, descDirty)
+			})
+			UnsavedAccentBar(c, st, store.FormKeyClientDBDesc, descDirty)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c.Key("client-db-description"), &m.Description).MinWidth(0).Grow(1).Placeholder("描述").Disabled(m.Busy)
-				if ui.Button(c, "保存").Disabled(m.Busy || m.Description == row.Description).Clicked() {
+				if ui.Button(c, "保存").Disabled(m.Busy || !descDirty).Clicked() {
 					st.SaveClientDBDescription()
 				}
 			})
