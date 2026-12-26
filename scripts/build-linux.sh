@@ -22,7 +22,7 @@ fi
 
 mkdir -p "$root/bin" "$root/share/applications"
 export CGO_ENABLED=0
-GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="$ldflags" -o "$root/bin/WeSpeak" ./cmd/ts3gui
+GOOS=linux GOARCH="$arch" go build -trimpath -tags mygo_nowebview -ldflags="$ldflags" -o "$root/bin/WeSpeak" ./cmd/ts3gui
 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/ts3gui/winres/gen_icon.go "$root/$icon"
 cp assets/WeSpeak.desktop "$root/$entry"
 mkdir -p "$root/share/doc/wespeak"

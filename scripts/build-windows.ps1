@@ -149,12 +149,14 @@ try {
         $ldflags += " -X ts3client/internal/vlan.embeddedWintunSHA256=$wintunActualSHA"
     }
 
-    $buildArgs = @("build", "-trimpath")
+    $tags = @()
     if ($embedWintun) {
-        $buildArgs += @("-tags", "experimental_vlan,embed_wintun")
+        $tags += @("experimental_vlan", "embed_wintun")
     } elseif ($useVLAN) {
-        $buildArgs += @("-tags", "experimental_vlan")
+        $tags += @("experimental_vlan")
     }
+    $tags += "mygo_nowebview"
+    $buildArgs = @("build", "-trimpath", "-tags", ($tags -join ","))
     $buildArgs += @("-ldflags=$ldflags", "-o", $Output, "./cmd/ts3gui")
 
     Write-Host "[3/3] Building binary ($Output)..."

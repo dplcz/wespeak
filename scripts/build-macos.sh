@@ -62,7 +62,7 @@ cat > "$plist" <<EOF
 </plist>
 EOF
 plutil -lint "$plist"
-CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags="$ldflags" -o "$binary" ./cmd/ts3gui
+CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -tags mygo_nowebview -ldflags="$ldflags" -o "$binary" ./cmd/ts3gui
 
 entitlements=$(mktemp -t wespeak-entitlements)
 trap 'rm -f "$entitlements"' EXIT
