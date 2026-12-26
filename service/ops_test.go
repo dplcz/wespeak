@@ -113,6 +113,19 @@ func TestServiceOpsEndToEnd(t *testing.T) {
 	var logBuf bytes.Buffer
 	app, sid, ctx := connectOpsApp(t, srv, true, &logBuf)
 
+	// ts3mock emits enterPeer (Alice) immediately after enterSelf; because connectOpsApp
+	// disables AutoSubscribeAll, wait briefly until Alice is populated in Book.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := app.Channel.GetClient(ctx, GetClientReq{SessionID: sid, ClientName: "Alice"}); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for peer Alice to enter Book")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	// 1. Chat closed.
 	if _, err := app.Chat.SendChatClosed(ctx, SendChatClosedReq{SessionID: sid}); CodeOf(err) != ErrCodeInvalidArgument {
 		t.Fatalf("expected INVALID_ARGUMENT, got %v", err)
