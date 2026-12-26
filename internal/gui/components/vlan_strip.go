@@ -16,9 +16,16 @@ func isVLANChannelName(name string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), "_vlan")
 }
 
+func vlanTUNNotRunning(status service.VLANStatusResp) bool {
+	return status.Enabled && status.TUNSupported && !status.TUN.Running
+}
+
 func vlanQualityMeta(p *theme.Palette, status service.VLANStatusResp) (label string, dot ui.Color, soft ui.Color) {
 	if !status.Enabled {
 		return "未开启", p.TextMuted, p.Elevated
+	}
+	if vlanTUNNotRunning(status) {
+		return "网卡未启动", p.Danger, p.DangerSoft
 	}
 	switch status.Quality {
 	case "good":
@@ -57,7 +64,9 @@ func VLANTopBarBadge(c *ui.Context, st *store.AppStore, p *theme.Palette, chName
 	}
 	_, col, bg := vlanQualityMeta(p, status)
 	text := "VLAN · 未开启"
-	if status.Enabled {
+	if vlanTUNNotRunning(status) {
+		text = "VLAN · 网卡未启动"
+	} else if status.Enabled {
 		if status.AvgRTTMs > 0 {
 			text = fmt.Sprintf("VLAN · %s", formatVLANRTT(status.AvgRTTMs))
 		} else {
@@ -115,7 +124,34 @@ func VLANChannelStrip(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 		return
 	}
 
-	// Case 2: VLAN is actively running in this channel.
+	// Case 2: Enabled on a TUN-capable build, but the virtual network adapter is not running.
+	if vlanTUNNotRunning(status) {
+		msg := "已开启虚拟局域网，但虚拟网卡尚未启动。"
+		if !status.TUNElevated {
+			msg = "已开启虚拟局域网，但当前未以管理员身份运行，虚拟网卡尚未启动。"
+		}
+		ui.Row(c).Padding(6, 14).Gap(8).AlignItems(ui.Center).
+			Background(p.Elevated).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
+			ui.Icon(c, theme.IconSignal).Size(14, 14).TextColor(p.Danger).Shrink(0)
+			ui.Text(c, msg).
+				FontSize(12).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine()
+			if !status.TUNElevated && st.RelaunchElevated != nil {
+				if ui.PrimaryButton(c, "以管理员权限重启").Height(24).Disabled(st.VLAN.Busy).Clicked() {
+					st.StartVLANTUN()
+				}
+			} else if status.TUNElevated {
+				if ui.Button(c, "启动虚拟网卡").Height(24).Disabled(st.VLAN.Busy).Clicked() {
+					st.StartVLANTUN()
+				}
+			}
+			if ui.Button(c, "前往设置").Height(24).Clicked() {
+				st.OpenVLANSettings()
+			}
+		})
+		return
+	}
+
+	// Case 3: VLAN is actively running in this channel.
 	qLabel, qCol, qBG := vlanQualityMeta(p, status)
 	stripBG := p.Base
 	stripBorder := p.BorderSubtle
@@ -163,10 +199,6 @@ func VLANChannelStrip(c *ui.Context, st *store.AppStore, p *theme.Palette) {
 					Padding(1, 6).Radius(999).Background(p.Elevated).
 					Tooltip("为保持虚拟局域网连通，当前仅在本机静音麦克风或关闭扬声器，未向服务器发送静音标记").SingleLine()
 			}
-			if status.TUNSupported && !status.TUN.Running {
-				ui.Text(c, "网卡未启动").FontSize(11).FontWeight(500).TextColor(p.Danger).
-					Padding(1, 6).Radius(999).Background(p.DangerSoft).SingleLine()
-			}
 			if len(status.Warnings) > 0 {
 				ui.Textf(c, "%d 条告警", len(status.Warnings)).FontSize(11).FontWeight(500).TextColor(p.Danger).
 					Padding(1, 6).Radius(999).Background(p.DangerSoft).SingleLine()
@@ -212,6 +244,34 @@ func VLANStatusPopoverContent(c *ui.Context, st *store.AppStore) {
 			return
 		}
 
+		if vlanTUNNotRunning(status) {
+			msg := "虚拟网卡尚未启动，启动后即可查看通道状态与统计。"
+			if !status.TUNElevated {
+				msg = "当前未以管理员身份运行，虚拟网卡未启动；启动后即可查看通道状态与统计。"
+			}
+			ui.Text(c, msg).FontSize(12).TextColor(p.TextMuted)
+			if msg := strings.TrimSpace(st.VLAN.LastError); msg != "" {
+				ui.Text(c, msg).FontSize(11.5).TextColor(p.Danger)
+			} else if msg := strings.TrimSpace(status.LastError); msg != "" {
+				ui.Text(c, msg).FontSize(11.5).TextColor(p.Danger)
+			}
+			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				if !status.TUNElevated && st.RelaunchElevated != nil {
+					if ui.PrimaryButton(c, "以管理员权限重启").Height(30).Disabled(st.VLAN.Busy).Clicked() {
+						st.StartVLANTUN()
+					}
+				} else if status.TUNElevated {
+					if ui.PrimaryButton(c, "启动虚拟网卡").Height(30).Disabled(st.VLAN.Busy).Clicked() {
+						st.StartVLANTUN()
+					}
+				}
+				if ui.Button(c, "打开虚拟局域网设置").Height(30).Clicked() {
+					st.OpenVLANSettings()
+				}
+			})
+			return
+		}
+
 		// 3 headline metrics reusing netMetricBox styling
 		ui.Grid(c).Columns(3).Gap(8).Children(func() {
 			netMetricBox(c, p, "平均延迟", formatVLANRTT(status.AvgRTTMs))
@@ -247,22 +307,6 @@ func VLANStatusPopoverContent(c *ui.Context, st *store.AppStore) {
 			ui.Text(c, msg).
 				FontSize(11.5).TextColor(p.TextSecondary).
 				Padding(6, 10).Radius(8).Background(p.Elevated)
-		}
-		if status.TUNSupported && !status.TUN.Running {
-			msg := "虚拟网卡尚未启动，可在设置中重试启动。"
-			if !status.TUNElevated {
-				msg = "当前未以管理员身份运行，虚拟网卡未启动。"
-			}
-			ui.Column(c).Gap(6).Padding(8, 10).Radius(8).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, msg).FontSize(11.5).TextColor(p.Danger)
-				if !status.TUNElevated && st.RelaunchElevated != nil {
-					ui.Row(c).Children(func() {
-						if ui.PrimaryButton(c, "以管理员权限重启").Height(26).Disabled(st.VLAN.Busy).Clicked() {
-							st.StartVLANTUN()
-						}
-					})
-				}
-			})
 		}
 
 		// Per-peer live list (sorted by service)
