@@ -247,20 +247,20 @@ func TestDisconnectSessionTabRetainsTabAndCumulativeBytes(t *testing.T) {
 	}
 
 	// Reconnecting manually from the retained tab succeeds in-place without duplicating tabs
-	// and enters the server's default channel (1) instead of restoring the previous channel.
+	// and restores the previously occupied channel instead of dropping back to default channel 1.
 	uiMu.Lock()
 	st.ReconnectSessionTab(sessID)
 	uiMu.Unlock()
 
-	waitUntil("reconnected retained tab in place on default channel", func() bool {
+	waitUntil("reconnected retained tab in place on previous channel", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != "" && len(st.SessionTabs()) == 1 &&
-			st.Session().OwnChannelID == 1
+			st.Session().OwnChannelID == prevChID
 	})
 	uiMu.Lock()
 	reconnectedChID := st.Session().OwnChannelID
 	uiMu.Unlock()
-	if prevChID != 0 && prevChID != 1 && reconnectedChID == prevChID {
-		t.Fatalf("expected manual reconnect to enter default channel 1 instead of previous channel %d", prevChID)
+	if prevChID != 0 && reconnectedChID != prevChID {
+		t.Fatalf("expected manual reconnect to restore previous channel %d, got %d", prevChID, reconnectedChID)
 	}
 }
 
