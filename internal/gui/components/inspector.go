@@ -13,193 +13,348 @@ import (
 	"ts3client/service"
 )
 
+type inspectorViewKey struct {
+	sessionID string
+	kind      store.InspectorKind
+	clientID  uint16
+	channelID uint64
+	hasTarget bool
+	self      bool
+	connected bool
+	dark      bool
+	phone     bool
+}
+
+type inspectorAvatarKey struct {
+	uid        string
+	bmp        *ui.Bitmap
+	name       string
+	talking    bool
+	whispering bool
+	dark       bool
+}
+
+type inspectorIconKey struct {
+	bmp   *ui.Bitmap
+	label string
+	dark  bool
+}
+
 // InspectorPane renders the collapsible 3-state right contextual details panel:
 // Member detail, Channel detail, or Server detail.
 func InspectorPane(st *store.AppStore) {
-	p := st.PaletteTokens()
-	sess := st.Session()
-
-	// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Background(p.Surface))
-	if !st.PhoneMode {
-		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
-		root.BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle)
-	}
-	root.Children(func() {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinHeight(0),
+		s.Background(func() s.Color {
+			st.Revision.Get()
+			return st.PaletteTokens().Surface
+		}),
+		s.Dynamic(func() s.Attr {
+			st.Revision.Get()
+			if st.PhoneMode {
+				return s.Attr{}
+			}
+			return s.Of(s.BorderWidth(0, 0, 0, 1), s.BorderColor(st.PaletteTokens().BorderSubtle))
+		}),
+	).Children(func() {
 		// Inspector header
-		headerTitle := "服务器详情"
-		switch sess.InspectorKind {
-		case store.InspectClient:
-			headerTitle = "成员详情"
-		case store.InspectChannel:
-			headerTitle = "频道详情"
-		}
 		headerH := float32(52)
 		if st.PhoneMode {
 			headerH = 44
 		}
-		// TODO(mygo 1.0): .BorderColor(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(s.Height(headerH), s.NoShrink(true), s.Padding(0, 12, 0, 16), s.Align(s.Center), s.BorderColor(p.BorderSubtle), s.BorderWidth(0, 0, 1, 0)).Children(func() {
-			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(headerTitle).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
-			closeBtn := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
-				Tooltip("收起详情栏").Label("收起详情栏")
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if closeBtn.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				closeBtn.Background(p.Hover)
-			}
-			closeBtn.Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(theme.IconClose).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted))
-			})
-			// TODO(mygo 1.0): this handler changes st.MobileInspectorOpen, st.Prefs.InspectorOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			closeBtn.OnClick(func() {
+		ui.Row().Style(
+			s.Height(headerH),
+			s.NoShrink(true),
+			s.Padding(0, 12, 0, 16),
+			s.Align(s.Center),
+			s.BorderColor(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().BorderSubtle
+			}),
+			s.BorderWidth(0, 0, 1, 0),
+		).Children(func() {
+			ui.Text(func() string {
+				st.Revision.Get()
+				switch st.Session().InspectorKind {
+				case store.InspectClient:
+					return "成员详情"
+				case store.InspectChannel:
+					return "频道详情"
+				default:
+					return "服务器详情"
+				}
+			}).Style(
+				s.FontSize(14),
+				s.FontWeight(s.Bold),
+				s.TextColor(func() s.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().Text
+				}),
+				s.Grow(1),
+			)
+			closeHover := ui.NewSignal(false)
+			closeBtn := ui.ButtonBase().Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(6),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Dynamic(func() s.Attr {
+					st.Revision.Get()
+					if closeHover.Get() {
+						return s.Background(st.PaletteTokens().Hover)
+					}
+					return s.Attr{}
+				}),
+			).Tooltip("收起详情栏").Label("收起详情栏").OnHover(closeHover.Set).OnClick(func() {
 				if st.PhoneMode {
 					st.MobileInspectorOpen = false
 				} else {
 					st.Prefs.InspectorOpen = false
 					st.SavePrefs()
 				}
+				st.Bump()
+			})
+			closeBtn.Children(func() {
+				ui.Icon(theme.IconClose).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().TextMuted
+				}))
 			})
 		})
 
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(16), s.Gap(16)).Children(func() {
-			switch sess.InspectorKind {
-			case store.InspectClient:
-				if cl, ok := sess.ClientsByID[sess.InspectClientID]; ok {
-					renderClientInspector(st, p, sess, cl)
-					return
+			ui.DynamicOn(func() inspectorViewKey {
+				st.Revision.Get()
+				sess := st.Session()
+				k := inspectorViewKey{
+					sessionID: sess.SessionID,
+					kind:      sess.InspectorKind,
+					connected: sess.State == service.ConnectionStateConnected,
+					dark:      st.PaletteTokens().Dark,
+					phone:     st.PhoneMode,
 				}
-				renderServerInspector(st, p, sess)
-			case store.InspectChannel:
-				if ch, ok := sess.ChannelsByID[sess.InspectChannelID]; ok {
-					renderChannelInspector(st, p, sess, ch)
-					return
+				switch sess.InspectorKind {
+				case store.InspectClient:
+					k.clientID = sess.InspectClientID
+					if _, ok := sess.ClientsByID[sess.InspectClientID]; ok {
+						k.hasTarget = true
+						k.self = sess.InspectClientID == sess.OwnClientID
+					}
+				case store.InspectChannel:
+					k.channelID = sess.InspectChannelID
+					if _, ok := sess.ChannelsByID[sess.InspectChannelID]; ok {
+						k.hasTarget = true
+					}
+				default:
+					k.hasTarget = true
 				}
-				renderServerInspector(st, p, sess)
-			default:
-				renderServerInspector(st, p, sess)
-			}
+				return k
+			}, func(k inspectorViewKey) {
+				sess := st.Session()
+				p := st.PaletteTokens()
+				switch k.kind {
+				case store.InspectClient:
+					if cl, ok := sess.ClientsByID[k.clientID]; ok {
+						renderClientInspector(st, p, sess, cl)
+						return
+					}
+					renderServerInspector(st, p, sess)
+				case store.InspectChannel:
+					if ch, ok := sess.ChannelsByID[k.channelID]; ok {
+						renderChannelInspector(st, p, sess, ch)
+						return
+					}
+					renderServerInspector(st, p, sess)
+				default:
+					renderServerInspector(st, p, sess)
+				}
+			})
 		})
 	})
 }
 
-func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
+func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.SessionState, initial service.ClientDTO) {
 	c := ui.Current()
-	isSelf := cl.ID == sess.OwnClientID
-	talk := sess.Talkers[cl.ID]
-	talking, whispering := talk.Talking, talk.Whispering
+	clID := initial.ID
+	liveCl := func() service.ClientDTO {
+		if cl, ok := sess.ClientsByID[clID]; ok {
+			return cl
+		}
+		return initial
+	}
+	isSelf := clID == sess.OwnClientID
 
 	// Hero profile header
 	ui.Column().Style(s.Align(s.Center), s.Gap(8), s.Padding(8, 0)).Children(func() {
-		AvatarBadge(p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, 58, talking, whispering)
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(cl.Name).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if bmp := st.IconBitmap(cl.IconID); bmp != nil {
-				ui.Image(bmp).Style(s.Width(16), s.Height(16), s.Radius(3), s.NoShrink(true)).Tooltip("成员图标").Label(cl.Name + "图标")
+		ui.DynamicOn(func() inspectorAvatarKey {
+			st.Revision.Get()
+			cl := liveCl()
+			talk := sess.Talkers[cl.ID]
+			return inspectorAvatarKey{
+				uid:        cl.UID,
+				bmp:        st.ClientAvatar(cl.ID, cl.UID),
+				name:       cl.Name,
+				talking:    talk.Talking,
+				whispering: talk.Whispering,
+				dark:       p.Dark,
 			}
-			if cl.CountryCode != "" {
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(strings.ToUpper(cl.CountryCode)).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.TextMuted), s.Padding(1, 5), s.Radius(4), s.Background(p.Elevated))
+		}, func(k inspectorAvatarKey) {
+			AvatarBadge(p, k.uid, k.bmp, k.name, 58, k.talking, k.whispering)
+		})
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string {
+				st.Revision.Get()
+				return liveCl().Name
+			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text))
+			ui.DynamicOn(func() inspectorIconKey {
+				st.Revision.Get()
+				cl := liveCl()
+				return inspectorIconKey{bmp: st.IconBitmap(cl.IconID), label: cl.Name + "图标", dark: p.Dark}
+			}, func(k inspectorIconKey) {
+				if k.bmp != nil {
+					ui.Image(k.bmp).Style(s.Width(16), s.Height(16), s.Radius(3), s.NoShrink(true)).Tooltip("成员图标").Label(k.label)
+				}
+			})
+			ui.DynamicOn(func() string {
+				st.Revision.Get()
+				return strings.ToUpper(liveCl().CountryCode)
+			}, func(code string) {
+				if code != "" {
+					ui.Text(code).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.TextMuted), s.Padding(1, 5), s.Radius(4), s.Background(p.Elevated))
+				}
+			})
+		})
+		ui.Text(func() string {
+			st.Revision.Get()
+			cl := liveCl()
+			talk := sess.Talkers[cl.ID]
+			return clientStatusLine(cl, talk.Talking, talk.Whispering)
+		}).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+		ui.DynamicOn(func() struct{ rec, cmd bool } {
+			st.Revision.Get()
+			cl := liveCl()
+			return struct{ rec, cmd bool }{cl.IsRecording, cl.IsChannelCommander}
+		}, func(f struct{ rec, cmd bool }) {
+			if f.rec || f.cmd {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					clientFlags(p, liveCl(), true)
+				})
 			}
 		})
-		status := clientStatusLine(cl, talking, whispering)
-		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Text(status).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-		if cl.IsRecording || cl.IsChannelCommander {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() { clientFlags(p, cl, true) })
-		}
 	})
 
 	// Quick actions
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !isSelf {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.PrimaryButton("发私聊").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-				st.OpenPrivateChat(cl)
+				st.OpenPrivateChat(liveCl())
+				st.Bump()
 			})
 			ui.Button("戳一戳").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-				st.OpenPokeModal(cl)
+				st.OpenPokeModal(liveCl())
+				st.Bump()
 			})
 			ui.Button("悄悄话").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-				st.QuickSetWhisperClient(cl)
+				st.QuickSetWhisperClient(liveCl())
+				st.Bump()
 			})
 		})
 
-		ui.Button("发离线消息").Style(s.Height(30)).Disabled(!st.IsConnected() || cl.UID == "").OnClick(func() {
-			st.ComposeOfflineMessage(cl.UID)
+		ui.Button("发离线消息").Style(s.Height(30)).Disabled(func() bool {
+			st.Revision.Get()
+			return !st.IsConnected() || liveCl().UID == ""
+		}).OnClick(func() {
+			st.ComposeOfflineMessage(liveCl().UID)
 		})
 
 		// Per-user playback volume slider (0% ~ 400% + Reset)
+		vol := ui.NewSignal(st.UserVolumeFor(liveCl().UID))
+		ui.Watch(func() float64 {
+			st.Revision.Get()
+			return st.UserVolumeFor(liveCl().UID)
+		}, func(v, _ float64) {
+			if math.Abs(vol.Peek()-v) > 1e-6 {
+				vol.Set(v)
+			}
+		})
 		inspectorCard(p, "TA 的通话音量", func() {
-			vol := st.UserVolumeFor(cl.UID)
-			pct := math.Round(vol * 100)
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Textf("%.0f%%", pct).Style(s.FontSize(14), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(p.Text), s.Grow(1))
-				ui.Button("复位").Disabled(!st.HasCustomUserVolume(cl.UID)).Style(s.Height(24)).OnClick(func() {
-					st.ResetUserVolume(cl)
+				ui.Text(func() string {
+					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
+				}).Style(s.FontSize(14), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(p.Text), s.Grow(1))
+				ui.Button("复位").Disabled(func() bool {
+					st.Revision.Get()
+					return !st.HasCustomUserVolume(liveCl().UID)
+				}).Style(s.Height(24)).OnClick(func() {
+					st.ResetUserVolume(liveCl())
+					vol.Set(1.0)
+					st.Bump()
 				})
 			})
-			// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep vol in a *ui.Signal and pass it
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-			if ui.Slider(&vol, 0, 4.0).Style(s.Width(s.Percent(100))).Changed() {
-				st.SetUserVolume(cl, vol)
-			}
+			ui.Slider(vol, 0, 4.0).Style(s.Width(s.Percent(100))).OnChange(func() {
+				st.SetUserVolume(liveCl(), vol.Peek())
+				st.Bump()
+			})
 			ui.Row().Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("0%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
 				ui.Spacer()
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("200%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
 				ui.Spacer()
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("400%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
 			})
 		})
 	} else {
 		ui.Button("编辑个人资料与离开状态").Style(s.Width(s.Percent(100)), s.Height(32)).OnClick(func() {
 			st.OpenProfileModal()
+			st.Bump()
 		})
 	}
 
 	// Groups & roles
-	srvGroups := sess.ClientServerGroups(cl)
-	chGroup, hasChGroup := sess.ClientChannelGroup(cl)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(srvGroups) > 0 || hasChGroup || sess.State == service.ConnectionStateConnected {
+	groupsSignature := func() string {
+		st.Revision.Get()
+		cl := liveCl()
+		var b strings.Builder
+		for _, g := range sess.ClientServerGroups(cl) {
+			fmt.Fprintf(&b, "s:%d:%s:%d:%v;", g.ID, g.Name, g.IconID, st.IconBitmap(g.IconID) != nil)
+		}
+		if cg, ok := sess.ClientChannelGroup(cl); ok {
+			fmt.Fprintf(&b, "c:%d:%s:%d:%v;", cg.ID, cg.Name, cg.IconID, st.IconBitmap(cg.IconID) != nil)
+		}
+		fmt.Fprintf(&b, "conn:%v", sess.State == service.ConnectionStateConnected)
+		return b.String()
+	}
+	ui.DynamicOn(groupsSignature, func(_ string) {
+		cl := liveCl()
+		srvGroups := sess.ClientServerGroups(cl)
+		chGroup, hasChGroup := sess.ClientChannelGroup(cl)
+		if len(srvGroups) == 0 && !hasChGroup && sess.State != service.ConnectionStateConnected {
+			return
+		}
 		inspectorCard(p, "所属分组", func() {
 			if len(srvGroups) > 0 || hasChGroup {
 				ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, g := range srvGroups {
-						// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Row().Style(s.Gap(4), s.Padding(3, 8), s.Radius(6), s.Background(p.AccentSoft), s.Align(s.Center)).Children(func() {
 							if bmp := st.IconBitmap(g.IconID); bmp != nil {
 								ui.Image(bmp).Style(s.Width(14), s.Height(14), s.Radius(2), s.NoShrink(true)).Label(g.Name + "图标")
 							} else if svg, col, ok := builtinGroupIcon(g.IconID, p); ok {
-								// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(col), s.NoShrink(true)).Label(g.Name + "图标")
 							}
-							// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text(g.Name).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(p.Accent), s.SingleLine(true))
 						})
 					}
 					if hasChGroup {
-						// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Row().Style(s.Gap(4), s.Padding(3, 8), s.Radius(6), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Align(s.Center)).Children(func() {
 							if bmp := st.IconBitmap(chGroup.IconID); bmp != nil {
 								ui.Image(bmp).Style(s.Width(14), s.Height(14), s.Radius(2), s.NoShrink(true)).Label(chGroup.Name + "图标")
 							} else if svg, col, ok := builtinGroupIcon(chGroup.IconID, p); ok {
-								// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(col), s.NoShrink(true)).Label(chGroup.Name + "图标")
 							}
-							// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text(chGroup.Name).Style(s.FontSize(11.5), s.TextColor(p.TextSecondary), s.SingleLine(true))
 						})
 					}
@@ -207,176 +362,254 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			}
 			if sess.State == service.ConnectionStateConnected {
 				ui.Button("管理分组").Style(s.Width(s.Percent(100)), s.Height(28)).OnClick(func() {
-					st.OpenClientGroupsModal(cl)
+					st.OpenClientGroupsModal(liveCl())
+					st.Bump()
 				})
 			}
 		})
-	}
-
-	// Description & identity info
-	inspectorCard(p, "基本资料", func() {
-		if strings.TrimSpace(cl.Description) != "" {
-			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(cl.Description).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary)).Selectable()
-			ui.Divider()
-		}
-		if cl.UID != "" {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("身份标识").Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64))
-				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(theme.ShortUID(cl.UID)).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.Grow(1), s.SingleLine(true))
-				copyBtn := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Tooltip("复制完整身份标识").Label("复制")
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if copyBtn.Hovered() {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					copyBtn.Background(p.Hover)
-				}
-				copyBtn.Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(theme.IconCopy).Style(s.Width(12), s.Height(12), s.TextColor(p.TextMuted))
-				})
-				copyBtn.OnClick(func() {
-					c.WriteClipboard(cl.UID)
-					st.PushToast(store.ToastNotice{Title: "已复制身份标识", Type: "info"})
-				})
-			})
-		}
-		if sess.ClientDetail != nil && sess.ClientDetail.Client.ID == cl.ID {
-			if sess.ClientDetail.ChannelName != "" {
-				kvRow(p, "所在频道", sess.ClientDetail.ChannelName)
-			}
-			if cs := sess.ClientDetail.ConnectionStats; cs != nil {
-				if cs.ConnectedMs != nil && *cs.ConnectedMs > 0 {
-					kvRow(p, "在线时长", theme.FormatDurationShort(*cs.ConnectedMs))
-				}
-				if cs.PingMs != nil && *cs.PingMs > 0 {
-					kvRow(p, "当前延迟", theme.FormatLatency(*cs.PingMs))
-				}
-				if cs.C2SPacketlossTotal > 0 {
-					kvRow(p, "丢包率", fmt.Sprintf("%.1f%%", cs.C2SPacketlossTotal*100))
-				}
-			}
-		}
-		if cl.Platform != "" {
-			kvRow(p, "设备平台", cl.Platform)
-		}
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	// Description & identity info
+	basicInfoSig := func() string {
+		st.Revision.Get()
+		cl := liveCl()
+		var b strings.Builder
+		fmt.Fprintf(&b, "d:%s|u:%s|p:%s|", cl.Description, cl.UID, cl.Platform)
+		if sess.ClientDetail != nil && sess.ClientDetail.Client.ID == cl.ID {
+			fmt.Fprintf(&b, "ch:%s|", sess.ClientDetail.ChannelName)
+			if cs := sess.ClientDetail.ConnectionStats; cs != nil {
+				if cs.ConnectedMs != nil {
+					fmt.Fprintf(&b, "c:%d|", *cs.ConnectedMs)
+				}
+				if cs.PingMs != nil {
+					fmt.Fprintf(&b, "ping:%.1f|", *cs.PingMs)
+				}
+				fmt.Fprintf(&b, "loss:%.3f", cs.C2SPacketlossTotal)
+			}
+		}
+		return b.String()
+	}
+	ui.DynamicOn(basicInfoSig, func(_ string) {
+		cl := liveCl()
+		inspectorCard(p, "基本资料", func() {
+			if strings.TrimSpace(cl.Description) != "" {
+				ui.Text(cl.Description).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary)).Selectable()
+				ui.Divider()
+			}
+			if cl.UID != "" {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text("身份标识").Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64))
+					ui.Text(theme.ShortUID(cl.UID)).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.Grow(1), s.SingleLine(true))
+					copyHover := ui.NewSignal(false)
+					copyBtn := ui.ButtonBase().Style(
+						s.Width(24),
+						s.Height(24),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							if copyHover.Get() {
+								return s.Background(p.Hover)
+							}
+							return s.Attr{}
+						}),
+					).Tooltip("复制完整身份标识").Label("复制").OnHover(copyHover.Set).OnClick(func() {
+						c.WriteClipboard(cl.UID)
+						st.PushToast(store.ToastNotice{Title: "已复制身份标识", Type: "info"})
+					})
+					copyBtn.Children(func() {
+						ui.Icon(theme.IconCopy).Style(s.Width(12), s.Height(12), s.TextColor(p.TextMuted))
+					})
+				})
+			}
+			if sess.ClientDetail != nil && sess.ClientDetail.Client.ID == cl.ID {
+				if sess.ClientDetail.ChannelName != "" {
+					kvRow(p, "所在频道", sess.ClientDetail.ChannelName)
+				}
+				if cs := sess.ClientDetail.ConnectionStats; cs != nil {
+					if cs.ConnectedMs != nil && *cs.ConnectedMs > 0 {
+						kvRow(p, "在线时长", theme.FormatDurationShort(*cs.ConnectedMs))
+					}
+					if cs.PingMs != nil && *cs.PingMs > 0 {
+						kvRow(p, "当前延迟", theme.FormatLatency(*cs.PingMs))
+					}
+					if cs.C2SPacketlossTotal > 0 {
+						kvRow(p, "丢包率", fmt.Sprintf("%.1f%%", cs.C2SPacketlossTotal*100))
+					}
+				}
+			}
+			if cl.Platform != "" {
+				kvRow(p, "设备平台", cl.Platform)
+			}
+		})
+	})
+
 	if !isSelf && sess.State == service.ConnectionStateConnected {
 		inspectorCard(p, "管理操作", func() {
-			talkLbl := "授予发言权"
-			if cl.TalkPowerGranted {
-				talkLbl = "撤销发言权"
-			}
 			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("拉到当前频道").Disabled(sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID).Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.MoveClientToOwnChannel(cl)
+				ui.Button("拉到当前频道").Disabled(func() bool {
+					st.Revision.Get()
+					cl := liveCl()
+					return sess.OwnChannelID == 0 || cl.ChannelID == sess.OwnChannelID
+				}).Style(s.Grow(1), s.Height(30)).OnClick(func() {
+					st.MoveClientToOwnChannel(liveCl())
+					st.Bump()
 				})
 				ui.Button("移动频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenMoveClientModal(cl)
+					st.OpenMoveClientModal(liveCl())
+					st.Bump()
 				})
 			})
-			ui.Button(talkLbl).Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
-				st.ToggleClientTalkPower(cl)
+			ui.Button(func() string {
+				st.Revision.Get()
+				if liveCl().TalkPowerGranted {
+					return "撤销发言权"
+				}
+				return "授予发言权"
+			}).Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
+				st.ToggleClientTalkPower(liveCl())
+				st.Bump()
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Button("踢出频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenKickModal(cl, "channel")
+					st.OpenKickModal(liveCl(), "channel")
+					st.Bump()
 				})
 				ui.Button("踢出服务器").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenKickModal(cl, "server")
+					st.OpenKickModal(liveCl(), "server")
+					st.Bump()
 				})
 				ui.Button("封禁").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenBanModal(cl)
+					st.OpenBanModal(liveCl())
+					st.Bump()
 				})
 			})
 		})
 	}
 }
 
-func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
-	isCurrent := ch.ID == sess.OwnChannelID
-	members := len(sess.ClientsByCh[ch.ID])
+func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.SessionState, initial service.ChannelDTO) {
+	chID := initial.ID
+	liveCh := func() service.ChannelDTO {
+		if ch, ok := sess.ChannelsByID[chID]; ok {
+			return ch
+		}
+		return initial
+	}
 
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if bmp := st.IconBitmap(ch.IconID); bmp != nil {
-				ui.Image(bmp).Style(s.Width(18), s.Height(18), s.Radius(4), s.NoShrink(true)).Label(ch.Name + "图标")
-			} else {
-				// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(theme.IconChannel).Style(s.Width(18), s.Height(18), s.TextColor(p.Accent))
-			}
-			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(ch.Name).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
+			ui.DynamicOn(func() inspectorIconKey {
+				st.Revision.Get()
+				ch := liveCh()
+				return inspectorIconKey{bmp: st.IconBitmap(ch.IconID), label: ch.Name + "图标", dark: p.Dark}
+			}, func(k inspectorIconKey) {
+				if k.bmp != nil {
+					ui.Image(k.bmp).Style(s.Width(18), s.Height(18), s.Radius(4), s.NoShrink(true)).Label(k.label)
+				} else {
+					ui.Icon(theme.IconChannel).Style(s.Width(18), s.Height(18), s.TextColor(p.Accent))
+				}
+			})
+			ui.Text(func() string {
+				st.Revision.Get()
+				return liveCh().Name
+			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
 		})
-		if strings.TrimSpace(ch.Topic) != "" {
-			// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(ch.Topic).Style(s.FontSize(13), s.TextColor(p.TextSecondary))
-		}
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return strings.TrimSpace(liveCh().Topic) != ""
+		}, func() {
+			ui.Text(func() string {
+				st.Revision.Get()
+				return liveCh().Topic
+			}).Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+		})
 		// Concise capability pills
-		ui.Row().Style(s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
-			if ch.VoiceEncrypted {
-				// TODO(mygo 1.0): .TextColor(p.Encrypted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.EncryptedSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("语音已加密").Style(s.FontSize(11), s.TextColor(p.Encrypted), s.Padding(2, 8), s.Radius(999), s.Background(p.EncryptedSoft))
+		ui.DynamicOn(func() struct {
+			enc, pw, music, talk bool
+		} {
+			st.Revision.Get()
+			ch := liveCh()
+			return struct{ enc, pw, music, talk bool }{
+				enc:   ch.VoiceEncrypted,
+				pw:    ch.HasPassword,
+				music: theme.IsMusicChannel(ch.Codec),
+				talk:  ch.NeededTalkPower > 0,
 			}
-			if ch.HasPassword {
-				// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.AwaySoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("需要密码").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
-			}
-			if theme.IsMusicChannel(ch.Codec) {
-				// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("音乐模式").Style(s.FontSize(11), s.TextColor(p.Accent), s.Padding(2, 8), s.Radius(999), s.Background(p.AccentSoft))
-			}
-			if ch.NeededTalkPower > 0 {
-				// TODO(mygo 1.0): .TextColor(p.Away) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(p.AwaySoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("需申请发言").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
-			}
+		}, func(f struct{ enc, pw, music, talk bool }) {
+			ui.Row().Style(s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
+				if f.enc {
+					ui.Text("语音已加密").Style(s.FontSize(11), s.TextColor(p.Encrypted), s.Padding(2, 8), s.Radius(999), s.Background(p.EncryptedSoft))
+				}
+				if f.pw {
+					ui.Text("需要密码").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
+				}
+				if f.music {
+					ui.Text("音乐模式").Style(s.FontSize(11), s.TextColor(p.Accent), s.Padding(2, 8), s.Radius(999), s.Background(p.AccentSoft))
+				}
+				if f.talk {
+					ui.Text("需申请发言").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
+				}
+			})
 		})
 	})
 
 	// Quick actions
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if !isCurrent {
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return chID != sess.OwnChannelID
+		}, func() {
 			ui.PrimaryButton("加入此频道").Style(s.Width(s.Percent(100)), s.Height(32)).OnClick(func() {
-				st.RequestJoinChannel(ch)
+				st.RequestJoinChannel(liveCh())
+				st.Bump()
 			})
-		}
+		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			subLbl := "显示成员"
-			if ch.Subscribed {
-				subLbl = "收起成员"
-			}
-			ui.Button(subLbl).Style(s.Grow(1), s.Height(30)).OnClick(func() {
-				st.ToggleChannelSubscription(ch)
+			ui.Button(func() string {
+				st.Revision.Get()
+				if liveCh().Subscribed {
+					return "收起成员"
+				}
+				return "显示成员"
+			}).Style(s.Grow(1), s.Height(30)).OnClick(func() {
+				st.ToggleChannelSubscription(liveCh())
+				st.Bump()
 			})
 			ui.Button("设为悄悄话频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-				st.QuickSetWhisperChannel(ch)
+				st.QuickSetWhisperChannel(liveCh())
+				st.Bump()
 			})
 		})
 	})
 
 	inspectorCard(p, "频道概况", func() {
-		kvRow(p, "当前成员", fmt.Sprintf("%d 人", members))
-		if ch.MaxClients != "" && ch.MaxClients != "-1" {
-			kvRow(p, "人数上限", ch.MaxClients+" 人")
-		} else {
-			kvRow(p, "人数上限", "不限")
-		}
+		kvRowBound(p, "当前成员", func() string {
+			st.Revision.Get()
+			return fmt.Sprintf("%d 人", len(sess.ClientsByCh[chID]))
+		})
+		kvRowBound(p, "人数上限", func() string {
+			st.Revision.Get()
+			ch := liveCh()
+			if ch.MaxClients != "" && ch.MaxClients != "-1" {
+				return ch.MaxClients + " 人"
+			}
+			return "不限"
+		})
 	})
 
-	desc := ch.Description
-	if sess.ChannelDetail != nil && sess.ChannelDetail.Channel.ID == ch.ID && sess.ChannelDetail.Channel.Description != "" {
-		desc = sess.ChannelDetail.Channel.Description
-	}
-	if strings.TrimSpace(desc) != "" {
+	ui.DynamicOn(func() string {
+		st.Revision.Get()
+		desc := liveCh().Description
+		if sess.ChannelDetail != nil && sess.ChannelDetail.Channel.ID == chID && sess.ChannelDetail.Channel.Description != "" {
+			desc = sess.ChannelDetail.Channel.Description
+		}
+		return desc
+	}, func(desc string) {
+		if strings.TrimSpace(desc) == "" {
+			return
+		}
 		inspectorCard(p, "频道说明", func() {
 			BBCodeText(st, p, desc, BBCodeOptions{
 				FontSize:  12.5,
@@ -385,162 +618,236 @@ func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.Se
 				MaxImgH:   180,
 			})
 		})
-	}
+	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if sess.State == service.ConnectionStateConnected {
-		_, _, _, canUp, canDown := sess.ChannelMoveNeighbors(ch.ID)
 		inspectorCard(p, "频道管理", func() {
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Button("新建子频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					cp := ch
+					cp := liveCh()
 					st.OpenCreateChannelModal(&cp)
+					st.Bump()
 				})
 				ui.Button("编辑频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenEditChannelModal(ch)
+					st.OpenEditChannelModal(liveCh())
+					st.Bump()
 				})
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("上移").Disabled(!canUp).Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.MoveChannelStep(ch, -1)
+				ui.Button("上移").Disabled(func() bool {
+					st.Revision.Get()
+					_, _, _, canUp, _ := sess.ChannelMoveNeighbors(chID)
+					return !canUp
+				}).Style(s.Grow(1), s.Height(30)).OnClick(func() {
+					st.MoveChannelStep(liveCh(), -1)
+					st.Bump()
 				})
-				ui.Button("下移").Disabled(!canDown).Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.MoveChannelStep(ch, 1)
+				ui.Button("下移").Disabled(func() bool {
+					st.Revision.Get()
+					_, _, _, _, canDown := sess.ChannelMoveNeighbors(chID)
+					return !canDown
+				}).Style(s.Grow(1), s.Height(30)).OnClick(func() {
+					st.MoveChannelStep(liveCh(), 1)
+					st.Bump()
 				})
 				ui.Button("移动频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
-					st.OpenMoveChannelModal(ch)
+					st.OpenMoveChannelModal(liveCh())
+					st.Bump()
 				})
 			})
-			ui.Button("删除频道").Disabled(ch.IsDefault).Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
-				st.OpenDeleteChannelModal(ch)
+			ui.Button("删除频道").Disabled(func() bool {
+				st.Revision.Get()
+				return liveCh().IsDefault
+			}).Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
+				st.OpenDeleteChannelModal(liveCh())
+				st.Bump()
 			})
 		})
 	}
 }
 
 func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
-	srv := sess.Server
-	name := srv.Name
-	if name == "" {
-		name = "语音服务器"
-	}
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if bmp := st.IconBitmap(srv.IconID); bmp != nil {
-				ui.Image(bmp).Style(s.Width(18), s.Height(18), s.Radius(4), s.NoShrink(true)).Label("服务器图标")
-			} else {
-				// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(theme.IconServer).Style(s.Width(18), s.Height(18), s.TextColor(p.Accent))
-			}
-			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(name).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
+			ui.DynamicOn(func() inspectorIconKey {
+				st.Revision.Get()
+				return inspectorIconKey{bmp: st.IconBitmap(sess.Server.IconID), label: "服务器图标", dark: p.Dark}
+			}, func(k inspectorIconKey) {
+				if k.bmp != nil {
+					ui.Image(k.bmp).Style(s.Width(18), s.Height(18), s.Radius(4), s.NoShrink(true)).Label(k.label)
+				} else {
+					ui.Icon(theme.IconServer).Style(s.Width(18), s.Height(18), s.TextColor(p.Accent))
+				}
+			})
+			ui.Text(func() string {
+				st.Revision.Get()
+				if sess.Server.Name != "" {
+					return sess.Server.Name
+				}
+				return "语音服务器"
+			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if srv.Platform != "" {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(srv.Platform).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-		}
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return sess.Server.Platform != ""
+		}, func() {
+			ui.Text(func() string {
+				st.Revision.Get()
+				return sess.Server.Platform
+			}).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+		})
 	})
 
-	inspectorCard(p, "服务器概况", func() {
+	serverStatsSig := func() string {
+		st.Revision.Get()
+		srv := sess.Server
 		online := srv.VisibleClientCount
 		if srv.OnlineClients != nil && int(*srv.OnlineClients) > online {
 			online = int(*srv.OnlineClients)
-		}
-		if srv.MaxClients > 0 {
-			kvRow(p, "在线人数", fmt.Sprintf("%d / %d", online, srv.MaxClients))
-		} else {
-			kvRow(p, "在线人数", fmt.Sprintf("%d 人", online))
-		}
-		kvRow(p, "频道总数", fmt.Sprintf("%d 个", srv.ChannelCount))
-		if srv.UptimeMs != nil && *srv.UptimeMs > 0 {
-			kvRow(p, "运行时长", theme.FormatDurationShort(*srv.UptimeMs))
-		}
-		if srv.NeededSecurityLevel != nil {
-			kvRow(p, "最低等级", fmt.Sprintf("%d", *srv.NeededSecurityLevel))
-		}
-		if srv.HasPassword != nil {
-			pwLbl := "未设置"
-			if *srv.HasPassword {
-				pwLbl = "已设置"
-			}
-			kvRow(p, "服务器密码", pwLbl)
 		}
 		ping := srv.PingMs
 		if sess.LatestStats != nil && sess.LatestStats.Local.PingMs > 0 {
 			ping = sess.LatestStats.Local.PingMs
 		}
-		kvRow(p, "当前延迟", theme.FormatLatency(ping))
+		var up int64
+		if srv.UptimeMs != nil {
+			up = *srv.UptimeMs
+		}
+		secLvl := -1
+		if srv.NeededSecurityLevel != nil {
+			secLvl = int(*srv.NeededSecurityLevel)
+		}
+		pw := -1
+		if srv.HasPassword != nil {
+			if *srv.HasPassword {
+				pw = 1
+			} else {
+				pw = 0
+			}
+		}
+		return fmt.Sprintf("%d/%d|%d|%d|%d|%d|%.1f", online, srv.MaxClients, srv.ChannelCount, up, secLvl, pw, ping)
+	}
+	ui.DynamicOn(serverStatsSig, func(_ string) {
+		srv := sess.Server
+		inspectorCard(p, "服务器概况", func() {
+			online := srv.VisibleClientCount
+			if srv.OnlineClients != nil && int(*srv.OnlineClients) > online {
+				online = int(*srv.OnlineClients)
+			}
+			if srv.MaxClients > 0 {
+				kvRow(p, "在线人数", fmt.Sprintf("%d / %d", online, srv.MaxClients))
+			} else {
+				kvRow(p, "在线人数", fmt.Sprintf("%d 人", online))
+			}
+			kvRow(p, "频道总数", fmt.Sprintf("%d 个", srv.ChannelCount))
+			if srv.UptimeMs != nil && *srv.UptimeMs > 0 {
+				kvRow(p, "运行时长", theme.FormatDurationShort(*srv.UptimeMs))
+			}
+			if srv.NeededSecurityLevel != nil {
+				kvRow(p, "最低等级", fmt.Sprintf("%d", *srv.NeededSecurityLevel))
+			}
+			if srv.HasPassword != nil {
+				pwLbl := "未设置"
+				if *srv.HasPassword {
+					pwLbl = "已设置"
+				}
+				kvRow(p, "服务器密码", pwLbl)
+			}
+			ping := srv.PingMs
+			if sess.LatestStats != nil && sess.LatestStats.Local.PingMs > 0 {
+				ping = sess.LatestStats.Local.PingMs
+			}
+			kvRow(p, "当前延迟", theme.FormatLatency(ping))
+		})
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if sess.State == service.ConnectionStateConnected {
-		if srv.AskForPrivilegekey {
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return sess.Server.AskForPrivilegekey
+		}, func() {
 			inspectorCard(p, "权限提示", func() {
-				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
 				ui.PrimaryButton("兑换权限密钥").Style(s.Width(s.Percent(100)), s.Height(32)).OnClick(func() {
 					st.OpenPrivilegeKeyModal(sess.SessionID, true)
+					st.Bump()
 				})
 			})
-		}
+		})
 		inspectorCard(p, "服务器管理", func() {
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Button("新建频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
 					st.OpenCreateChannelModal(nil)
+					st.Bump()
 				})
 				ui.Button("编辑服务器").Style(s.Grow(1), s.Height(30)).OnClick(func() {
 					st.OpenServerEditModal()
+					st.Bump()
 				})
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Button("管理密钥").Style(s.Grow(1), s.Height(30)).OnClick(func() {
 					st.OpenPrivilegeKeysModal()
+					st.Bump()
 				})
 				ui.Button("封禁管理").Style(s.Grow(1), s.Height(30)).OnClick(func() {
 					st.OpenBansModal()
+					st.Bump()
 				})
 			})
 			ui.Button("成员数据库与检索").Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
 				st.OpenClientDBModal()
+				st.Bump()
 			})
-			if !srv.AskForPrivilegekey {
+			ui.Show(func() bool {
+				st.Revision.Get()
+				return !sess.Server.AskForPrivilegekey
+			}, func() {
 				ui.Button("兑换权限密钥").Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
 					st.OpenPrivilegeKeyModal(sess.SessionID, false)
+					st.Bump()
 				})
-			}
+			})
 		})
 	}
 
-	if strings.TrimSpace(srv.WelcomeMessage) != "" {
+	ui.DynamicOn(func() string {
+		st.Revision.Get()
+		return sess.Server.WelcomeMessage
+	}, func(msg string) {
+		if strings.TrimSpace(msg) == "" {
+			return
+		}
 		inspectorCard(p, "欢迎消息", func() {
-			BBCodeText(st, p, srv.WelcomeMessage, BBCodeOptions{
+			BBCodeText(st, p, msg, BBCodeOptions{
 				FontSize:  12.5,
 				TextColor: p.TextSecondary,
 				MaxImgW:   240,
 				MaxImgH:   180,
 			})
 		})
-	}
-	if strings.TrimSpace(srv.HostMessage) != "" {
+	})
+	ui.DynamicOn(func() string {
+		st.Revision.Get()
+		return sess.Server.HostMessage
+	}, func(msg string) {
+		if strings.TrimSpace(msg) == "" {
+			return
+		}
 		inspectorCard(p, "服务器公告", func() {
-			BBCodeText(st, p, srv.HostMessage, BBCodeOptions{
+			BBCodeText(st, p, msg, BBCodeOptions{
 				FontSize:  12.5,
 				TextColor: p.TextSecondary,
 				MaxImgW:   240,
 				MaxImgH:   180,
 			})
 		})
-	}
+	})
 	hostButtonInspectorCard(st, p, sess)
 }
 
 func inspectorCard(p *theme.Palette, title string, body func()) {
-	// TODO(mygo 1.0): .Background(p.Elevated) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.BorderSubtle) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(s.Padding(12), s.Gap(8), s.Radius(10), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Children(func() {
-		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.TextMuted))
 		body()
 	})
@@ -548,9 +855,14 @@ func inspectorCard(p *theme.Palette, title string, body func()) {
 
 func kvRow(p *theme.Palette, key, value string) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(key).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64), s.NoShrink(true))
-		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(value).Style(s.FontSize(12.5), s.TextColor(p.Text), s.FontFeatures("tnum"), s.Grow(1), s.SingleLine(true))
+	})
+}
+
+func kvRowBound(p *theme.Palette, key string, value func() string) {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(key).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64), s.NoShrink(true))
 		ui.Text(value).Style(s.FontSize(12.5), s.TextColor(p.Text), s.FontFeatures("tnum"), s.Grow(1), s.SingleLine(true))
 	})
 }
