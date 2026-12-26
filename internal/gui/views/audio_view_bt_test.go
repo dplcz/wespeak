@@ -2,6 +2,7 @@ package views
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -29,25 +30,41 @@ func TestAudioViewBluetoothCardHeadlessRender(t *testing.T) {
 	st := store.NewAppStore(app)
 	defer st.WaitPrefs()
 
-	render := func() {
+	render := func(expand bool) {
 		t.Helper()
+		const height = 900
 		tester := ui.NewTester(func(c *ui.Context) {
 			AudioView(c, st)
-		}, 1024, 900)
+		}, 1024, height)
 		tester.Frame()
+		if expand {
+			if box, ok := tester.Find("手机蓝牙音频接收"); ok && box.Y+box.H >= height {
+				tester.Scroll(512, height/2, 0, box.Y-height/2)
+				tester.Frame()
+			}
+			if err := tester.Click("手机蓝牙音频接收"); err != nil {
+				t.Fatalf("expand bluetooth section: %v", err)
+			}
+			advanceFrames(tester, 300*time.Millisecond)
+			if st.BluetoothAudio.BluetoothHeadsetConflict && !tester.HasText("蓝牙耳机可能出现卡顿") {
+				t.Fatalf("expected Bluetooth headset conflict warning when expanded, texts=%v", tester.Texts())
+			}
+		}
 	}
 
-	// 1. Unsupported platform state
+	// 1. Unsupported platform state (collapsed & expanded)
 	st.BluetoothAudio.Supported = false
-	render()
+	render(false)
+	render(true)
 
-	// 2. Supported, no devices yet
+	// 2. Supported, no devices yet (collapsed & expanded)
 	st.BluetoothAudio.Supported = true
 	st.BluetoothAudio.Devices = nil
 	st.BluetoothAudio.State = store.BTAudioStateDisconnected
-	render()
+	render(false)
+	render(true)
 
-	// 3. Supported, paired device selected, connected + headset conflict warning
+	// 3. Supported, paired device selected, connected + headset conflict warning (collapsed & expanded)
 	st.BluetoothAudio.Devices = []service.BluetoothAudioDeviceDTO{
 		{ID: "bt-1", Name: "Mate 90 Pro Max", IsEnabled: true},
 	}
@@ -56,5 +73,6 @@ func TestAudioViewBluetoothCardHeadlessRender(t *testing.T) {
 	st.BluetoothAudio.DeviceName = "Mate 90 Pro Max"
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
-	render()
+	render(false)
+	render(true)
 }
