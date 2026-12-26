@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入（`feat/vlan-desktop-gui`）已完成双机实测与静音/闭麦回归，准备提交建 PR 合并  
+> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入已完成双机实测与静音/闭麦回归并合入 `main`（[PR #33](https://github.com/dplcz/wespeak/pull/33)，`a085e59`）  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]
