@@ -15,12 +15,14 @@ func TestAdvancedAdminPages(t *testing.T) {
 			st, sess := newPopulatedTestStore(t)
 			st.PhoneMode = width < 500
 			st.OpenEditChannelModal(sess.ChannelsByID[2])
+			st.Bump()
 			view := ui.NewTester(func() {
 				c := ui.Current()
 				c.SetTheme(st.PaletteTokens().UI)
 				channelEditorModal(st)
 				serverEditModal(st)
-			}, width, 600)
+			}, float32(width), 600)
+			defer view.Close()
 			view.Frame()
 			view.Frame()
 			check := func(label string) {
@@ -51,6 +53,7 @@ func TestAdvancedAdminPages(t *testing.T) {
 				t.Fatal("channel cancel failed")
 			}
 			st.ServerEditModal = store.ServerEditModalState{Open: true, Name: "Test", HostMessageMode: "none", HasPassword: true}
+			st.Bump()
 			view.Frame()
 			view.Frame()
 			for _, item := range []struct{ tab, field string }{
@@ -64,6 +67,20 @@ func TestAdvancedAdminPages(t *testing.T) {
 			if st.ServerEditModal.Open {
 				t.Fatal("server cancel failed")
 			}
+			assertCleanReactiveTest(t, view)
 		})
+	}
+}
+
+func assertCleanReactiveTest(t *testing.T, view *ui.Tester) {
+	t.Helper()
+	if u := view.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if s := view.StaticEffects(); len(s) > 0 {
+		t.Fatalf("static effects: %v", s)
+	}
+	if w := view.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
 	}
 }

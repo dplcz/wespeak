@@ -49,7 +49,9 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 		CurrentChannelIsVLAN: true,
 		Enabled:              false,
 	}
+	st.Bump()
 	offView := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer offView.Close()
 	offView.Frame()
 	if !offView.HasText("VLAN · 未开启") || !offView.HasText("前往设置") {
 		t.Fatalf("expected disabled reminder banner and badge, texts=%v", offView.Texts())
@@ -87,7 +89,9 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 	}
 	st.VLAN.RTTHistory = []float64{20, 22, 25, 24, 31, 24}
 	st.VLAN.PopoverOpen = false
+	st.Bump()
 	noTUNStrip := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer noTUNStrip.Close()
 	noTUNStrip.Frame()
 	if !noTUNStrip.HasText("VLAN · 网卡未启动") || !noTUNStrip.HasText("以管理员权限重启") || !noTUNStrip.HasText("前往设置") {
 		t.Fatalf("expected adapter-not-started prompt in strip/badge, texts=%v", noTUNStrip.Texts())
@@ -99,7 +103,9 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 	}
 
 	st.VLAN.PopoverOpen = true
+	st.Bump()
 	noTUNPop := ui.NewTester(func() { VLANStatusPopoverContent(st) }, 400, 600)
+	defer noTUNPop.Close()
 	noTUNPop.Frame()
 	if !noTUNPop.HasText("网卡未启动") || !noTUNPop.HasText("打开虚拟局域网设置") {
 		t.Fatalf("expected adapter-not-started prompt in popover, texts=%v", noTUNPop.Texts())
@@ -112,7 +118,9 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 
 	// 2b. Elevated but TUN still not running -> shows start button instead of relaunch.
 	st.VLAN.Status.TUNElevated = true
+	st.Bump()
 	noTUNElev := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer noTUNElev.Close()
 	noTUNElev.Frame()
 	if !noTUNElev.HasText("启动虚拟网卡") || noTUNElev.HasText("以管理员权限重启") || noTUNElev.HasText("10.244.5.12") {
 		t.Fatalf("expected elevated adapter-not-started prompt without metrics, texts=%v", noTUNElev.Texts())
@@ -123,7 +131,9 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 	st.VLAN.Status.TUN.AdapterName = "WeSpeak-VLAN"
 	st.VLAN.Status.TUN.Subnet = "10.244.5.0/24"
 	st.VLAN.DetailsOpen = true
+	st.Bump()
 	activeStrip := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer activeStrip.Close()
 	activeStrip.Frame()
 	for _, want := range []string{"通道良好", "10.244.5.12", "对端 1 人", "监控"} {
 		if !activeStrip.HasText(want) {
@@ -131,10 +141,12 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 		}
 	}
 	activePop := ui.NewTester(func() { VLANStatusPopoverContent(st) }, 400, 600)
+	defer activePop.Close()
 	activePop.Frame()
 	for _, want := range []string{"平均延迟", "探测丢包", "实时流量", "10.244.5.34", "轮换密钥"} {
 		if !activePop.HasText(want) {
 			t.Fatalf("expected active popover text %q when TUN is running, texts=%v", want, activePop.Texts())
 		}
 	}
+	assertCleanReactiveTest(t, activePop)
 }

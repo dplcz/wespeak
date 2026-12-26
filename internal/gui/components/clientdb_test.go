@@ -48,7 +48,8 @@ func TestClientDBModalInteraction(t *testing.T) {
 				c.SetTheme(st.PaletteTokens().UI)
 				clientDBModal(st)
 			}
-			view := ui.NewTester(draw, width, 680)
+			view := ui.NewTester(draw, float32(width), 680)
+			defer view.Close()
 			snapshot := func(name string) {
 				t.Helper()
 				dir := os.Getenv("TS3GUI_SNAPSHOT_DIR")
@@ -96,6 +97,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 			st.OpenClientDBModal()
 			m := st.ClientDBModal
 			m.Pattern = "Offline"
+			st.Bump()
 			frame()
 			srv.InjectPermissionDenied("clientdbfind")
 			click("查询")
@@ -121,6 +123,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 				st.OpenClientDBModal()
 				m = st.ClientDBModal
 				m.Mode, m.Pattern = "uid", "offline+uid/="
+				st.Bump()
 				frame()
 				click("查询")
 				finish()
@@ -133,6 +136,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 				t.Fatal("ban form must only prefill the matching identity")
 			}
 			st.BansModal.Open = false
+			st.Bump()
 			srv.InjectPermissionDenied("clientdbinfo")
 			openByUID()
 			if !strings.Contains(m.Error, "权限不足") || m.Verified || m.Selected == nil || m.Selected.UID != m.Pattern {
@@ -146,6 +150,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 			srv.InjectPermissionDenied("")
 			openByUID()
 			m.Description = "new description | 中文"
+			st.Bump()
 			frame()
 			check("未保存修改")
 			srv.InjectPermissionDenied("clientdbedit")
@@ -166,6 +171,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 			}
 			check("已保存")
 			m.GroupID = 7
+			st.Bump()
 			frame()
 			for _, action := range []struct{ button, cmd string }{{"加入组", "servergroupaddclient"}, {"移出组", "servergroupdelclient"}} {
 				click(action.button)
@@ -177,6 +183,7 @@ func TestClientDBModalInteraction(t *testing.T) {
 			}
 			click("删除成员记录…")
 			m.ConfirmID = "301"
+			st.Bump()
 			frame()
 			click("确认删除")
 			if m.Busy || !m.ConfirmDelete {
@@ -185,12 +192,14 @@ func TestClientDBModalInteraction(t *testing.T) {
 			click("取消")
 			click("删除成员记录…")
 			m.ConfirmID = "300"
+			st.Bump()
 			frame()
 			click("确认删除")
 			finish()
 			finish()
 			check("未找到匹配项")
 			m.Mode, m.Pattern = "channel", "Lobby"
+			st.Bump()
 			frame()
 			click("查询")
 			finish()
@@ -199,15 +208,18 @@ func TestClientDBModalInteraction(t *testing.T) {
 			click("查询")
 			st.CloseClientDBModal()
 			st.OpenClientDBModal()
+			st.Bump()
 			finish()
 			if st.ClientDBModal == nil || st.ClientDBModal.Searched || st.ClientDBModal.Error != "" {
 				t.Fatal("stale result applied")
 			}
 			st.ActiveSessionID = "new"
+			st.Bump()
 			frame()
 			if st.ClientDBModal != nil {
 				t.Fatal("dialog survived a session change")
 			}
+			assertCleanReactiveTest(t, view)
 		})
 	}
 }

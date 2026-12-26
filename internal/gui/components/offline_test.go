@@ -28,6 +28,7 @@ func TestOfflineInboxInteraction(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := store.NewAppStore(app)
+			defer st.Shutdown()
 			st.ActiveSessionID = connected.SessionID
 			st.ActivePage = store.PageWorkspace
 			st.PhoneMode = width == 360
@@ -38,6 +39,7 @@ func TestOfflineInboxInteraction(t *testing.T) {
 			sess.ClientsByID[sess.OwnClientID] = service.ClientDTO{ID: sess.OwnClientID, UID: connected.Identity.UID, UnreadMessages: 5}
 			posted := make(chan func(), 4)
 			st.Dispatch = func(f func()) { posted <- f }
+			st.Bump()
 			view := ui.NewTester(func() {
 				if st.PhoneMode {
 					MobileTopBar(st)
@@ -45,7 +47,8 @@ func TestOfflineInboxInteraction(t *testing.T) {
 					TitleBar(st)
 				}
 				offlineModal(st)
-			}, width, 680)
+			}, float32(width), 680)
+			defer view.Close()
 			view.Frame()
 			check := func(label string) {
 				t.Helper()
@@ -76,6 +79,7 @@ func TestOfflineInboxInteraction(t *testing.T) {
 			me.UnreadMessages = 123
 			st.ApplyEvent(service.Event{Name: service.EventClientUpdated, SessionID: sess.SessionID,
 				Payload: service.ClientUpdatedEvent{SessionID: sess.SessionID, Client: me}})
+			st.Bump()
 			view.Frame()
 			check("99+")
 			click("离线消息")
@@ -144,6 +148,7 @@ func TestOfflineInboxInteraction(t *testing.T) {
 			if sess.Inbox != nil {
 				t.Fatal("closed inbox retained private draft")
 			}
+			assertCleanReactiveTest(t, view)
 		})
 	}
 }
