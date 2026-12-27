@@ -44,15 +44,15 @@ jobs:
       - name: Check native bindings without requesting microphone access
         run: |
           go vet ./voice/... ./cmd/ts3gui/... ./internal/gui/...
-          go vet -tags mygo_nowebview ./cmd/ts3gui/... ./internal/gui/...
+          go vet -tags mygo_nowebview,mygo_noinspector ./cmd/ts3gui/... ./internal/gui/...
           go test -count=1 -v ./voice/... ./cmd/ts3gui/... ./internal/gui/...
           go test -c -tags=live -o "$RUNNER_TEMP/audio.test" ./voice/audio
       - name: Build CLI and verify local app signing
         run: |
           go build -o "$RUNNER_TEMP/ts3cli" ./cmd/ts3cli
           sh scripts/build-macos.sh
-          go version -m dist/WeSpeak.app/Contents/MacOS/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -tags mygo_nowebview -o /dev/null ./cmd/ts3gui
+          go version -m dist/WeSpeak.app/Contents/MacOS/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview,mygo_noinspector[[:space:]]*$'
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -tags mygo_nowebview,mygo_noinspector -o /dev/null ./cmd/ts3gui
       - name: Verify Core Audio on virtual loopback device (BlackHole)
         shell: bash
         env:
@@ -145,8 +145,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "go version -m failed for $outExe"
           }
-          if ($meta -notmatch '(?m)^\s*build\s+-tags=mygo_nowebview\s*$') {
-            throw "Built default binary missing mygo_nowebview build tag:`n$meta"
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=mygo_nowebview,mygo_noinspector\s*$') {
+            throw "Built default binary missing mygo_nowebview,mygo_noinspector build tags:`n$meta"
           }
 
       - name: Verify Windows GUI build (experimental VLAN)
@@ -159,8 +159,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "go version -m failed for $outExe"
           }
-          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,mygo_nowebview\s*$') {
-            throw "Built VLAN binary missing experimental_vlan,mygo_nowebview build tags:`n$meta"
+          if ($meta -notmatch '(?m)^\s*build\s+-tags=experimental_vlan,mygo_nowebview,mygo_noinspector\s*$') {
+            throw "Built VLAN binary missing experimental_vlan,mygo_nowebview,mygo_noinspector build tags:`n$meta"
           }
 
   linux-core-test:
@@ -247,9 +247,9 @@ jobs:
       - name: Build GUI and run headless tests
         run: |
           go vet ./cmd/ts3gui/... ./internal/gui/...
-          go vet -tags mygo_nowebview ./cmd/ts3gui/... ./internal/gui/...
+          go vet -tags mygo_nowebview,mygo_noinspector ./cmd/ts3gui/... ./internal/gui/...
           sh scripts/build-linux.sh
-          go version -m dist/linux-amd64/bin/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview[[:space:]]*$'
+          go version -m dist/linux-amd64/bin/WeSpeak | grep -Eq '^[[:space:]]*build[[:space:]]+-tags=mygo_nowebview,mygo_noinspector[[:space:]]*$'
           xvfb-run -a env WESPEAK_UPDATE_ARCHIVE="$PWD/dist/WeSpeak-linux-amd64.tar.gz" go test -count=1 -v -run '^TestPackagedDesktopUpdate$' ./service
           tar -xzf dist/WeSpeak-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           desktop-file-validate "$RUNNER_TEMP/share/applications/WeSpeak.desktop"

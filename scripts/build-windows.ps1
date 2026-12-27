@@ -155,7 +155,7 @@ try {
     } elseif ($useVLAN) {
         $tags += @("experimental_vlan")
     }
-    $tags += "mygo_nowebview"
+    $tags += @("mygo_nowebview", "mygo_noinspector")
     $buildArgs = @("build", "-trimpath", "-tags", ($tags -join ","))
     $buildArgs += @("-ldflags=$ldflags", "-o", $Output, "./cmd/ts3gui")
 
