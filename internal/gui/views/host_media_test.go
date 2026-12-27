@@ -52,8 +52,10 @@ func TestHostMessageModalPhoneAndDesktop(t *testing.T) {
 			t.Fatalf("width=%d expected HostMessageModal to close on button click", width)
 		}
 		if !st.PrivilegeKeyModal.Open {
+			tester.Close()
 			t.Fatalf("width=%d expected deferred PrivilegeKeyModal to open", width)
 		}
+		tester.Close()
 	}
 }
 
@@ -70,6 +72,7 @@ func TestHostButtonFallbackLinkAndSafety(t *testing.T) {
 	tester := ui.NewTester(func() {
 		components.HostButtonBadge(st, st.PaletteTokens(), sess, 26)
 	}, 200, 80)
+	defer tester.Close()
 	tester.Frame()
 	if err := tester.Click("帮助中心"); err != nil {
 		t.Fatalf("failed to click HostButtonBadge fallback link: %v", err)

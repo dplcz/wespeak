@@ -45,8 +45,20 @@ func newMobileTestStoreWithDispatch(t *testing.T, connected bool, dispatch func(
 
 	st := store.NewAppStore(app)
 	t.Cleanup(func() { st.Shutdown() })
-	st.Dispatch = dispatch
+	// Drain Bootstrap's background RefreshDevices callback onto the test goroutine
+	// before returning so it cannot invoke st.Bump() concurrently with ui.Tester frames.
+	bootDone := make(chan func(), 4)
+	st.Dispatch = func(fn func()) {
+		bootDone <- fn
+	}
 	st.Bootstrap()
+	select {
+	case fn := <-bootDone:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bootstrap RefreshDevices timed out")
+	}
+	st.Dispatch = dispatch
 
 	if connected {
 		st.ActiveSessionID = "sess-phone"
