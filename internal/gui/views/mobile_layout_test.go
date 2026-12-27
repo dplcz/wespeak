@@ -45,8 +45,20 @@ func newMobileTestStoreWithDispatch(t *testing.T, connected bool, dispatch func(
 
 	st := store.NewAppStore(app)
 	t.Cleanup(func() { st.Shutdown() })
-	st.Dispatch = dispatch
+	// Drain Bootstrap's background RefreshDevices callback onto the test goroutine
+	// before returning so it cannot invoke st.Bump() concurrently with ui.Tester frames.
+	bootDone := make(chan func(), 4)
+	st.Dispatch = func(fn func()) {
+		bootDone <- fn
+	}
 	st.Bootstrap()
+	select {
+	case fn := <-bootDone:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bootstrap RefreshDevices timed out")
+	}
+	st.Dispatch = dispatch
 
 	if connected {
 		st.ActiveSessionID = "sess-phone"
@@ -100,7 +112,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	st := newMobileTestStore(t, false)
 
 	// Phone portrait (390x844): PhoneMode active, mobile bottom nav shown, no desktop Ctrl+K badge.
-	phone := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 390, 844)
+	phone := ui.NewTester(func() { AppView(st) }, 390, 844)
 	phone.Frame()
 	if !st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=true CompactMode=true at 390px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -113,7 +125,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	}
 
 	// Tablet (900x700): PhoneMode off, CompactMode on, existing desktop/tablet shell preserved.
-	tablet := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 900, 700)
+	tablet := ui.NewTester(func() { AppView(st) }, 900, 700)
 	tablet.Frame()
 	if st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=true at 900px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -123,7 +135,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 	}
 
 	// Desktop (1280x800): both compact and phone modes off.
-	desktop := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1280, 800)
+	desktop := ui.NewTester(func() { AppView(st) }, 1280, 800)
 	desktop.Frame()
 	if st.PhoneMode || st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=false at 1280px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -140,7 +152,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newMobileTestStore(t, false)
-			tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, tc.w, tc.h)
+			tester := ui.NewTester(func() { AppView(st) }, float32(tc.w), float32(tc.h))
 			tester.Frame()
 
 			maxW := float32(tc.w)
@@ -159,7 +171,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 
 func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	st := newMobileTestStore(t, true)
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 780)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
 	tester.Frame()
 
 	// Default connected tab on phone is Channel Tree with inline Join button and VoiceDock.
@@ -178,6 +190,7 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	// OpenPrivateChat jumps directly to MobileTabChat and closes Inspector sheet.
 	st.MobileInspectorOpen = true
 	st.OpenPrivateChat(service.ClientDTO{ID: 2, UID: "uid-alice", Name: "Alice"})
+	st.Bump()
 	tester.Frame()
 	if st.MobileWorkspaceTab != store.MobileTabChat {
 		t.Fatalf("expected OpenPrivateChat to switch to MobileTabChat, got %v", st.MobileWorkspaceTab)
@@ -199,24 +212,31 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 
 	// Exercise all mobile bottom sheets cleanly without panics.
 	st.MobileSessionSheetOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.MobileSessionSheetOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.NetPopoverOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.NetPopoverOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.QuickAudioPopoverOpen = true
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 800*time.Millisecond)
 	st.QuickAudioPopoverOpen = false
+	st.Bump()
 	advanceFrames(tester, 800*time.Millisecond)
 
 	st.InspectClient(2)
+	st.Bump()
 	tester.Frame()
 	advanceFrames(tester, 1200*time.Millisecond)
 	if !st.MobileInspectorOpen {
@@ -228,12 +248,13 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	}
 	assertWithinWidth(t, tester, "TA 的通话音量", 360)
 	st.MobileInspectorOpen = false
+	st.Bump()
 	advanceFrames(tester, 1200*time.Millisecond)
 }
 
 func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	st := newMobileTestStore(t, false)
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 780)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
 
 	// Bookmarks page
 	st.Navigate(store.PageBookmarks)
@@ -248,6 +269,7 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	assertWithinWidth(t, tester, "默认账号", 360)
 
 	st.MobileIdentityEditing = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "身份属性", 360)
 	assertWithinWidth(t, tester, "提升安全等级", 360)
@@ -270,39 +292,53 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 
 	// Exercise all modals at narrow 360px phone viewport
 	st.QuickConnectModalOpen = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "快速连接服务器", 360)
 	st.QuickConnectModalOpen = false
+	st.Bump()
 
 	st.OpenNewBookmarkModal()
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "新建书签", 360)
 	st.BookmarkModal.Open = false
+	st.Bump()
 
 	st.ChannelPasswordModal = store.ChannelPasswordModalState{Open: true, ChannelName: "私密房"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "输入频道密码", 360)
 	st.ChannelPasswordModal.Open = false
+	st.Bump()
 
 	st.ProfileModal = store.ProfileModalState{Open: true, Nickname: "PhoneUser"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "个人资料与状态", 360)
 	st.ProfileModal.Open = false
+	st.Bump()
 
 	st.PokeModal = store.PokeModalState{Open: true, ClientName: "Alice"}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "戳一戳 Alice", 360)
 	st.PokeModal.Open = false
+	st.Bump()
 
 	st.WhisperModal.Open = true
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "选择悄悄话对象", 360)
 	st.WhisperModal.Open = false
+	st.Bump()
 
 	st.IdentityCreateModal = store.IdentityCreateModalState{Open: true, MinLevel: 10}
+	st.Bump()
 	tester.Frame()
 	assertWithinWidth(t, tester, "新建身份", 360)
 	st.IdentityCreateModal.Open = false
+	st.Bump()
 }
 
 func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
@@ -314,7 +350,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		DeviceManager:          ts3mock.NewAudioDeviceManager(),
 		AudioLevelInterval:     20 * time.Millisecond,
 		AllowCustomLicenseRoot: true,
-		ServerStatsTTL:     -1,
+		ServerStatsTTL:         -1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -360,10 +396,10 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		return st.IsConnected() && st.ActiveSessionID != ""
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		uiMu.Lock()
 		defer uiMu.Unlock()
-		AppView(c, st)
+		AppView(st)
 	}, 360, 780)
 	tester.Frame()
 
@@ -433,7 +469,7 @@ func TestHandlePhoneBackPriority(t *testing.T) {
 	st.QuickAudioPopoverOpen = true
 	st.MobileInspectorOpen = true
 	st.QuickConnectModalOpen = true
-	st.Palette.Open = true
+	st.Palette.Open.Set(true)
 
 	// 1. Overlays close before any navigation.
 	for _, want := range []string{"palette", "quickconnect", "inspector", "quickaudio", "net", "session"} {
@@ -485,14 +521,24 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	var uiMu sync.Mutex
 	var gotName string
 	var gotBytes []byte
-	var exportedToast bool
+	var pendingDispatch []func()
 	st.Dispatch = func(fn func()) {
 		uiMu.Lock()
-		defer uiMu.Unlock()
-		fn()
-		for _, toast := range st.PendingToasts {
-			if toast.Type == "success" && toast.Title == "身份文件已导出" {
-				exportedToast = true
+		pendingDispatch = append(pendingDispatch, fn)
+		uiMu.Unlock()
+	}
+	drainDispatch := func() {
+		for {
+			uiMu.Lock()
+			if len(pendingDispatch) == 0 {
+				uiMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			uiMu.Unlock()
+			for _, fn := range batch {
+				fn()
 			}
 		}
 	}
@@ -509,10 +555,8 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	st.ActivePage = store.PageIdentities
 	st.SelectIdentity(id.ID)
 	st.MobileIdentityEditing = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		uiMu.Lock()
-		defer uiMu.Unlock()
-		AppView(c, st)
+	tester := ui.NewTester(func() {
+		AppView(st)
 	}, 390, 844)
 	tester.Frame()
 	assertWithinWidth(t, tester, "导出 .ini", 390)
@@ -520,14 +564,13 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	st.ExportIdentityINIToDialog(id)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		uiMu.Lock()
-		ok := exportedToast
-		uiMu.Unlock()
-		if ok {
+		drainDispatch()
+		tester.Frame()
+		if tester.HasText("身份文件已导出") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for SaveDataDialog export")
+			t.Fatalf("timed out waiting for SaveDataDialog export toast; texts=%v", tester.Texts())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -550,7 +593,7 @@ func TestSettingsDiagnosticsCardRendersWithinPhoneWidth(t *testing.T) {
 	st.ExportLogs = func() { exported = true }
 	st.ClearLogs = func() { cleared = true }
 
-	tester := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 360, 2200)
+	tester := ui.NewTester(func() { AppView(st) }, 360, 2200)
 	tester.Frame()
 	assertWithinWidth(t, tester, "诊断日志", 360)
 	if err := tester.Click("诊断日志"); err != nil {

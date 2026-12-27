@@ -7,7 +7,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
+	mygostyle "github.com/egoist/mygo/style"
 
 	"ts3client/internal/gui/store"
 )
@@ -40,7 +40,7 @@ type bbSpanStyle struct {
 	Strike    bool
 	Code      bool
 	HasColor  bool
-	Color     ui.Color
+	Color     mygostyle.Color
 	Size      float32 // 0 = inherit; otherwise clamped [minBBFontSize, maxBBFontSize]
 	SizeDelta float32 // relative adjustment from [size=+N] / [size=-N]
 	LinkURL   string  // non-empty only after store.ValidateBBCodeURL succeeds
@@ -689,10 +689,10 @@ func stripMatchingQuotes(s string) string {
 	return s
 }
 
-func parseBBColor(raw string) (ui.Color, bool) {
+func parseBBColor(raw string) (mygostyle.Color, bool) {
 	v := strings.ToLower(stripMatchingQuotes(raw))
 	if v == "" {
-		return ui.Color{}, false
+		return mygostyle.Color{}, false
 	}
 	if strings.HasPrefix(v, "#") {
 		hex := v[1:]
@@ -702,17 +702,17 @@ func parseBBColor(raw string) (ui.Color, bool) {
 			g, ok2 := parseHexNibble(hex[1])
 			b, ok3 := parseHexNibble(hex[2])
 			if !ok1 || !ok2 || !ok3 {
-				return ui.Color{}, false
+				return mygostyle.Color{}, false
 			}
-			return ui.RGB(r*17, g*17, b*17), true
+			return mygostyle.RGB(r*17, g*17, b*17), true
 		case 6:
 			val, err := strconv.ParseUint(hex, 16, 32)
 			if err != nil {
-				return ui.Color{}, false
+				return mygostyle.Color{}, false
 			}
-			return ui.RGB(uint8(val>>16), uint8(val>>8), uint8(val)), true
+			return mygostyle.RGB(uint8(val>>16), uint8(val>>8), uint8(val)), true
 		default:
-			return ui.Color{}, false
+			return mygostyle.Color{}, false
 		}
 	}
 	col, ok := namedBBColors[v]
@@ -760,45 +760,45 @@ func parseBBSize(raw string) (abs, delta float32, ok bool) {
 	return size, 0, true
 }
 
-var namedBBColors = map[string]ui.Color{
-	"aqua":       ui.RGB(0, 255, 255),
-	"black":      ui.RGB(0, 0, 0),
-	"blue":       ui.RGB(0, 0, 255),
-	"brown":      ui.RGB(165, 42, 42),
-	"coral":      ui.RGB(255, 127, 80),
-	"crimson":    ui.RGB(220, 20, 60),
-	"cyan":       ui.RGB(0, 255, 255),
-	"darkblue":   ui.RGB(0, 0, 139),
-	"darkgray":   ui.RGB(169, 169, 169),
-	"darkgreen":  ui.RGB(0, 100, 0),
-	"darkgrey":   ui.RGB(169, 169, 169),
-	"darkred":    ui.RGB(139, 0, 0),
-	"fuchsia":    ui.RGB(255, 0, 255),
-	"gold":       ui.RGB(255, 215, 0),
-	"gray":       ui.RGB(128, 128, 128),
-	"green":      ui.RGB(0, 128, 0),
-	"grey":       ui.RGB(128, 128, 128),
-	"indigo":     ui.RGB(75, 0, 130),
-	"lightblue":  ui.RGB(173, 216, 230),
-	"lightgray":  ui.RGB(211, 211, 211),
-	"lightgreen": ui.RGB(144, 238, 144),
-	"lightgrey":  ui.RGB(211, 211, 211),
-	"lime":       ui.RGB(0, 255, 0),
-	"magenta":    ui.RGB(255, 0, 255),
-	"maroon":     ui.RGB(128, 0, 0),
-	"navy":       ui.RGB(0, 0, 128),
-	"olive":      ui.RGB(128, 128, 0),
-	"orange":     ui.RGB(255, 165, 0),
-	"orangered":  ui.RGB(255, 69, 0),
-	"pink":       ui.RGB(255, 192, 203),
-	"purple":     ui.RGB(128, 0, 128),
-	"red":        ui.RGB(255, 0, 0),
-	"salmon":     ui.RGB(250, 128, 114),
-	"silver":     ui.RGB(192, 192, 192),
-	"skyblue":    ui.RGB(135, 206, 235),
-	"steelblue":  ui.RGB(70, 130, 180),
-	"teal":       ui.RGB(0, 128, 128),
-	"violet":     ui.RGB(238, 130, 238),
-	"white":      ui.RGB(255, 255, 255),
-	"yellow":     ui.RGB(255, 255, 0),
+var namedBBColors = map[string]mygostyle.Color{
+	"aqua":       mygostyle.RGB(0, 255, 255),
+	"black":      mygostyle.RGB(0, 0, 0),
+	"blue":       mygostyle.RGB(0, 0, 255),
+	"brown":      mygostyle.RGB(165, 42, 42),
+	"coral":      mygostyle.RGB(255, 127, 80),
+	"crimson":    mygostyle.RGB(220, 20, 60),
+	"cyan":       mygostyle.RGB(0, 255, 255),
+	"darkblue":   mygostyle.RGB(0, 0, 139),
+	"darkgray":   mygostyle.RGB(169, 169, 169),
+	"darkgreen":  mygostyle.RGB(0, 100, 0),
+	"darkgrey":   mygostyle.RGB(169, 169, 169),
+	"darkred":    mygostyle.RGB(139, 0, 0),
+	"fuchsia":    mygostyle.RGB(255, 0, 255),
+	"gold":       mygostyle.RGB(255, 215, 0),
+	"gray":       mygostyle.RGB(128, 128, 128),
+	"green":      mygostyle.RGB(0, 128, 0),
+	"grey":       mygostyle.RGB(128, 128, 128),
+	"indigo":     mygostyle.RGB(75, 0, 130),
+	"lightblue":  mygostyle.RGB(173, 216, 230),
+	"lightgray":  mygostyle.RGB(211, 211, 211),
+	"lightgreen": mygostyle.RGB(144, 238, 144),
+	"lightgrey":  mygostyle.RGB(211, 211, 211),
+	"lime":       mygostyle.RGB(0, 255, 0),
+	"magenta":    mygostyle.RGB(255, 0, 255),
+	"maroon":     mygostyle.RGB(128, 0, 0),
+	"navy":       mygostyle.RGB(0, 0, 128),
+	"olive":      mygostyle.RGB(128, 128, 0),
+	"orange":     mygostyle.RGB(255, 165, 0),
+	"orangered":  mygostyle.RGB(255, 69, 0),
+	"pink":       mygostyle.RGB(255, 192, 203),
+	"purple":     mygostyle.RGB(128, 0, 128),
+	"red":        mygostyle.RGB(255, 0, 0),
+	"salmon":     mygostyle.RGB(250, 128, 114),
+	"silver":     mygostyle.RGB(192, 192, 192),
+	"skyblue":    mygostyle.RGB(135, 206, 235),
+	"steelblue":  mygostyle.RGB(70, 130, 180),
+	"teal":       mygostyle.RGB(0, 128, 128),
+	"violet":     mygostyle.RGB(238, 130, 238),
+	"white":      mygostyle.RGB(255, 255, 255),
+	"yellow":     mygostyle.RGB(255, 255, 0),
 }

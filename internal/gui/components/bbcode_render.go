@@ -1,6 +1,7 @@
 package components
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -10,7 +11,7 @@ import (
 // BBCodeOptions configures typography and maximum embedded image bounds for BBCodeText.
 type BBCodeOptions struct {
 	FontSize                 float32
-	TextColor                ui.Color
+	TextColor                style.Color
 	MaxImgW                  float32
 	MaxImgH                  float32
 	UseHostMessageImageCache bool
@@ -18,13 +19,13 @@ type BBCodeOptions struct {
 
 // BBCodeText safely parses and renders TS3 BBCode (bold, italic, underline, strikethrough,
 // color, size, code, noparse, quote, alignment, hr, safe http/https links, and bounded remote images).
-func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string, opts BBCodeOptions) {
+func BBCodeText(st *store.AppStore, p *theme.Palette, raw string, opts BBCodeOptions) {
 	fontSize := opts.FontSize
 	if fontSize <= 0 {
 		fontSize = 13.5
 	}
 	textColor := opts.TextColor
-	if textColor.A == 0 {
+	if !textColor.IsSet() || textColor.A == 0 {
 		textColor = p.Text
 	}
 	maxImgW := opts.MaxImgW
@@ -40,7 +41,7 @@ func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string,
 		return
 	}
 	if !hasBBCodeOrURL(raw) {
-		ui.Text(c, raw).FontSize(fontSize).TextColor(textColor).Selectable()
+		ui.Text(raw).Style(style.FontSize(fontSize), style.TextColor(textColor)).Selectable()
 		return
 	}
 
@@ -50,13 +51,13 @@ func BBCodeText(c *ui.Context, st *store.AppStore, p *theme.Palette, raw string,
 	}
 
 	if len(blocks) == 1 && !blocks[0].Quote && blocks[0].Align == bbAlignLeft && !blockHasNonText(blocks[0]) {
-		renderBBInlineRun(c, st, p, blocks[0].Items, fontSize, textColor, bbAlignLeft)
+		renderBBInlineRun(st, p, blocks[0].Items, fontSize, textColor, bbAlignLeft)
 		return
 	}
 
-	ui.Column(c).Gap(4).MinWidth(0).FillWidth().Children(func() {
+	ui.Column().Style(style.Gap(4), style.MinWidth(0), style.Width(style.Fill)).Children(func() {
 		for _, blk := range blocks {
-			renderBBBlock(c, st, p, blk, fontSize, textColor, maxImgW, maxImgH, opts.UseHostMessageImageCache)
+			renderBBBlock(st, p, blk, fontSize, textColor, maxImgW, maxImgH, opts.UseHostMessageImageCache)
 		}
 	})
 }
@@ -70,200 +71,241 @@ func blockHasNonText(blk bbBlock) bool {
 	return false
 }
 
-func renderBBBlock(c *ui.Context, st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor ui.Color, maxImgW, maxImgH float32, useModalCache bool) {
+func renderBBBlock(st *store.AppStore, p *theme.Palette, blk bbBlock, fontSize float32, textColor style.Color, maxImgW, maxImgH float32, useModalCache bool) {
 	body := func() {
 		i := 0
 		for i < len(blk.Items) {
 			it := blk.Items[i]
 			switch it.Kind {
 			case bbNodeDivider:
-				ui.Box(c).Padding(4, 0).FillWidth().Children(func() {
-					ui.Divider(c)
+				ui.Box().Style(style.Padding(4, 0), style.Width(style.Fill)).Children(func() {
+					ui.Divider()
 				})
 				i++
 			case bbNodeImage:
-				renderBBImage(c, st, p, it, maxImgW, maxImgH, useModalCache)
+				renderBBImage(st, p, it, maxImgW, maxImgH, useModalCache)
 				i++
 			default:
 				j := i + 1
 				for j < len(blk.Items) && blk.Items[j].Kind == bbNodeText {
 					j++
 				}
-				renderBBInlineRun(c, st, p, blk.Items[i:j], fontSize, textColor, blk.Align)
+				renderBBInlineRun(st, p, blk.Items[i:j], fontSize, textColor, blk.Align)
 				i = j
 			}
 		}
 	}
 
-	alignItem := ui.Start
+	alignItem := style.Start
 	switch blk.Align {
 	case bbAlignCenter:
-		alignItem = ui.Center
+		alignItem = style.Center
 	case bbAlignRight:
-		alignItem = ui.End
+		alignItem = style.End
 	}
 
 	if blk.Quote {
-		ui.Column(c).Padding(6, 10).Gap(4).Radius(6).MinWidth(0).FillWidth().
-			AlignItems(alignItem).Background(p.Elevated).
-			BorderWidth(0, 0, 0, 3).BorderColor(p.Accent.Alpha(0.6)).
-			Children(body)
+		ui.Column().Style(
+			style.Padding(6, 10),
+			style.Gap(4),
+			style.Radius(6),
+			style.MinWidth(0),
+			style.Width(style.Fill),
+			style.Align(alignItem),
+			style.Background(p.Elevated),
+			style.BorderColor(p.Accent.Alpha(0.6)),
+			style.BorderWidth(0, 0, 0, 3),
+		).Children(body)
 		return
 	}
 	if blk.Align != bbAlignLeft || blockHasNonText(blk) {
-		ui.Column(c).Gap(4).MinWidth(0).FillWidth().AlignItems(alignItem).Children(body)
+		ui.Column().Style(style.Gap(4), style.MinWidth(0), style.Width(style.Fill), style.Align(alignItem)).Children(body)
 		return
 	}
 	body()
 }
 
-func renderBBInlineRun(c *ui.Context, st *store.AppStore, p *theme.Palette, items []bbInline, baseSize float32, baseColor ui.Color, align bbAlign) {
+func renderBBInlineRun(st *store.AppStore, p *theme.Palette, items []bbInline, baseSize float32, baseColor style.Color, align bbAlign) {
 	if len(items) == 0 {
 		return
 	}
-	para := ui.RichText(c).FontSize(baseSize).TextColor(baseColor).Selectable()
+	paraAttrs := []style.Attr{style.FontSize(baseSize), style.TextColor(baseColor)}
 	switch align {
 	case bbAlignCenter:
-		para.TextAlign(ui.Center).FillWidth()
+		paraAttrs = append(paraAttrs, style.TextAlign(style.Center), style.Width(style.Fill))
 	case bbAlignRight:
-		para.TextAlign(ui.End).FillWidth()
+		paraAttrs = append(paraAttrs, style.TextAlign(style.End), style.Width(style.Fill))
 	}
-	para.Children(func() {
+
+	ui.RichText(func() {
 		for _, it := range items {
 			if it.Text == "" {
 				continue
 			}
-			el := ui.Text(c, it.Text)
-			applyBBStyle(el, it.Style, baseSize, p)
+			attrs := buildBBStyleAttrs(it.Style, baseSize, p)
 			if it.Style.LinkURL != "" {
 				safeURL, ok := store.ValidateBBCodeURL(it.Style.LinkURL)
 				if !ok {
+					ui.Text(it.Text).Style(attrs...)
 					continue
 				}
 				if !it.Style.HasColor {
-					el.TextColor(p.Accent)
+					attrs = append(attrs, style.TextColor(p.Accent))
 				}
-				el.Cursor(ui.CursorPointer).Focusable().Role(ui.RoleLink).Tooltip(safeURL)
-				if el.Hovered() {
-					el.Underline()
-				}
-				if el.Clicked() {
+				attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Underline(true)))
+				ui.Text(it.Text).Style(attrs...).Focusable().Role(ui.RoleLink).Tooltip(safeURL).OnClick(func() {
 					openSafeBBCodeURL(st, safeURL)
-				}
+				})
+				continue
 			}
+			ui.Text(it.Text).Style(attrs...)
 		}
-	})
+	}).Style(paraAttrs...).Selectable()
 }
 
-func applyBBStyle(el ui.Element, s bbSpanStyle, baseSize float32, p *theme.Palette) {
-	if s.Bold {
-		el.Bold()
+func buildBBStyleAttrs(sp bbSpanStyle, baseSize float32, p *theme.Palette) []style.Attr {
+	var attrs []style.Attr
+	if sp.Bold {
+		attrs = append(attrs, style.FontWeight(style.Bold))
 	}
-	if s.Italic {
-		el.Italic()
+	if sp.Italic {
+		attrs = append(attrs, style.Italic(true))
 	}
-	if s.Underline {
-		el.Underline()
+	if sp.Underline {
+		attrs = append(attrs, style.Underline(true))
 	}
-	if s.Strike {
-		el.Strikethrough()
+	if sp.Strike {
+		attrs = append(attrs, style.Strikethrough(true))
 	}
-	if s.Code {
-		el.Font("monospace").Background(p.Elevated).Radius(4).Padding(0, 4)
+	if sp.Code {
+		attrs = append(attrs, style.Font("monospace"), style.Background(p.Elevated), style.Radius(4), style.Padding(0, 4))
 	}
-	if s.HasColor {
-		el.TextColor(s.Color)
+	if sp.HasColor {
+		attrs = append(attrs, style.TextColor(sp.Color))
 	}
-	if s.Size > 0 {
-		el.FontSize(s.Size)
-	} else if s.SizeDelta != 0 {
-		sz := baseSize + s.SizeDelta
+	if sp.Size > 0 {
+		attrs = append(attrs, style.FontSize(sp.Size))
+	} else if sp.SizeDelta != 0 {
+		sz := baseSize + sp.SizeDelta
 		if sz < minBBFontSize {
 			sz = minBBFontSize
 		} else if sz > maxBBFontSize {
 			sz = maxBBFontSize
 		}
-		el.FontSize(sz)
+		attrs = append(attrs, style.FontSize(sz))
 	}
+	return attrs
 }
 
-func renderBBImage(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32, useModalCache bool) {
+func renderBBImage(st *store.AppStore, p *theme.Palette, it bbInline, maxW, maxH float32, useModalCache bool) {
 	if it.Blocked || it.ImageURL == "" {
-		ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, "已屏蔽不安全的图片链接").FontSize(12).TextColor(p.TextMuted).SingleLine()
-		})
+		renderBBBlockedImagePill(p)
 		return
 	}
 	if st == nil {
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片未加载")
+		renderBBImageFallback(st, p, it.ImageURL, "图片未加载")
 		return
 	}
 
-	var res store.RemoteImageResult
-	if useModalCache {
-		res = st.HostMessageBBCodeImage(it.ImageURL)
-	} else {
-		res = st.BBCodeImage(it.ImageURL)
-	}
-	renderBBImageResult(c, st, p, it, res, maxW, maxH)
+	ui.Dynamic(func() {
+		if st.Revision != nil {
+			st.Revision.Get()
+		}
+		curP := st.PaletteTokens()
+		var res store.RemoteImageResult
+		if useModalCache {
+			res = st.HostMessageBBCodeImage(it.ImageURL)
+		} else {
+			res = st.BBCodeImage(it.ImageURL)
+		}
+		renderBBImageResult(st, curP, it, res, maxW, maxH)
+	})
 }
 
-func renderBBImageResult(c *ui.Context, st *store.AppStore, p *theme.Palette, it bbInline, res store.RemoteImageResult, maxW, maxH float32) {
+func renderBBBlockedImagePill(p *theme.Palette) {
+	ui.Row().Style(
+		style.Gap(6),
+		style.Padding(4, 8),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Background(p.Elevated),
+		style.BorderWidth(1),
+		style.BorderColor(p.BorderSubtle),
+	).Children(func() {
+		ui.Icon(theme.IconImage).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+		ui.Text("已屏蔽不安全的图片链接").Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
+	})
+}
+
+func renderBBImageResult(st *store.AppStore, p *theme.Palette, it bbInline, res store.RemoteImageResult, maxW, maxH float32) {
 	switch res.Status {
 	case store.RemoteImageReady:
 		if res.Bitmap == nil {
-			renderBBImageFallback(c, st, p, it.ImageURL, "图片加载失败")
+			renderBBImageFallback(st, p, it.ImageURL, "图片加载失败")
 			return
 		}
 		natW, natH := ui.ImageSize(res.Bitmap)
-		dw, dh := fitFloatBounds(float32(natW), float32(natH), maxW, maxH)
-		img := ui.Image(c, res.Bitmap).Size(dw, dh).Radius(6).Label("图片")
+		dw, dh := fitFloatBounds(natW, natH, maxW, maxH)
+		attrs := []style.Attr{style.Width(dw), style.Height(dh), style.Radius(6)}
+		safeURL, isLink := "", false
 		if it.Style.LinkURL != "" {
-			if safeURL, ok := store.ValidateBBCodeURL(it.Style.LinkURL); ok {
-				img.Cursor(ui.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
-				if img.Clicked() {
-					openSafeBBCodeURL(st, safeURL)
-				}
+			safeURL, isLink = store.ValidateBBCodeURL(it.Style.LinkURL)
+			if isLink {
+				attrs = append(attrs, style.Cursor(style.CursorPointer))
 			}
 		}
+		img := ui.Image(res.Bitmap).Style(attrs...).Label("图片")
+		if isLink {
+			img.Role(ui.RoleLink).Focusable().Tooltip(safeURL).OnClick(func() {
+				openSafeBBCodeURL(st, safeURL)
+			})
+		}
 	case store.RemoteImageLoading:
-		ui.Row(c).Gap(6).Padding(6, 10).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Spinner(c)
-			ui.Text(c, "正在加载图片…").FontSize(12).TextColor(p.TextMuted).SingleLine()
+		ui.Row().Style(
+			style.Gap(6),
+			style.Padding(6, 10),
+			style.Radius(6),
+			style.Align(style.Center),
+			style.Background(p.Elevated),
+			style.BorderWidth(1),
+			style.BorderColor(p.BorderSubtle),
+		).Children(func() {
+			ui.Spinner()
+			ui.Text("正在加载图片…").Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 		})
 	case store.RemoteImageTooLarge:
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片超过 2 MB 限制")
+		renderBBImageFallback(st, p, it.ImageURL, "图片超过 2 MB 限制")
 	case store.RemoteImageBlocked:
-		ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-			Background(p.Elevated).Border(1, p.BorderSubtle).Children(func() {
-			ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			ui.Text(c, "已屏蔽不安全的图片链接").FontSize(12).TextColor(p.TextMuted).SingleLine()
-		})
+		renderBBBlockedImagePill(p)
 	default:
-		renderBBImageFallback(c, st, p, it.ImageURL, "图片加载失败")
+		renderBBImageFallback(st, p, it.ImageURL, "图片加载失败")
 	}
 }
 
-func renderBBImageFallback(c *ui.Context, st *store.AppStore, p *theme.Palette, rawURL, label string) {
+func renderBBImageFallback(st *store.AppStore, p *theme.Palette, rawURL, label string) {
 	safeURL, canOpen := store.ValidateBBCodeImageURL(rawURL)
-	pill := ui.Row(c).Gap(6).Padding(4, 8).Radius(6).AlignItems(ui.Center).
-		Background(p.Elevated).Border(1, p.BorderSubtle)
+	attrs := []style.Attr{
+		style.Gap(6),
+		style.Padding(4, 8),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Background(p.Elevated),
+		style.BorderWidth(1),
+		style.BorderColor(p.BorderSubtle),
+	}
 	if canOpen {
-		pill.Cursor(ui.CursorPointer).Role(ui.RoleLink).Focusable().Tooltip(safeURL)
-		if pill.Hovered() {
-			pill.Background(p.Hover)
-		}
+		attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(style.Palette.SurfaceHover)))
+	}
+	pill := ui.Row().Style(attrs...)
+	if canOpen {
+		pill.Role(ui.RoleLink).Focusable().Tooltip(safeURL).OnClick(func() {
+			openSafeBBCodeURL(st, safeURL)
+		})
 	}
 	pill.Children(func() {
-		ui.Icon(c, theme.IconImage).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-		ui.Text(c, label).FontSize(12).TextColor(p.TextMuted).SingleLine()
+		ui.Icon(theme.IconImage).Style(style.Width(13), style.Height(13), style.TextColor(p.TextMuted), style.NoShrink(true))
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(p.TextMuted), style.SingleLine(true))
 	})
-	if canOpen && pill.Clicked() {
-		openSafeBBCodeURL(st, safeURL)
-	}
 }
 
 func fitFloatBounds(w, h, maxW, maxH float32) (float32, float32) {

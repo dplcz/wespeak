@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 
 	"ts3client/internal/gui/store"
@@ -15,16 +14,16 @@ import (
 )
 
 // CommandPalette renders the Ctrl+K searchable quick command palette across the entire app.
-func CommandPalette(c *ui.Context, st *store.AppStore) {
-	var items []command.Item
-	if st.Palette.Open {
-		items = buildPaletteItems(st)
-	}
-	id, ok := command.Palette(c, &st.Palette, items)
-	if !ok {
+func CommandPalette(st *store.AppStore) {
+	if st.Palette == nil {
 		return
 	}
-	executePaletteCommand(st, id)
+	command.Palette(st.Palette, func() []command.Item {
+		st.Revision.Get()
+		return buildPaletteItems(st)
+	}, func(id string) {
+		executePaletteCommand(st, id)
+	})
 }
 
 func buildPaletteItems(st *store.AppStore) []command.Item {
@@ -199,6 +198,7 @@ func executePaletteCommand(st *store.AppStore, id string) {
 			st.OnThemeDirty(mode)
 		}
 	}
+	st.Bump()
 }
 
 // Keep service package referenced cleanly for future palette extensions.

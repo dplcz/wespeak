@@ -5,7 +5,9 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -33,36 +35,85 @@ type MenuAction struct {
 	OnSelect  func()
 }
 
+type treeIconKey struct {
+	bmp   *ui.Bitmap
+	label string
+	dark  bool
+}
+
+type treeAvatarKey struct {
+	uid        string
+	bmp        *ui.Bitmap
+	name       string
+	talking    bool
+	whispering bool
+	dark       bool
+}
+
+type treeModeKey struct {
+	sessionID string
+	empty     bool
+	filtered  bool
+	phone     bool
+	dark      bool
+}
+
 // ChannelTreePane renders the left sidebar column: server summary header, live filter box,
-// virtualized ui.Outline channel/member tree, and the sticky bottom VoiceDock.
-func ChannelTreePane(c *ui.Context, st *store.AppStore) {
+// virtualized ui.Tree channel/member tree, and the sticky bottom VoiceDock.
+func ChannelTreePane(st *store.AppStore) {
 	p := st.PaletteTokens()
 	sess := st.Session()
 
-	root := ui.Column(c).Fill().MinHeight(0).Background(p.Surface)
-	if !st.PhoneMode {
-		root.BorderWidth(0, 1, 0, 0).BorderColor(p.BorderSubtle)
-	}
-	root.Children(func() {
-		// Server summary header
-		serverHeader(c, st, p, sess)
+	filterSig := ui.NewSignal(sess.ChannelFilter)
+	ui.Watch(func() string {
+		st.Revision.Get()
+		return st.Session().ChannelFilter
+	}, func(v, _ string) {
+		if filterSig.Peek() != v {
+			filterSig.Set(v)
+		}
+	})
+	ui.Watch(filterSig.Get, func(v, prev string) {
+		cur := st.Session()
+		if v != prev && cur.ChannelFilter != v {
+			cur.ChannelFilter = v
+			st.Bump()
+		}
+	})
 
-		// Channel & member filter input
-		ui.Box(c).Padding(8, 10, 6, 10).Children(func() {
-			ui.SearchField(c, &sess.ChannelFilter).Placeholder("筛选频道或成员…").WidthPercent(100)
+	ui.Column().Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.MinHeight(0),
+		style.Background(func() style.Color {
+			st.Revision.Get()
+			return st.PaletteTokens().Surface
+		}),
+		style.Dynamic(func() style.Attr {
+			st.Revision.Get()
+			if st.PhoneMode {
+				return style.Attr{}
+			}
+			return style.Of(style.BorderWidth(0, 1, 0, 0), style.BorderColor(st.PaletteTokens().BorderSubtle))
+		}),
+	).Children(func() {
+		// Server summary header
+		serverHeader(st, p, sess)
+
+		// Channel & member filter input (mounted once outside ui.Dynamic to preserve focus & IME)
+		ui.Box().Style(style.Padding(8, 10, 6, 10)).Children(func() {
+			ui.SearchField(filterSig).Placeholder("筛选频道或成员…").Style(style.Width(style.Percent(100)))
 		})
 
-		if st.PhoneMode {
-			renderMobileMoveBanner(c, st, p, sess)
-		}
+		renderMobileMoveBanner(st, p, sess)
 
-		// Virtualized Channel & Member Tree (ui.Outline)
-		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 6, 6, 6).Children(func() {
-			renderChannelOutline(c, st, p, sess)
+		// Virtualized Channel & Member Tree (ui.Tree)
+		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Padding(0, 6, 6, 6)).Children(func() {
+			renderChannelOutline(st, p, sess)
 		})
 
 		// Sticky 72px Personal Voice Control Dock
-		VoiceDock(c, st)
+		VoiceDock(st)
 	})
 }
 
@@ -79,486 +130,937 @@ func syncClientDragState(st *store.AppStore, sess *store.SessionState) {
 	}
 }
 
-func renderMobileMoveBanner(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
-	if sess.MobileMoveClientID == 0 {
-		return
+func renderMobileMoveBanner(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+	type bannerState struct {
+		show bool
+		name string
+		dark bool
 	}
-	cl, ok := sess.ClientsByID[sess.MobileMoveClientID]
-	if !ok || !st.IsConnected() || !sess.CanMoveClient(cl) {
-		sess.MobileMoveClientID = 0
-		return
-	}
-	ui.Row(c).Margin(0, 10, 6, 10).Padding(6, 10).Gap(8).Radius(8).AlignItems(ui.Center).
-		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.45)).Children(func() {
-		ui.Textf(c, "移动 %s：请选择目标频道", cl.Name).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0).SingleLine()
-		cancelBtn := ui.ButtonBase(c.Key("cancel-mobile-move")).Height(24).Padding(0, 8).Radius(6).Center().
-			Cursor(ui.CursorPointer).Background(p.Surface).Label("取消移动")
-		cancelBtn.Children(func() {
-			ui.Text(c, "取消").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
-		})
-		if cancelBtn.Clicked() {
-			sess.MobileMoveClientID = 0
+	ui.DynamicOn(func() bannerState {
+		st.Revision.Get()
+		cur := st.Session()
+		if !st.PhoneMode || cur.MobileMoveClientID == 0 {
+			return bannerState{}
 		}
+		cl, ok := cur.ClientsByID[cur.MobileMoveClientID]
+		if !ok || !st.IsConnected() || !cur.CanMoveClient(cl) {
+			return bannerState{}
+		}
+		return bannerState{show: true, name: cl.Name, dark: st.PaletteTokens().Dark}
+	}, func(bs bannerState) {
+		if !bs.show {
+			return
+		}
+		curP := st.PaletteTokens()
+		ui.Row().Style(
+			style.Margin(0, 10, 6, 10),
+			style.Padding(6, 10),
+			style.Gap(8),
+			style.Radius(8),
+			style.Align(style.Center),
+			style.Background(curP.AccentSoft),
+			style.BorderWidth(1),
+			style.BorderColor(curP.Accent.Alpha(0.45)),
+		).Children(func() {
+			ui.Text("移动 "+bs.name+"：请选择目标频道").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(curP.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			cancelBtn := ui.ButtonBase().Key("cancel-mobile-move").Style(
+				style.Height(24),
+				style.Padding(0, 8),
+				style.Radius(6),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.Background(curP.Surface),
+			).Label("取消移动").OnClick(func() {
+				st.Session().MobileMoveClientID = 0
+				st.Bump()
+			})
+			cancelBtn.Children(func() {
+				ui.Text("取消").Style(style.FontSize(11.5), style.TextColor(curP.TextSecondary), style.SingleLine(true))
+			})
+		})
 	})
+	_ = p
+	_ = sess
 }
 
-func serverHeader(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
-	srv := sess.Server
-	name := srv.Name
-	if name == "" {
-		name = "语音服务器"
-	}
-	online := srv.VisibleClientCount
-	if srv.OnlineClients != nil && int(*srv.OnlineClients) > online {
-		online = int(*srv.OnlineClients)
-	}
-	countText := fmt.Sprintf("%d 人在线", online)
-	if srv.MaxClients > 0 {
-		countText = fmt.Sprintf("%d / %d", online, srv.MaxClients)
-	}
-
-	isConnected := sess.State == service.ConnectionStateConnected
-	isConnecting := sess.Connecting || sess.State == service.ConnectionStateConnecting
-	canDisconnect := isConnected || sess.State == service.ConnectionStateReconnecting
-	mobileReconnectToggle := st.PhoneMode || runtime.GOOS == "android"
-	canReconnect := mobileReconnectToggle && !canDisconnect && !isConnecting && sess.SessionID != ""
-
-	hdr := ui.Row(c).Padding(10, 10, 10, 12).Gap(6).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Cursor(ui.CursorPointer)
-	if hdr.Hovered() {
-		hdr.Background(p.Hover.Alpha(0.6))
-	}
-	hdr.Children(func() {
-		titleCol := ui.Column(c).Gap(2).Grow(1).MinWidth(0)
-		titleCol.Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Children(func() {
-				if bmp := st.IconBitmap(srv.IconID); bmp != nil {
-					ui.Image(c, bmp).Size(16, 16).Radius(3).Shrink(0).Label("服务器图标")
-				}
-				ui.Text(c, name).FontSize(14).Bold().TextColor(p.Text).SingleLine().MinWidth(0)
-				if srv.VoiceEncryptionMode != service.VoiceEncryptionForcedOff {
-					ui.Icon(c, theme.IconShield).Size(13, 13).TextColor(p.Encrypted).Tooltip("支持语音加密").Shrink(0)
-				}
-			})
-			ui.Text(c, countText).FontSize(11.5).TextColor(p.TextMuted).FontFeatures("tnum").SingleLine()
-		})
-		if titleCol.Clicked() {
+func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+	hdrHover := ui.NewSignal(false)
+	ui.Row().Style(
+		style.Padding(10, 10, 10, 12),
+		style.Gap(6),
+		style.Align(style.Center),
+		style.BorderColor(func() style.Color {
+			st.Revision.Get()
+			return st.PaletteTokens().BorderSubtle
+		}),
+		style.Cursor(style.CursorPointer),
+		style.BorderWidth(0, 0, 1, 0),
+		style.Dynamic(func() style.Attr {
+			st.Revision.Get()
+			if hdrHover.Get() {
+				return style.Background(st.PaletteTokens().Hover.Alpha(0.6))
+			}
+			return style.Attr{}
+		}),
+	).OnHover(hdrHover.Set).Children(func() {
+		titleCol := ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).OnClick(func() {
 			st.InspectServer()
-		}
+			st.Bump()
+		})
+		titleCol.Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() treeIconKey {
+					st.Revision.Get()
+					return treeIconKey{bmp: st.IconBitmap(st.Session().Server.IconID), label: "服务器图标", dark: st.PaletteTokens().Dark}
+				}, func(k treeIconKey) {
+					if k.bmp != nil {
+						ui.Image(k.bmp).Style(style.Width(16), style.Height(16), style.Radius(3), style.NoShrink(true)).Label(k.label)
+					}
+				})
+				ui.Text(func() string {
+					st.Revision.Get()
+					if name := st.Session().Server.Name; name != "" {
+						return name
+					}
+					return "语音服务器"
+				}).Style(
+					style.FontSize(14),
+					style.FontWeight(style.Bold),
+					style.TextColor(func() style.Color {
+						st.Revision.Get()
+						return st.PaletteTokens().Text
+					}),
+					style.SingleLine(true),
+					style.MinWidth(0),
+				)
+				ui.Show(func() bool {
+					st.Revision.Get()
+					return st.Session().Server.VoiceEncryptionMode != service.VoiceEncryptionForcedOff
+				}, func() {
+					ui.Icon(theme.IconShield).Style(style.Width(13), style.Height(13), style.TextColor(func() style.Color {
+						st.Revision.Get()
+						return st.PaletteTokens().Encrypted
+					}), style.NoShrink(true)).Tooltip("支持语音加密")
+				})
+			})
+			ui.Text(func() string {
+				st.Revision.Get()
+				srv := st.Session().Server
+				online := srv.VisibleClientCount
+				if srv.OnlineClients != nil && int(*srv.OnlineClients) > online {
+					online = int(*srv.OnlineClients)
+				}
+				if srv.MaxClients > 0 {
+					return fmt.Sprintf("%d / %d", online, srv.MaxClients)
+				}
+				return fmt.Sprintf("%d 人在线", online)
+			}).Style(
+				style.FontSize(11.5),
+				style.TextColor(func() style.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().TextMuted
+				}),
+				style.FontFeatures("tnum"),
+				style.SingleLine(true),
+			)
+		})
 
 		btnSize := float32(26)
 		if st.PhoneMode {
 			btnSize = 32
 		}
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			HostButtonBadge(c, st, p, sess, btnSize)
-			subBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
-				Disabled(!isConnected).Tooltip("显示全部频道成员").Label("显示全部频道成员")
-			subIconColor := p.TextMuted.Alpha(0.45)
-			if isConnected {
-				subBtn.Cursor(ui.CursorPointer)
-				subIconColor = p.TextSecondary
-				if subBtn.Hovered() {
-					subBtn.Background(p.Hover)
-				}
+		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			type hostKey struct {
+				connected bool
+				url       string
+				gfx       string
+				tip       string
+				status    store.RemoteImageStatus
+				bmp       *ui.Bitmap
+				dark      bool
+				size      float32
 			}
-			subBtn.Children(func() {
-				ui.Icon(c, theme.IconEye).Size(14, 14).TextColor(subIconColor)
+			ui.DynamicOn(func() hostKey {
+				st.Revision.Get()
+				cur := st.Session()
+				res := st.HostButtonMedia(cur)
+				return hostKey{
+					connected: cur.State == service.ConnectionStateConnected,
+					url:       cur.Server.HostButtonURL,
+					gfx:       cur.Server.HostButtonGfxURL,
+					tip:       cur.Server.HostButtonTooltip,
+					status:    res.Status,
+					bmp:       res.Bitmap,
+					dark:      st.PaletteTokens().Dark,
+					size:      btnSize,
+				}
+			}, func(k hostKey) {
+				HostButtonBadge(st, st.PaletteTokens(), st.Session(), k.size)
 			})
-			if isConnected && subBtn.Clicked() {
-				st.SubscribeAllChannels()
+
+			isConnected := func() bool {
+				st.Revision.Get()
+				return st.Session().State == service.ConnectionStateConnected
 			}
 
-			isBookmarked := isConnected && st.IsCurrentServerBookmarked()
-			starTip := "收藏当前服务器"
-			if isBookmarked {
-				starTip = "取消收藏"
-			}
-			starBtn := ui.ButtonBase(c).Size(btnSize, btnSize).Radius(6).Center().
-				Disabled(!isConnected).Tooltip(starTip).Label(starTip)
-			starIcon := theme.IconStar
-			starIconColor := p.TextMuted.Alpha(0.45)
-			if isConnected {
-				starBtn.Cursor(ui.CursorPointer)
-				if isBookmarked {
-					starIcon = theme.IconStarFilled
-					starIconColor = p.Away
-				} else {
-					starIconColor = p.TextSecondary
-				}
-				if starBtn.Hovered() {
-					starBtn.Background(p.Hover)
-				}
-			}
-			starBtn.Children(func() {
-				ui.Icon(c, starIcon).Size(14, 14).TextColor(starIconColor)
-			})
-			if isConnected && starBtn.Clicked() {
-				st.ToggleCurrentServerBookmark()
-			}
-
-			switch {
-			case canReconnect:
-				recBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
-					Cursor(ui.CursorPointer).Background(p.AccentSoft).Tooltip("重新连接").Label("重新连接")
-				if recBtn.Hovered() {
-					recBtn.Border(1, p.Accent.Alpha(0.4))
-				}
-				recBtn.Children(func() {
-					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.Accent)
-				})
-				if recBtn.Clicked() {
-					st.ReconnectSessionTab(sess.SessionID)
-				}
-			case mobileReconnectToggle && isConnecting:
-				connBtn := ui.ButtonBase(c.Key("hdr-reconnect")).Size(btnSize, btnSize).Radius(6).Center().
-					Disabled(true).Tooltip("正在连接…").Label("正在连接…")
-				connBtn.Children(func() {
-					ui.Icon(c, theme.IconRefresh).Size(14, 14).TextColor(p.TextMuted.Alpha(0.45))
-				})
-			default:
-				discTip := "断开当前连接"
-				if !canDisconnect {
-					discTip = "当前已断开"
-				}
-				discBtn := ui.ButtonBase(c.Key("hdr-disconnect")).Size(btnSize, btnSize).Radius(6).Center().
-					Disabled(!canDisconnect).Tooltip(discTip).Label("断开当前连接")
-				discIconColor := p.TextMuted.Alpha(0.45)
-				if canDisconnect {
-					discBtn.Cursor(ui.CursorPointer)
-					discIconColor = p.TextSecondary
-					if discBtn.Hovered() {
-						discBtn.Background(p.DangerSoft)
-						discIconColor = p.Danger
+			subHover := ui.NewSignal(false)
+			subBtn := ui.ButtonBase().Style(
+				style.Width(btnSize),
+				style.Height(btnSize),
+				style.Radius(6),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Dynamic(func() style.Attr {
+					st.Revision.Get()
+					if !isConnected() {
+						return style.Attr{}
 					}
+					if subHover.Get() {
+						return style.Of(style.Cursor(style.CursorPointer), style.Background(st.PaletteTokens().Hover))
+					}
+					return style.Cursor(style.CursorPointer)
+				}),
+			).Disabled(func() bool { return !isConnected() }).Tooltip("显示全部频道成员").Label("显示全部频道成员").OnHover(subHover.Set).OnClick(func() {
+				if isConnected() {
+					st.SubscribeAllChannels()
+					st.Bump()
 				}
-				discBtn.Children(func() {
-					ui.Icon(c, theme.IconDisconnect).Size(14, 14).TextColor(discIconColor)
-				})
-				if canDisconnect && discBtn.Clicked() {
-					st.DisconnectSessionTab(sess.SessionID)
+			})
+			subBtn.Children(func() {
+				ui.Icon(theme.IconEye).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+					st.Revision.Get()
+					curP := st.PaletteTokens()
+					if isConnected() {
+						return curP.TextSecondary
+					}
+					return curP.TextMuted.Alpha(0.45)
+				}))
+			})
+
+			starTip := func() string {
+				st.Revision.Get()
+				if isConnected() && st.IsCurrentServerBookmarked() {
+					return "取消收藏"
 				}
+				return "收藏当前服务器"
 			}
+			starHover := ui.NewSignal(false)
+			starBtn := ui.ButtonBase().Style(
+				style.Width(btnSize),
+				style.Height(btnSize),
+				style.Radius(6),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Dynamic(func() style.Attr {
+					st.Revision.Get()
+					if !isConnected() {
+						return style.Attr{}
+					}
+					if starHover.Get() {
+						return style.Of(style.Cursor(style.CursorPointer), style.Background(st.PaletteTokens().Hover))
+					}
+					return style.Cursor(style.CursorPointer)
+				}),
+			).Disabled(func() bool { return !isConnected() }).Tooltip(starTip).Label(starTip).OnHover(starHover.Set).OnClick(func() {
+				if isConnected() {
+					st.ToggleCurrentServerBookmark()
+					st.Bump()
+				}
+			})
+			starBtn.Children(func() {
+				ui.Icon(func() *ui.SVG {
+					st.Revision.Get()
+					if isConnected() && st.IsCurrentServerBookmarked() {
+						return theme.IconStarFilled
+					}
+					return theme.IconStar
+				}).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+					st.Revision.Get()
+					curP := st.PaletteTokens()
+					if !isConnected() {
+						return curP.TextMuted.Alpha(0.45)
+					}
+					if st.IsCurrentServerBookmarked() {
+						return curP.Away
+					}
+					return curP.TextSecondary
+				}))
+			})
+
+			ui.DynamicOn(func() int {
+				st.Revision.Get()
+				cur := st.Session()
+				connected := cur.State == service.ConnectionStateConnected
+				isConnecting := cur.Connecting || cur.State == service.ConnectionStateConnecting
+				canDisconnect := connected || cur.State == service.ConnectionStateReconnecting
+				mobileReconnectToggle := st.PhoneMode || runtime.GOOS == "android"
+				if mobileReconnectToggle && !canDisconnect && !isConnecting && cur.SessionID != "" {
+					return 1
+				}
+				if mobileReconnectToggle && isConnecting {
+					return 2
+				}
+				return 0
+			}, func(mode int) {
+				curP := st.PaletteTokens()
+				switch mode {
+				case 1:
+					recHover := ui.NewSignal(false)
+					recBtn := ui.ButtonBase().Key("hdr-reconnect").Style(
+						style.Width(btnSize),
+						style.Height(btnSize),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Background(curP.AccentSoft),
+						style.Dynamic(func() style.Attr {
+							st.Revision.Get()
+							if recHover.Get() {
+								return style.Of(style.BorderWidth(1), style.BorderColor(st.PaletteTokens().Accent.Alpha(0.4)))
+							}
+							return style.Attr{}
+						}),
+					).Tooltip("重新连接").Label("重新连接").OnHover(recHover.Set).OnClick(func() {
+						st.ReconnectSessionTab(st.Session().SessionID)
+						st.Bump()
+					})
+					recBtn.Children(func() {
+						ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+							st.Revision.Get()
+							return st.PaletteTokens().Accent
+						}))
+					})
+				case 2:
+					connBtn := ui.ButtonBase().Key("hdr-reconnect").Style(
+						style.Width(btnSize),
+						style.Height(btnSize),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+					).Disabled(true).Tooltip("正在连接…").Label("正在连接…")
+					connBtn.Children(func() {
+						ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+							st.Revision.Get()
+							return st.PaletteTokens().TextMuted.Alpha(0.45)
+						}))
+					})
+				default:
+					canDisc := func() bool {
+						st.Revision.Get()
+						cur := st.Session()
+						return cur.State == service.ConnectionStateConnected || cur.State == service.ConnectionStateReconnecting
+					}
+					discTip := func() string {
+						if canDisc() {
+							return "断开当前连接"
+						}
+						return "当前已断开"
+					}
+					discHover := ui.NewSignal(false)
+					discBtn := ui.ButtonBase().Key("hdr-disconnect").Style(
+						style.Width(btnSize),
+						style.Height(btnSize),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Dynamic(func() style.Attr {
+							st.Revision.Get()
+							if !canDisc() {
+								return style.Attr{}
+							}
+							if discHover.Get() {
+								return style.Of(style.Cursor(style.CursorPointer), style.Background(st.PaletteTokens().DangerSoft))
+							}
+							return style.Cursor(style.CursorPointer)
+						}),
+					).Disabled(func() bool { return !canDisc() }).Tooltip(discTip).Label("断开当前连接").OnHover(discHover.Set).OnClick(func() {
+						if canDisc() {
+							st.DisconnectSessionTab(st.Session().SessionID)
+							st.Bump()
+						}
+					})
+					discBtn.Children(func() {
+						ui.Icon(theme.IconDisconnect).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+							st.Revision.Get()
+							curP := st.PaletteTokens()
+							if !canDisc() {
+								return curP.TextMuted.Alpha(0.45)
+							}
+							if discHover.Get() {
+								return curP.Danger
+							}
+							return curP.TextSecondary
+						}))
+					})
+				}
+			})
 		})
 	})
+	_ = p
+	_ = sess
 }
 
-func renderChannelOutline(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
-	filter := strings.ToLower(strings.TrimSpace(sess.ChannelFilter))
-	roots, childrenMap, chLookup, clLookup := sess.OutlineIndex(filter)
-
-	if len(roots) == 0 {
-		ui.Column(c).Fill().Center().Gap(6).Children(func() {
-			if filter != "" {
-				ui.Text(c, "没有找到匹配的频道或成员").FontSize(12.5).TextColor(p.TextMuted)
-			} else {
-				ui.Text(c, "正在加载频道列表…").FontSize(12.5).TextColor(p.TextMuted)
-			}
-		})
-		return
+func renderChannelOutline(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
+	normFilter := func() string {
+		return strings.ToLower(strings.TrimSpace(st.Session().ChannelFilter))
 	}
 
-	outline := &sess.TreeOutline
-	selectedRow := &sess.TreeSelectedRow
-	outlineKey := "channel-tree"
-	if filter == "" {
-		outline.Generation = sess.TreeGen
-	} else {
-		outline = &sess.FilterOutline
-		selectedRow = &sess.FilterSelectedRow
-		outlineKey = "channel-tree-filtered"
-		if filter != sess.LastFilterQuery || sess.TreeGen != sess.LastFilterTreeGen {
-			sess.LastFilterQuery = filter
-			sess.LastFilterTreeGen = sess.TreeGen
-			sess.FilterGen++
-			outline.Open.Clear()
-			for key := range childrenMap {
-				outline.Open.Add(key)
-			}
-		}
-		outline.Generation = sess.FilterGen
+	// Keep FilterOutline auto-expanded whenever the filter query or tree generation changes.
+	type filterSyncKey struct {
+		sessionID string
+		filter    string
+		treeGen   uint64
 	}
-
-	outline.Indent = 14
-	outline.List.Selected = selectedRow
-	outline.List.SelectionColor = p.Selected
-	outline.List.SelectionTextColor = p.Text
-
-	syncClientDragState(st, sess)
-	if !st.PhoneMode {
-		outline.List.DragRows = func(rows []int) any {
-			if !st.IsConnected() || len(rows) != 1 || rows[0] < 0 || rows[0] >= outline.Rows() {
-				return nil
-			}
-			key := outline.Item(rows[0])
-			if strings.HasPrefix(key, "ch:") {
-				ch, ok := chLookup[key]
-				if !ok || ch.ID == 0 {
-					return nil
-				}
-				if latest, exists := sess.ChannelsByID[ch.ID]; exists {
-					ch = latest
-				}
-				return channelDragPayload{
-					ChannelID:   ch.ID,
-					ChannelName: ch.Name,
-					ParentID:    ch.ParentID,
-				}
-			}
-			if !strings.HasPrefix(key, "cl:") {
-				return nil
-			}
-			cl, ok := clLookup[key]
-			if !ok {
-				return nil
-			}
-			if latest, exists := sess.ClientsByID[cl.ID]; exists {
-				cl = latest
-			}
-			if !sess.CanMoveClient(cl) {
-				return nil
-			}
-			return clientDragPayload{
-				ClientID:        cl.ID,
-				ClientName:      cl.Name,
-				SourceChannelID: cl.ChannelID,
-			}
+	ui.Watch(func() filterSyncKey {
+		st.Revision.Get()
+		cur := st.Session()
+		return filterSyncKey{
+			sessionID: cur.SessionID,
+			filter:    normFilter(),
+			treeGen:   cur.TreeGen,
 		}
-		outline.List.DragLabel = func(rows []int) string {
-			if len(rows) != 1 || rows[0] < 0 || rows[0] >= outline.Rows() {
-				return ""
-			}
-			key := outline.Item(rows[0])
-			if strings.HasPrefix(key, "ch:") {
-				ch, ok := chLookup[key]
-				if !ok {
-					return ""
-				}
-				if latest, exists := sess.ChannelsByID[ch.ID]; exists {
-					ch = latest
-				}
-				return fmt.Sprintf("移动频道 %s", ch.Name)
-			}
-			cl, ok := clLookup[key]
-			if !ok {
-				return ""
-			}
-			if latest, exists := sess.ClientsByID[cl.ID]; exists {
-				cl = latest
-			}
-			return fmt.Sprintf("移动 %s", cl.Name)
-		}
-	} else {
-		// Keep outline rows non-draggable on touch so vertical scrolling is never hijacked.
-		outline.List.DragRows = nil
-		outline.List.DragLabel = nil
-	}
-
-	out := ui.Outline(c.Key(outlineKey), outline, roots, func(key string) []string {
-		return childrenMap[key]
-	}, func(key string) {
-		if strings.HasPrefix(key, "ch:") {
-			if ch, ok := chLookup[key]; ok {
-				renderChannelRow(c, st, p, sess, ch)
-			}
+	}, func(k filterSyncKey, _ filterSyncKey) {
+		cur := st.Session()
+		syncClientDragState(st, cur)
+		if k.filter == "" {
 			return
 		}
-		if strings.HasPrefix(key, "cl:") {
-			if cl, ok := clLookup[key]; ok {
-				// Outline rows cache the tree structure, not live member state.
-				if live, present := sess.ClientsByID[cl.ID]; present {
-					renderClientRow(c, st, p, sess, live)
+		if k.filter == cur.LastFilterQuery && k.treeGen == cur.LastFilterTreeGen {
+			return
+		}
+		cur.LastFilterQuery = k.filter
+		cur.LastFilterTreeGen = k.treeGen
+		cur.FilterGen++
+		_, childrenMap, _, _ := cur.OutlineIndex(k.filter)
+		keys := make([]string, 0, len(childrenMap))
+		for key := range childrenMap {
+			keys = append(keys, key)
+		}
+		if cur.FilterOutline == nil {
+			cur.FilterOutline = ui.NewSet[string]()
+		}
+		cur.FilterOutline.Replace(keys...)
+	})
+
+	selectedKey := ui.NewSignal("")
+	ui.Watch(selectedKey.Get, func(k, prev string) {
+		if st.PhoneMode || k == "" || k == prev {
+			return
+		}
+		cur := st.Session()
+		_, _, chLookup, clLookup := cur.OutlineIndex(normFilter())
+		if ch, ok := chLookup[k]; ok {
+			st.InspectChannel(ch.ID)
+			st.Bump()
+		} else if cl, ok := clLookup[k]; ok {
+			st.InspectClient(cl.ID)
+			st.Bump()
+		}
+	})
+
+	ui.DynamicOn(func() treeModeKey {
+		st.Revision.Get()
+		cur := st.Session()
+		f := normFilter()
+		roots, _, _, _ := cur.OutlineIndex(f)
+		return treeModeKey{
+			sessionID: cur.SessionID,
+			empty:     len(roots) == 0,
+			filtered:  f != "",
+			phone:     st.PhoneMode,
+			dark:      st.PaletteTokens().Dark,
+		}
+	}, func(mode treeModeKey) {
+		cur := st.Session()
+		curP := st.PaletteTokens()
+		if mode.empty {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(func() string {
+					st.Revision.Get()
+					if normFilter() != "" {
+						return "没有找到匹配的频道或成员"
+					}
+					return "正在加载频道列表…"
+				}).Style(style.FontSize(12.5), style.TextColor(curP.TextMuted))
+			})
+			return
+		}
+
+		activeSet := cur.TreeOutline
+		treeKey := "channel-tree"
+		if mode.filtered {
+			if cur.FilterOutline == nil {
+				cur.FilterOutline = ui.NewSet[string]()
+			}
+			activeSet = cur.FilterOutline
+			treeKey = "channel-tree-filtered"
+		} else if activeSet == nil {
+			activeSet = ui.NewSet[string]()
+			cur.TreeOutline = activeSet
+		}
+
+		rootsFn := func() []string {
+			st.Revision.Get()
+			roots, _, _, _ := st.Session().OutlineIndex(normFilter())
+			return roots
+		}
+		childrenFn := func(key string) []string {
+			_, childrenMap, _, _ := st.Session().OutlineIndex(normFilter())
+			return childrenMap[key]
+		}
+		onActivate := func(key string) {
+			s2 := st.Session()
+			_, _, chLookup, clLookup := s2.OutlineIndex(normFilter())
+			if ch, ok := chLookup[key]; ok {
+				if latest, exists := s2.ChannelsByID[ch.ID]; exists {
+					ch = latest
 				}
+				st.RequestJoinChannel(ch)
+				st.Bump()
+			} else if cl, ok := clLookup[key]; ok && cl.ID != s2.OwnClientID {
+				if latest, exists := s2.ClientsByID[cl.ID]; exists {
+					cl = latest
+				}
+				st.OpenPrivateChat(cl)
+				st.Bump()
 			}
 		}
-	}).Fill()
 
-	if !st.PhoneMode && out.Changed() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
-		key := outline.Item(*selectedRow)
-		if ch, ok := chLookup[key]; ok {
-			st.InspectChannel(ch.ID)
-		} else if cl, ok := clLookup[key]; ok {
-			st.InspectClient(cl.ID)
+		tree := ui.Tree(rootsFn, func(k string) string { return k }, childrenFn, func(key string, _ ui.TreeRow) {
+			s2 := st.Session()
+			_, _, chLookup, clLookup := s2.OutlineIndex(normFilter())
+			if strings.HasPrefix(key, "ch:") {
+				if ch, ok := chLookup[key]; ok {
+					renderChannelRow(st, curP, s2, ch, selectedKey)
+				}
+				return
+			}
+			if strings.HasPrefix(key, "cl:") {
+				if cl, ok := clLookup[key]; ok {
+					if live, present := s2.ClientsByID[cl.ID]; present {
+						renderClientRow(st, curP, s2, live, selectedKey)
+					} else {
+						renderClientRow(st, curP, s2, cl, selectedKey)
+					}
+				}
+			}
+		}).Expanded(activeSet).Indent(14).RowStyle(style.Of(style.Padding(1, 4), style.Gap(2))).OnActivate(onActivate)
+		if !mode.phone {
+			tree.Select(selectedKey)
 		}
-	}
-	if out.Submitted() && *selectedRow >= 0 && *selectedRow < outline.Rows() {
-		key := outline.Item(*selectedRow)
-		if ch, ok := chLookup[key]; ok {
-			st.RequestJoinChannel(ch)
-		} else if cl, ok := clLookup[key]; ok && cl.ID != sess.OwnClientID {
-			st.OpenPrivateChat(cl)
-		}
-	}
+		tree.Style(style.Width(style.Fill), style.Height(style.Fill))
+		tree.SelectionColor(curP.Selected).SelectionTextColor(curP.Text)
+		_ = treeKey
+	})
+	_ = p
+	_ = sess
 }
 
-func renderChannelRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, ch service.ChannelDTO) {
-	isCurrent := ch.ID == sess.OwnChannelID
-	members := len(sess.ClientsByCh[ch.ID])
-
+func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionState, initial service.ChannelDTO, selectedKey *ui.Signal[string]) {
+	chID := initial.ID
+	liveCh := func() service.ChannelDTO {
+		if ch, ok := sess.ChannelsByID[chID]; ok {
+			return ch
+		}
+		return initial
+	}
 	rowH := float32(30)
 	fontSize := float32(13)
 	if st.PhoneMode {
 		rowH = 42
 		fontSize = 14
 	}
-	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
-	if isCurrent {
-		row.Background(p.AccentSoft.Alpha(0.75))
+
+	// dragState: 0=none, 1=client drop, -10=channel above, -11=channel inside, -12=channel below
+	dragState := ui.NewSignal(0)
+	computeZone := func(bounds ui.Rect, atY float32) int {
+		if bounds.H <= 0 {
+			return 0
+		}
+		py := atY - bounds.Y
+		switch {
+		case py < bounds.H*0.28:
+			return -1
+		case py > bounds.H*0.72:
+			return 1
+		default:
+			return 0
+		}
 	}
-	var movingCl service.ClientDTO
-	isMoveTarget := false
-	if !st.PhoneMode {
-		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.SourceChannelID != ch.ID {
-			row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
+	zoneToDragState := func(zone int) int {
+		switch zone {
+		case -1:
+			return -10
+		case 1:
+			return -12
+		default:
+			return -11
 		}
-		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.SourceChannelID != ch.ID {
-			st.MoveClientToChannel(drag.ClientID, drag.ClientName, ch.ID, ch.Name)
+	}
+
+	isMoveTarget := func() (service.ClientDTO, bool) {
+		if !st.PhoneMode || sess.MobileMoveClientID == 0 || !st.IsConnected() {
+			return service.ClientDTO{}, false
 		}
-		if drag, over := ui.DragOver[channelDragPayload](row); over {
-			if drag.ChannelID != 0 && drag.ChannelID != ch.ID && !sess.IsChannelDescendant(ch.ID, drag.ChannelID) {
-				// Only query PointerPosition while dragging over this row so idle rows never set flagTrackPointer.
-				zone := 0
-				bounds := row.Bounds()
-				if _, py, hasPos := row.PointerPosition(); hasPos && bounds.H > 0 {
-					switch {
-					case py < bounds.H*0.28:
-						zone = -1
-					case py > bounds.H*0.72:
-						zone = 1
-					default:
-						zone = 0
-					}
-				}
-				sess.ChannelDragTargetID = ch.ID
-				sess.ChannelDragZone = zone
-				switch zone {
-				case -1:
-					row.BorderWidth(2, 0, 0, 0).BorderColor(p.Accent)
-				case 1:
-					row.BorderWidth(0, 0, 2, 0).BorderColor(p.Accent)
-				default:
-					row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.75))
-				}
+		cl, ok := sess.ClientsByID[sess.MobileMoveClientID]
+		if !ok || !sess.CanMoveClient(cl) || cl.ChannelID == chID {
+			return service.ClientDTO{}, false
+		}
+		return cl, true
+	}
+
+	var row ui.Element
+	row = ui.Row().Style(
+		style.Height(rowH),
+		style.Grow(1),
+		style.MinWidth(0),
+		style.Padding(0, 6),
+		style.Gap(6),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			st.Revision.Get()
+			curP := st.PaletteTokens()
+			ds := dragState.Get()
+			switch ds {
+			case 1, -11:
+				return style.Of(style.Background(curP.AccentSoft), style.BorderWidth(1), style.BorderColor(curP.Accent.Alpha(0.75)))
+			case -10:
+				return style.Of(style.BorderWidth(2, 0, 0, 0), style.BorderColor(curP.Accent))
+			case -12:
+				return style.Of(style.BorderWidth(0, 0, 2, 0), style.BorderColor(curP.Accent))
 			}
+			if _, ok := isMoveTarget(); ok {
+				return style.Of(style.BorderWidth(1), style.BorderColor(curP.Accent.Alpha(0.45)))
+			}
+			if chID == sess.OwnChannelID {
+				return style.Background(curP.AccentSoft.Alpha(0.75))
+			}
+			return style.Attr{}
+		}),
+	)
+
+	var lastClickAt time.Time
+	handleActivateOrClick := func(allowDouble bool) {
+		if st.PhoneMode {
+			if movingCl, ok := isMoveTarget(); ok {
+				st.MoveClientToChannel(movingCl.ID, movingCl.Name, chID, liveCh().Name)
+				sess.MobileMoveClientID = 0
+				st.Bump()
+				return
+			}
+			st.InspectChannel(chID)
+			st.Bump()
+			return
 		}
-		if drag, dropped := ui.Drop[channelDragPayload](row); dropped {
-			zone := 0
-			if sess.ChannelDragTargetID == ch.ID {
+		now := ui.Current().Now()
+		dbl := allowDouble && !lastClickAt.IsZero() && now.Sub(lastClickAt) >= 0 && now.Sub(lastClickAt) <= 450*time.Millisecond
+		lastClickAt = now
+		ch := liveCh()
+		if dbl {
+			lastClickAt = time.Time{}
+			st.RequestJoinChannel(ch)
+			st.Bump()
+			return
+		}
+		selectedKey.Set(fmt.Sprintf("ch:%d", chID))
+		st.InspectChannel(chID)
+		st.Bump()
+	}
+
+	if !st.PhoneMode {
+		row.DragFrom(func() any {
+			if !st.IsConnected() || chID == 0 {
+				return nil
+			}
+			latest := liveCh()
+			return channelDragPayload{
+				ChannelID:   latest.ID,
+				ChannelName: latest.Name,
+				ParentID:    latest.ParentID,
+			}
+		}).DragStartDistance(4)
+		row.OnDragOver(func(drag clientDragPayload, over bool) {
+			if over && drag.SourceChannelID != chID {
+				dragState.Set(1)
+			} else if !over && dragState.Peek() == 1 {
+				dragState.Set(0)
+			}
+		})
+		row.OnDrop(func(drag clientDragPayload, _ ui.Point) {
+			dragState.Set(0)
+			if drag.ClientID != 0 && drag.SourceChannelID != chID {
+				st.MoveClientToChannel(drag.ClientID, drag.ClientName, chID, liveCh().Name)
+				st.Bump()
+			}
+		})
+		row.OnDragOver(func(drag channelDragPayload, over bool) {
+			if !over {
+				if dragState.Peek() <= -10 {
+					dragState.Set(0)
+				}
+				if sess.ChannelDragTargetID == chID {
+					sess.ClearChannelDrag()
+				}
+				return
+			}
+			if drag.ChannelID == 0 || drag.ChannelID == chID || sess.IsChannelDescendant(chID, drag.ChannelID) {
+				return
+			}
+			dragState.Set(-11)
+		})
+		row.OnDragMove(func(drag channelDragPayload, at ui.Point) {
+			if drag.ChannelID == 0 || drag.ChannelID == chID || sess.IsChannelDescendant(chID, drag.ChannelID) {
+				return
+			}
+			zone := computeZone(row.Bounds(), at.Y)
+			sess.ChannelDragTargetID = chID
+			sess.ChannelDragZone = zone
+			dragState.Set(zoneToDragState(zone))
+		})
+		row.OnDrop(func(drag channelDragPayload, at ui.Point) {
+			zone := computeZone(row.Bounds(), at.Y)
+			if row.Bounds().H <= 0 && sess.ChannelDragTargetID == chID {
 				zone = sess.ChannelDragZone
 			}
+			dragState.Set(0)
 			sess.ClearChannelDrag()
-			if drag.ChannelID != 0 && drag.ChannelID != ch.ID && !sess.IsChannelDescendant(ch.ID, drag.ChannelID) {
-				targetParentID, targetOrderID := channelDropTarget(sess, ch, zone)
+			if drag.ChannelID != 0 && drag.ChannelID != chID && !sess.IsChannelDescendant(chID, drag.ChannelID) {
+				targetParentID, targetOrderID := channelDropTarget(sess, liveCh(), zone)
 				if !isNoopChannelMove(sess, drag.ChannelID, targetParentID, targetOrderID) {
 					st.MoveChannel(drag.ChannelID, drag.ChannelName, targetParentID, targetOrderID)
+					st.Bump()
 				}
 			}
-		}
-		row.PopoverMenu(func(m *ui.Menu) {
-			renderMenuActions(m, buildChannelMenuActions(st, ch))
 		})
-	} else if sess.MobileMoveClientID != 0 && st.IsConnected() {
-		if cl, ok := sess.ClientsByID[sess.MobileMoveClientID]; ok && sess.CanMoveClient(cl) && cl.ChannelID != ch.ID {
-			movingCl = cl
-			isMoveTarget = true
-			row.Border(1, p.Accent.Alpha(0.45))
-		}
+		row.PopoverMenu(func(m *ui.Menu) {
+			renderMenuActions(m, buildChannelMenuActions(st, liveCh()))
+		})
+		row.OnClick(func() { handleActivateOrClick(true) })
+	} else {
+		row.OnClick(func() { handleActivateOrClick(false) })
+		row.OnLongPress(func() { handleActivateOrClick(false) })
 	}
-	if st.PhoneMode {
-		if row.Clicked() || row.LongPressed() {
-			if isMoveTarget {
-				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
-				sess.MobileMoveClientID = 0
-			} else {
-				st.InspectChannel(ch.ID)
-			}
-		}
-	} else if row.RowClicked() {
-		st.InspectChannel(ch.ID)
-	}
+
 	row.Children(func() {
 		// Custom channel icon (FEAT-011) with semantic fallback.
-		hasCustomIcon := false
-		if bmp := st.IconBitmap(ch.IconID); bmp != nil {
-			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Label(ch.Name + "图标")
-			hasCustomIcon = true
-		} else {
+		type chIconKey struct {
+			bmp      *ui.Bitmap
+			name     string
+			password bool
+			music    bool
+			talkReq  bool
+			defCh    bool
+			enc      bool
+			dark     bool
+		}
+		ui.DynamicOn(func() chIconKey {
+			st.Revision.Get()
+			ch := liveCh()
+			return chIconKey{
+				bmp:      st.IconBitmap(ch.IconID),
+				name:     ch.Name,
+				password: ch.HasPassword,
+				music:    theme.IsMusicChannel(ch.Codec),
+				talkReq:  ch.NeededTalkPower > 0,
+				defCh:    ch.IsDefault,
+				enc:      ch.VoiceEncrypted,
+				dark:     st.PaletteTokens().Dark,
+			}
+		}, func(k chIconKey) {
+			curP := st.PaletteTokens()
+			if k.bmp != nil {
+				ui.Image(k.bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Label(k.name + "图标")
+				return
+			}
 			icon := theme.IconChannel
-			iconColor := p.TextMuted
+			iconColor := curP.TextMuted
 			switch {
-			case ch.HasPassword:
+			case k.password:
 				icon = theme.IconLock
-				iconColor = p.Away
-			case theme.IsMusicChannel(ch.Codec):
+				iconColor = curP.Away
+			case k.music:
 				icon = theme.IconMusic
-				iconColor = p.Accent
-			case ch.NeededTalkPower > 0:
+				iconColor = curP.Accent
+			case k.talkReq:
 				icon = theme.IconHand
-				iconColor = p.Away
-			case ch.IsDefault:
+				iconColor = curP.Away
+			case k.defCh:
 				icon = theme.IconCheck
-				iconColor = p.Talking
-			case ch.VoiceEncrypted:
+				iconColor = curP.Talking
+			case k.enc:
 				icon = theme.IconShield
-				iconColor = p.Encrypted
+				iconColor = curP.Encrypted
 			}
-			ui.Icon(c, icon).Size(14, 14).TextColor(iconColor).Shrink(0)
-		}
+			ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(iconColor), style.NoShrink(true))
+		})
 
-		nameEl := ui.Text(c, ch.Name).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
-		if isCurrent {
-			nameEl.Bold().TextColor(p.Text)
-		} else {
-			nameEl.TextColor(p.TextSecondary)
-		}
+		ui.Text(func() string {
+			st.Revision.Get()
+			return liveCh().Name
+		}).Style(
+			style.FontSize(fontSize),
+			style.Grow(1),
+			style.MinWidth(0),
+			style.SingleLine(true),
+			style.FontWeight(func() style.Weight {
+				st.Revision.Get()
+				if chID == sess.OwnChannelID {
+					return style.Bold
+				}
+				return style.Regular
+			}),
+			style.TextColor(func() style.Color {
+				st.Revision.Get()
+				curP := st.PaletteTokens()
+				if chID == sess.OwnChannelID {
+					return curP.Text
+				}
+				return curP.TextSecondary
+			}),
+		)
 
-		if hasCustomIcon && ch.HasPassword {
-			ui.Icon(c, theme.IconLock).Size(11, 11).TextColor(p.Away).Tooltip("需要密码").Shrink(0)
-		}
+		ui.Show(func() bool {
+			st.Revision.Get()
+			ch := liveCh()
+			return st.IconBitmap(ch.IconID) != nil && ch.HasPassword
+		}, func() {
+			ui.Icon(theme.IconLock).Style(style.Width(11), style.Height(11), style.TextColor(func() style.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Away
+			}), style.NoShrink(true)).Tooltip("需要密码")
+		})
 
-		if st.VLAN.Status.Supported && isVLANChannelName(ch.Name) {
-			vlanCol := p.TextMuted
-			vlanBG := p.Elevated
-			vlanTip := "虚拟局域网频道（名称以 _vlan 结尾）"
-			if isCurrent && st.VLAN.Status.Enabled {
-				_, vlanCol, vlanBG = vlanQualityMeta(p, st.VLAN.Status)
-				vlanTip = "当前频道已启用虚拟局域网"
+		ui.DynamicOn(func() struct {
+			show     bool
+			active   bool
+			labelTip string
+			dark     bool
+		} {
+			st.Revision.Get()
+			ch := liveCh()
+			show := st.VLAN.Status.Supported && isVLANChannelName(ch.Name)
+			active := show && chID == sess.OwnChannelID && st.VLAN.Status.Enabled
+			tip := "虚拟局域网频道（名称以 _vlan 结尾）"
+			if active {
+				tip = "当前频道已启用虚拟局域网"
 			}
-			ui.Text(c, "VLAN").FontSize(9.5).FontWeight(600).TextColor(vlanCol).
-				Padding(1, 5).Radius(999).Background(vlanBG).Tooltip(vlanTip).Shrink(0)
-		}
+			return struct {
+				show     bool
+				active   bool
+				labelTip string
+				dark     bool
+			}{show: show, active: active, labelTip: tip, dark: st.PaletteTokens().Dark}
+		}, func(v struct {
+			show     bool
+			active   bool
+			labelTip string
+			dark     bool
+		}) {
+			if !v.show {
+				return
+			}
+			curP := st.PaletteTokens()
+			vlanCol := curP.TextMuted
+			vlanBG := curP.Elevated
+			if v.active {
+				_, vlanCol, vlanBG = vlanQualityMeta(curP, st.VLAN.Status)
+			}
+			ui.Text("VLAN").Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(vlanCol), style.Padding(1, 5), style.Radius(999), style.Background(vlanBG), style.NoShrink(true)).Tooltip(v.labelTip)
+		})
 
-		if members > 0 {
-			ui.Textf(c, "%d", members).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).
-				Padding(1, 5).Radius(999).Background(p.Elevated).Shrink(0)
-		}
-		if st.PhoneMode && isMoveTarget {
-			moveBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-move-%d", ch.ID))).Height(28).Padding(0, 10).
-				Radius(7).Center().Background(p.Accent).Shrink(0).Cursor(ui.CursorPointer).Label("移到这里")
-			moveBtn.Children(func() {
-				ui.Text(c, "移到这里").FontSize(12).FontWeight(600).TextColor(p.AccentText).SingleLine()
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return len(sess.ClientsByCh[chID]) > 0
+		}, func() {
+			ui.Text(func() string {
+				st.Revision.Get()
+				return fmt.Sprintf("%d", len(sess.ClientsByCh[chID]))
+			}).Style(
+				style.FontSize(11),
+				style.FontFeatures("tnum"),
+				style.TextColor(func() style.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().TextMuted
+				}),
+				style.Padding(1, 5),
+				style.Radius(999),
+				style.Background(func() style.Color {
+					st.Revision.Get()
+					return st.PaletteTokens().Elevated
+				}),
+				style.NoShrink(true),
+			)
+		})
+
+		if st.PhoneMode {
+			ui.DynamicOn(func() int {
+				st.Revision.Get()
+				if _, ok := isMoveTarget(); ok {
+					return 1
+				}
+				if chID != sess.OwnChannelID && sess.State == service.ConnectionStateConnected {
+					return 2
+				}
+				return 0
+			}, func(mode int) {
+				curP := st.PaletteTokens()
+				switch mode {
+				case 1:
+					moveBtn := ui.ButtonBase().Key(fmt.Sprintf("mob-move-%d", chID)).Style(
+						style.Height(28),
+						style.Padding(0, 10),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(curP.Accent),
+						style.NoShrink(true),
+						style.Cursor(style.CursorPointer),
+					).Label("移到这里").OnClick(func() {
+						if movingCl, ok := isMoveTarget(); ok {
+							st.MoveClientToChannel(movingCl.ID, movingCl.Name, chID, liveCh().Name)
+							sess.MobileMoveClientID = 0
+							st.Bump()
+						}
+					})
+					moveBtn.Children(func() {
+						ui.Text("移到这里").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(curP.AccentText), style.SingleLine(true))
+					})
+				case 2:
+					joinBtn := ui.ButtonBase().Key(fmt.Sprintf("mob-join-%d", chID)).Style(
+						style.Height(28),
+						style.Padding(0, 10),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(curP.AccentSoft),
+						style.NoShrink(true),
+						style.Cursor(style.CursorPointer),
+					).Label("加入频道").OnClick(func() {
+						st.RequestJoinChannel(liveCh())
+						st.Bump()
+					})
+					joinBtn.Children(func() {
+						ui.Text("加入").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(curP.Accent), style.SingleLine(true))
+					})
+				}
 			})
-			if moveBtn.Clicked() {
-				st.MoveClientToChannel(movingCl.ID, movingCl.Name, ch.ID, ch.Name)
-				sess.MobileMoveClientID = 0
-			}
-		} else if st.PhoneMode && !isCurrent && sess.State == service.ConnectionStateConnected {
-			joinBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mob-join-%d", ch.ID))).Height(28).Padding(0, 10).
-				Radius(7).Center().Background(p.AccentSoft).Shrink(0).Cursor(ui.CursorPointer).Label("加入频道")
-			joinBtn.Children(func() {
-				ui.Text(c, "加入").FontSize(12).FontWeight(600).TextColor(p.Accent).SingleLine()
-			})
-			if joinBtn.Clicked() {
-				st.RequestJoinChannel(ch)
-			}
 		}
 	})
+	_ = p
 }
 
-func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, cl service.ClientDTO) {
-	isSelf := cl.ID == sess.OwnClientID
-	talk := sess.Talkers[cl.ID]
-	talking, whispering := talk.Talking, talk.Whispering
+func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionState, initial service.ClientDTO, selectedKey *ui.Signal[string]) {
+	clID := initial.ID
+	liveCl := func() service.ClientDTO {
+		if cl, ok := sess.ClientsByID[clID]; ok {
+			return cl
+		}
+		return initial
+	}
+	isSelf := clID == sess.OwnClientID
 
 	rowH := float32(29)
 	fontSize := float32(13)
@@ -568,143 +1070,286 @@ func renderClientRow(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *
 		fontSize = 14
 		avatarSize = 26
 	}
-	row := ui.Row(c).Height(rowH).Grow(1).MinWidth(0).Padding(0, 6).Gap(7).Radius(6).AlignItems(ui.Center)
-	dropTarget := false
-	if !st.PhoneMode {
-		if drag, over := ui.DragOver[clientDragPayload](row); over && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
-			dropTarget = true
-		}
-		if drag, dropped := ui.Drop[clientDragPayload](row); dropped && drag.ClientID != 0 && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
-			targetName := ""
-			if ch, ok := sess.ChannelsByID[cl.ChannelID]; ok {
-				targetName = ch.Name
+
+	dropTarget := ui.NewSignal(false)
+	row := ui.Row().Style(
+		style.Height(rowH),
+		style.Grow(1),
+		style.MinWidth(0),
+		style.Padding(0, 6),
+		style.Gap(7),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			st.Revision.Get()
+			curP := st.PaletteTokens()
+			if dropTarget.Get() {
+				return style.Of(style.Background(curP.AccentSoft.Alpha(0.6)), style.BorderWidth(1), style.BorderColor(curP.Accent.Alpha(0.6)))
 			}
-			st.MoveClientToChannel(drag.ClientID, drag.ClientName, cl.ChannelID, targetName)
-		}
-	}
-	switch {
-	case dropTarget:
-		row.Background(p.AccentSoft.Alpha(0.6)).Border(1, p.Accent.Alpha(0.6))
-	case st.PhoneMode && sess.MobileMoveClientID == cl.ID:
-		row.Background(p.AccentSoft.Alpha(0.8)).Border(1, p.Accent.Alpha(0.75))
-	case whispering:
-		row.Background(p.WhisperSoft)
-	case talking:
-		row.Background(p.TalkingSoft)
-	}
-	if st.PhoneMode {
-		if row.LongPressed() {
+			if st.PhoneMode && sess.MobileMoveClientID == clID {
+				return style.Of(style.Background(curP.AccentSoft.Alpha(0.8)), style.BorderWidth(1), style.BorderColor(curP.Accent.Alpha(0.75)))
+			}
+			talk := sess.Talkers[clID]
+			if talk.Whispering {
+				return style.Background(curP.WhisperSoft)
+			}
+			if talk.Talking {
+				return style.Background(curP.TalkingSoft)
+			}
+			return style.Attr{}
+		}),
+	)
+
+	var lastClickAt time.Time
+	if !st.PhoneMode {
+		row.DragFrom(func() any {
+			if !st.IsConnected() || clID == 0 {
+				return nil
+			}
+			latest := liveCl()
+			if !sess.CanMoveClient(latest) {
+				return nil
+			}
+			return clientDragPayload{
+				ClientID:        latest.ID,
+				ClientName:      latest.Name,
+				SourceChannelID: latest.ChannelID,
+			}
+		}).DragStartDistance(4)
+		row.OnDragOver(func(drag clientDragPayload, over bool) {
+			cl := liveCl()
+			if over && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
+				dropTarget.Set(true)
+			} else if !over {
+				dropTarget.Set(false)
+			}
+		})
+		row.OnDrop(func(drag clientDragPayload, _ ui.Point) {
+			dropTarget.Set(false)
+			cl := liveCl()
+			if drag.ClientID != 0 && drag.ClientID != cl.ID && drag.SourceChannelID != cl.ChannelID {
+				targetName := ""
+				if ch, ok := sess.ChannelsByID[cl.ChannelID]; ok {
+					targetName = ch.Name
+				}
+				st.MoveClientToChannel(drag.ClientID, drag.ClientName, cl.ChannelID, targetName)
+				st.Bump()
+			}
+		})
+		row.OnClick(func() {
+			now := ui.Current().Now()
+			dbl := !lastClickAt.IsZero() && now.Sub(lastClickAt) >= 0 && now.Sub(lastClickAt) <= 450*time.Millisecond
+			lastClickAt = now
+			cl := liveCl()
+			if dbl && !isSelf {
+				lastClickAt = time.Time{}
+				st.OpenPrivateChat(cl)
+				st.Bump()
+				return
+			}
+			selectedKey.Set(fmt.Sprintf("cl:%d", clID))
+			st.InspectClient(clID)
+			st.Bump()
+		})
+	} else {
+		row.OnLongPress(func() {
+			cl := liveCl()
 			if sess.CanMoveClient(cl) {
 				sess.MobileMoveClientID = cl.ID
 			} else {
 				st.InspectClient(cl.ID)
 			}
-		} else if row.Clicked() {
-			st.InspectClient(cl.ID)
-		}
-	} else if row.RowClicked() {
-		st.InspectClient(cl.ID)
+			st.Bump()
+		})
+		row.OnClick(func() {
+			st.InspectClient(clID)
+			st.Bump()
+		})
 	}
+
 	row.Children(func() {
 		// Compact member avatar with speaking/whispering ring and initial fallback (UI-003).
-		AvatarBadge(c, p, cl.UID, st.ClientAvatar(cl.ID, cl.UID), cl.Name, avatarSize, talking, whispering)
+		ui.DynamicOn(func() treeAvatarKey {
+			st.Revision.Get()
+			cl := liveCl()
+			talk := sess.Talkers[clID]
+			return treeAvatarKey{
+				uid:        cl.UID,
+				bmp:        st.ClientAvatar(cl.ID, cl.UID),
+				name:       cl.Name,
+				talking:    talk.Talking,
+				whispering: talk.Whispering,
+				dark:       st.PaletteTokens().Dark,
+			}
+		}, func(k treeAvatarKey) {
+			AvatarBadge(st.PaletteTokens(), k.uid, k.bmp, k.name, avatarSize, k.talking, k.whispering)
+		})
 
-		nameText := cl.Name
-		if isSelf {
-			nameText += "（我）"
-		}
-		nameEl := ui.Text(c, nameText).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine()
-		if talking || whispering || isSelf {
-			nameEl.FontWeight(600).TextColor(p.Text)
-		} else if cl.IsAway {
-			nameEl.TextColor(p.TextMuted)
-		} else {
-			nameEl.TextColor(p.TextSecondary)
-		}
+		ui.Text(func() string {
+			st.Revision.Get()
+			name := liveCl().Name
+			if isSelf {
+				return name + "（我）"
+			}
+			return name
+		}).Style(
+			style.FontSize(fontSize),
+			style.Grow(1),
+			style.MinWidth(0),
+			style.SingleLine(true),
+			style.FontWeight(func() style.Weight {
+				st.Revision.Get()
+				talk := sess.Talkers[clID]
+				if talk.Talking || talk.Whispering || isSelf {
+					return 600
+				}
+				return style.Regular
+			}),
+			style.TextColor(func() style.Color {
+				st.Revision.Get()
+				curP := st.PaletteTokens()
+				cl := liveCl()
+				talk := sess.Talkers[clID]
+				if talk.Talking || talk.Whispering || isSelf {
+					return curP.Text
+				}
+				if cl.IsAway {
+					return curP.TextMuted
+				}
+				return curP.TextSecondary
+			}),
+		)
 
-		// Keep recording and commander distinct from the acoustic activity dot.
-		clientFlags(c, p, cl, false)
-		// Right concise status icons & role badge
-		if cl.IsAway {
-			ui.Icon(c, theme.IconAway).Size(12, 12).TextColor(p.Away).Tooltip("离开")
-		}
-		if cl.OutputMuted {
-			ui.Icon(c, theme.IconDeafen).Size(12, 12).TextColor(p.Danger).Tooltip("已全静音")
-		} else if cl.InputMuted {
-			ui.Icon(c, theme.IconMicOff).Size(12, 12).TextColor(p.Danger).Tooltip("已闭麦")
-		}
-		if cl.TalkPowerRequesting {
-			ui.Icon(c, theme.IconHand).Size(12, 12).TextColor(p.Away).Tooltip("申请发言中")
-		}
-		if st.HasCustomUserVolume(cl.UID) {
-			ui.Icon(c, theme.IconVolume).Size(11, 11).TextColor(p.Accent).Tooltip("已自定义音量")
-		}
-		if bmp := st.IconBitmap(cl.IconID); bmp != nil {
-			ui.Image(c, bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip("成员图标").Label(cl.Name + "图标")
-		}
-		type groupIconItem struct {
-			name  string
-			bmp   *ui.Bitmap
-			svg   *ui.SVG
-			color ui.Color
-		}
-		var groupIcons []groupIconItem
-		appendGroupIcon := func(name string, iconID uint32) {
-			if len(groupIcons) >= 3 || iconID == 0 {
-				return
+		// Status flags, away/mute/talk-power, volume badge, custom icon, and group badges.
+		clientStatusSig := func() string {
+			st.Revision.Get()
+			cl := liveCl()
+			var b strings.Builder
+			fmt.Fprintf(&b, "f:%v%v%v%v%v%v%v|ic:%d:%v|d:%v|",
+				cl.IsRecording, cl.IsChannelCommander, cl.IsAway, cl.OutputMuted, cl.InputMuted,
+				cl.TalkPowerRequesting, st.HasCustomUserVolume(cl.UID),
+				cl.IconID, st.IconBitmap(cl.IconID) != nil, st.PaletteTokens().Dark)
+			for _, g := range sess.ClientServerGroups(cl) {
+				fmt.Fprintf(&b, "s:%d:%s:%d:%v;", g.ID, g.Name, g.IconID, st.IconBitmap(g.IconID) != nil)
 			}
-			if bmp := st.IconBitmap(iconID); bmp != nil {
-				groupIcons = append(groupIcons, groupIconItem{name: name, bmp: bmp})
-				return
+			if cg, ok := sess.ClientChannelGroup(cl); ok {
+				fmt.Fprintf(&b, "c:%d:%s:%d:%v;", cg.ID, cg.Name, cg.IconID, st.IconBitmap(cg.IconID) != nil)
 			}
-			if svg, col, ok := builtinGroupIcon(iconID, p); ok {
-				groupIcons = append(groupIcons, groupIconItem{name: name, svg: svg, color: col})
+			return b.String()
+		}
+		ui.DynamicOn(clientStatusSig, func(_ string) {
+			cl := liveCl()
+			curP := st.PaletteTokens()
+			clientFlags(curP, cl, false)
+			if cl.IsAway {
+				ui.Icon(theme.IconAway).Style(style.Width(12), style.Height(12), style.TextColor(curP.Away)).Tooltip("离开")
 			}
-		}
-		for _, g := range sess.ClientServerGroups(cl) {
-			appendGroupIcon(g.Name, g.IconID)
-		}
-		if cg, ok := sess.ClientChannelGroup(cl); ok {
-			appendGroupIcon(cg.Name, cg.IconID)
-		}
-		if len(groupIcons) > 0 {
-			for _, gi := range groupIcons {
-				if gi.bmp != nil {
-					ui.Image(c, gi.bmp).Size(14, 14).Radius(3).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
-				} else {
-					ui.Icon(c, gi.svg).Size(12, 12).TextColor(gi.color).Shrink(0).Tooltip(gi.name).Label(gi.name + "图标")
+			if cl.OutputMuted {
+				ui.Icon(theme.IconDeafen).Style(style.Width(12), style.Height(12), style.TextColor(curP.Danger)).Tooltip("已全静音")
+			} else if cl.InputMuted {
+				ui.Icon(theme.IconMicOff).Style(style.Width(12), style.Height(12), style.TextColor(curP.Danger)).Tooltip("已闭麦")
+			}
+			if cl.TalkPowerRequesting {
+				ui.Icon(theme.IconHand).Style(style.Width(12), style.Height(12), style.TextColor(curP.Away)).Tooltip("申请发言中")
+			}
+			if st.HasCustomUserVolume(cl.UID) {
+				ui.Icon(theme.IconVolume).Style(style.Width(11), style.Height(11), style.TextColor(curP.Accent)).Tooltip("已自定义音量")
+			}
+			if bmp := st.IconBitmap(cl.IconID); bmp != nil {
+				ui.Image(bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Tooltip("成员图标").Label(cl.Name + "图标")
+			}
+			type groupIconItem struct {
+				name  string
+				bmp   *ui.Bitmap
+				svg   *ui.SVG
+				color style.Color
+			}
+			var groupIcons []groupIconItem
+			appendGroupIcon := func(name string, iconID uint32) {
+				if len(groupIcons) >= 3 || iconID == 0 {
+					return
+				}
+				if bmp := st.IconBitmap(iconID); bmp != nil {
+					groupIcons = append(groupIcons, groupIconItem{name: name, bmp: bmp})
+					return
+				}
+				if svg, col, ok := builtinGroupIcon(iconID, curP); ok {
+					groupIcons = append(groupIcons, groupIconItem{name: name, svg: svg, color: col})
 				}
 			}
-		} else if groups := sess.ClientServerGroupNames(cl); len(groups) > 0 {
-			badge := shortGroupTag(groups[0])
-			if badge != "" {
-				ui.Text(c, badge).FontSize(10).FontWeight(600).TextColor(p.TextMuted).
-					Padding(1, 5).Radius(4).Background(p.Elevated).SingleLine().Shrink(0)
+			for _, g := range sess.ClientServerGroups(cl) {
+				appendGroupIcon(g.Name, g.IconID)
 			}
-		}
+			if cg, ok := sess.ClientChannelGroup(cl); ok {
+				appendGroupIcon(cg.Name, cg.IconID)
+			}
+			if len(groupIcons) > 0 {
+				for _, gi := range groupIcons {
+					if gi.bmp != nil {
+						ui.Image(gi.bmp).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true)).Tooltip(gi.name).Label(gi.name + "图标")
+					} else {
+						ui.Icon(gi.svg).Style(style.Width(12), style.Height(12), style.TextColor(gi.color), style.NoShrink(true)).Tooltip(gi.name).Label(gi.name + "图标")
+					}
+				}
+			} else if groups := sess.ClientServerGroupNames(cl); len(groups) > 0 {
+				badge := shortGroupTag(groups[0])
+				if badge != "" {
+					ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(curP.TextMuted), style.Padding(1, 5), style.Radius(4), style.Background(curP.Elevated), style.SingleLine(true), style.NoShrink(true))
+				}
+			}
+		})
 	})
 
 	// Custom right-click context menu with embedded per-user volume control (desktop/tablet).
 	if !st.PhoneMode {
-		renderClientContextMenu(c, st, p, sess, row, cl)
+		renderClientContextMenu(st, p, sess, row, clID, liveCl)
 	}
 }
 
-func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette, sess *store.SessionState, target ui.Element, cl service.ClientDTO) {
-	menuOpen := sess.ClientContextMenuID == cl.ID
-	cm := ui.ContextMenuBase(c, target, &menuOpen)
-	if menuOpen {
-		sess.ClientContextMenuID = cl.ID
-	}
+func renderClientContextMenu(st *store.AppStore, p *theme.Palette, sess *store.SessionState, target ui.Element, clID uint16, liveCl func() service.ClientDTO) {
+	c := ui.Current()
+	menuOpen := ui.NewSignal(sess.ClientContextMenuID == clID)
+	ui.Watch(func() bool {
+		st.Revision.Get()
+		return sess.ClientContextMenuID == clID
+	}, func(v, _ bool) {
+		if menuOpen.Peek() != v {
+			menuOpen.Set(v)
+		}
+	})
+	ui.Watch(menuOpen.Get, func(v, prev bool) {
+		if v == prev {
+			return
+		}
+		if v {
+			if sess.ClientContextMenuID != clID {
+				sess.ClientContextMenuID = clID
+				st.Bump()
+			}
+		} else if sess.ClientContextMenuID == clID {
+			sess.ClientContextMenuID = 0
+			st.Bump()
+		}
+	})
 
-	isSelf := cl.ID == sess.OwnClientID
+	cm := ui.ContextMenuBase(target, menuOpen)
+	isSelf := clID == sess.OwnClientID
 	cm.Popup(func(panel ui.Element) {
-		panel.Width(232).Padding(6).Gap(2).Radius(10).
-			Background(p.Elevated).Border(1, p.Border).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.35))
+		curP := st.PaletteTokens()
+		cl := liveCl()
+		panel.Style(
+			style.Width(232),
+			style.Padding(6),
+			style.Gap(2),
+			style.Radius(10),
+			style.Background(curP.Elevated),
+			style.BorderWidth(1),
+			style.BorderColor(curP.Border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
+		)
 
 		if isSelf {
-			renderContextMenuItems(c, p, cm, []MenuAction{
+			renderContextMenuItems(st, curP, cm, []MenuAction{
 				{Label: "编辑个人资料与离开状态", OnSelect: func() { st.OpenProfileModal() }},
 				{Label: "查看我的详情", OnSelect: func() { st.InspectClient(cl.ID) }},
 				{Label: "管理分组…", Disabled: sess.State != service.ConnectionStateConnected, OnSelect: func() { st.OpenClientGroupsModal(cl) }},
@@ -720,41 +1365,48 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			return
 		}
 
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(st, curP, cm, []MenuAction{
 			{Label: "发送私聊消息", OnSelect: func() { st.OpenPrivateChat(cl) }},
 			{Label: "戳一戳", OnSelect: func() { st.OpenPokeModal(cl) }},
 			{Label: "设为悄悄话对象", OnSelect: func() { st.QuickSetWhisperClient(cl) }},
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// Inline per-user playback volume slider (0% ~ 400% + Reset) right inside the context menu.
-		vol := st.UserVolumeFor(cl.UID)
-		pct := math.Round(vol * 100)
-		ui.Column(c).Padding(6, 8).Gap(6).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, theme.IconVolume).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-				ui.Text(c, "通话音量").FontSize(12).FontWeight(500).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f%%", pct).FontSize(12).Bold().FontFeatures("tnum").TextColor(p.Text)
-				if ui.Button(c, "复位").Disabled(!st.HasCustomUserVolume(cl.UID)).Height(22).Clicked() {
-					st.ResetUserVolume(cl)
-				}
+		vol := ui.NewSignal(st.UserVolumeFor(cl.UID))
+		ui.Column().Style(style.Padding(6, 8), style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(theme.IconVolume).Style(style.Width(13), style.Height(13), style.TextColor(curP.TextSecondary), style.NoShrink(true))
+				ui.Text("通话音量").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(curP.TextSecondary), style.Grow(1))
+				ui.Text(func() string {
+					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
+				}).Style(style.FontSize(12), style.FontWeight(style.Bold), sFeaturesTnum(), style.TextColor(curP.Text))
+				ui.Button("复位").Disabled(func() bool {
+					st.Revision.Get()
+					return !st.HasCustomUserVolume(liveCl().UID)
+				}).Style(style.Height(22)).OnClick(func() {
+					st.ResetUserVolume(liveCl())
+					vol.Set(1.0)
+					st.Bump()
+				})
 			})
-			if ui.Slider(c, &vol, 0, 4.0).WidthPercent(100).Changed() {
-				st.SetUserVolume(cl, vol)
-			}
-			ui.Row(c).Children(func() {
-				ui.Text(c, "0%").FontSize(10.5).TextColor(p.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, "200%").FontSize(10.5).TextColor(p.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, "400%").FontSize(10.5).TextColor(p.TextMuted)
+			ui.Slider(vol, 0, 4.0).Style(style.Width(style.Percent(100))).OnChange(func() {
+				st.SetUserVolume(liveCl(), vol.Peek())
+				st.Bump()
+			})
+			ui.Row().Children(func() {
+				ui.Text("0%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
+				ui.Spacer()
+				ui.Text("200%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
+				ui.Spacer()
+				ui.Text("400%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
 			})
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(st, curP, cm, []MenuAction{
 			{Label: "查看成员详情", OnSelect: func() { st.InspectClient(cl.ID) }},
 			{
 				Label:    "复制身份标识",
@@ -766,13 +1418,13 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			},
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		talkLbl := "授予发言权"
 		if cl.TalkPowerGranted {
 			talkLbl = "撤销发言权"
 		}
-		renderContextMenuItems(c, p, cm, []MenuAction{
+		renderContextMenuItems(st, curP, cm, []MenuAction{
 			{Label: talkLbl, OnSelect: func() { st.ToggleClientTalkPower(cl) }},
 			{Label: "管理分组…", OnSelect: func() { st.OpenClientGroupsModal(cl) }},
 			{Separator: true},
@@ -781,31 +1433,41 @@ func renderClientContextMenu(c *ui.Context, st *store.AppStore, p *theme.Palette
 			{Label: "封禁成员…", OnSelect: func() { st.OpenBanModal(cl) }},
 		})
 	})
-
-	if !menuOpen && sess.ClientContextMenuID == cl.ID {
-		sess.ClientContextMenuID = 0
-	}
+	_ = p
 }
 
-func renderContextMenuItems(c *ui.Context, p *theme.Palette, cm ui.MenuParts, actions []MenuAction) {
+func sFeaturesTnum() style.Attr {
+	return style.FontFeatures("tnum")
+}
+
+func renderContextMenuItems(st *store.AppStore, p *theme.Palette, cm *ui.MenuParts, actions []MenuAction) {
 	for _, a := range actions {
-		if a.Separator {
-			ui.Divider(c)
+		act := a
+		if act.Separator {
+			ui.Divider()
 			continue
 		}
-		item := cm.Item().Height(30).Padding(0, 10).Radius(6).AlignItems(ui.Center).Disabled(a.Disabled)
+		item := cm.Item().Style(
+			style.Height(30),
+			style.Padding(0, 10),
+			style.Radius(6),
+			style.Align(style.Center),
+			style.Hover(style.Background(p.Hover)),
+			style.Focused(style.Background(p.Hover)),
+		).Disabled(act.Disabled)
 		txtColor := p.Text
-		if a.Disabled {
+		if act.Disabled {
 			txtColor = p.TextMuted
-		} else if item.Highlighted() {
-			item.Background(p.Hover)
 		}
 		item.Children(func() {
-			ui.Text(c, a.Label).FontSize(12.5).TextColor(txtColor).SingleLine()
+			ui.Text(act.Label).Style(style.FontSize(12.5), style.TextColor(txtColor), style.SingleLine(true))
 		})
-		if item.Clicked() && !a.Disabled && a.OnSelect != nil {
-			a.OnSelect()
-		}
+		item.OnClick(func() {
+			if !act.Disabled && act.OnSelect != nil {
+				act.OnSelect()
+				st.Bump()
+			}
+		})
 	}
 }
 
@@ -820,61 +1482,64 @@ func buildChannelMenuActions(st *store.AppStore, ch service.ChannelDTO) []MenuAc
 		{
 			Label:    "加入频道",
 			Disabled: ch.ID == sess.OwnChannelID,
-			OnSelect: func() { st.RequestJoinChannel(ch) },
+			OnSelect: func() { st.RequestJoinChannel(ch); st.Bump() },
 		},
 		{
 			Label:    subLabel,
-			OnSelect: func() { st.ToggleChannelSubscription(ch) },
+			OnSelect: func() { st.ToggleChannelSubscription(ch); st.Bump() },
 		},
 		{
 			Label:    "设为悄悄话频道",
-			OnSelect: func() { st.QuickSetWhisperChannel(ch) },
+			OnSelect: func() { st.QuickSetWhisperChannel(ch); st.Bump() },
 		},
 		{Separator: true},
 		{
 			Label:    "查看频道详情",
-			OnSelect: func() { st.InspectChannel(ch.ID) },
+			OnSelect: func() { st.InspectChannel(ch.ID); st.Bump() },
 		},
 		{Separator: true},
 		{
 			Label:    "新建子频道…",
-			OnSelect: func() { cp := ch; st.OpenCreateChannelModal(&cp) },
+			OnSelect: func() { cp := ch; st.OpenCreateChannelModal(&cp); st.Bump() },
 		},
 		{
 			Label:    "编辑频道…",
-			OnSelect: func() { st.OpenEditChannelModal(ch) },
+			OnSelect: func() { st.OpenEditChannelModal(ch); st.Bump() },
 		},
 		{
 			Label:    "上移频道",
 			Disabled: !canUp,
-			OnSelect: func() { st.MoveChannelStep(ch, -1) },
+			OnSelect: func() { st.MoveChannelStep(ch, -1); st.Bump() },
 		},
 		{
 			Label:    "下移频道",
 			Disabled: !canDown,
-			OnSelect: func() { st.MoveChannelStep(ch, 1) },
+			OnSelect: func() { st.MoveChannelStep(ch, 1); st.Bump() },
 		},
 		{
 			Label:    "移动/排序频道…",
-			OnSelect: func() { st.OpenMoveChannelModal(ch) },
+			OnSelect: func() { st.OpenMoveChannelModal(ch); st.Bump() },
 		},
 		{
 			Label:    "删除频道…",
 			Disabled: ch.IsDefault,
-			OnSelect: func() { st.OpenDeleteChannelModal(ch) },
+			OnSelect: func() { st.OpenDeleteChannelModal(ch); st.Bump() },
 		},
 	}
 }
 
 func renderMenuActions(m *ui.Menu, actions []MenuAction) {
 	for _, a := range actions {
-		if a.Separator {
+		act := a
+		if act.Separator {
 			m.Separator()
 			continue
 		}
-		if m.Item(a.Label).Disabled(a.Disabled).Chosen() && a.OnSelect != nil {
-			a.OnSelect()
-		}
+		m.Item(act.Label).Disabled(act.Disabled).OnClick(func() {
+			if act.OnSelect != nil {
+				act.OnSelect()
+			}
+		})
 	}
 }
 
@@ -919,7 +1584,7 @@ func isNoopChannelMove(sess *store.SessionState, channelID, targetParentID, targ
 }
 
 // builtinGroupIcon provides crisp vector fallbacks for standard TS3 reserved group icon IDs (100..600).
-func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, ui.Color, bool) {
+func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, style.Color, bool) {
 	switch iconID {
 	case 100: // Channel Admin
 		return theme.IconShield, p.Accent, true
@@ -930,7 +1595,7 @@ func builtinGroupIcon(iconID uint32, p *theme.Palette) (*ui.SVG, ui.Color, bool)
 	case 500, 600: // Voice / Channel Voice
 		return theme.IconMic, p.Talking, true
 	default:
-		return nil, ui.Color{}, false
+		return nil, style.Color{}, false
 	}
 }
 

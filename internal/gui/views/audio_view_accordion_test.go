@@ -70,7 +70,7 @@ func TestAudioViewAccordionDefaultCollapsedAndSummaries(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 1024, 1400)
+	view := ui.NewTester(func() { AudioView(st) }, 1024, 1400)
 	view.Frame()
 
 	// Top-level controls are always visible on first screen.
@@ -135,6 +135,7 @@ func TestAudioViewAccordionDefaultCollapsedAndSummaries(t *testing.T) {
 	st.Voice.EchoCancellation = false
 	st.Voice.InputGainDB = 0
 	st.Voice.SpeechDSPEnabled = false
+	st.Bump()
 	view.Frame()
 	if !view.HasText("降噪: 关 · 增益: 0 dB · 自动平衡: 关") || !view.HasText("原声") {
 		t.Fatalf("expected updated 原声 summary, texts=%v", view.Texts())
@@ -165,7 +166,7 @@ func TestAudioViewAccordionExpandCollapseAndInteractions(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 1024, 1600)
+	view := ui.NewTester(func() { AudioView(st) }, 1024, 1600)
 	view.Frame()
 
 	// 1. Speech detection section: expand -> verify controls -> keyboard collapse & reopen.
@@ -180,6 +181,7 @@ func TestAudioViewAccordionExpandCollapseAndInteractions(t *testing.T) {
 	// Switch to manual threshold mode and verify summary + slider adapt.
 	st.Voice.VADMode = service.VADModeManual
 	st.Voice.VADThresholdDB = -40
+	st.Bump()
 	view.Frame()
 	if !view.HasText("触发音量阈值") || !view.HasText("触发阈值 40 · 延时 500 毫秒") {
 		t.Fatalf("expected manual threshold controls and summary, texts=%v", view.Texts())
@@ -188,6 +190,7 @@ func TestAudioViewAccordionExpandCollapseAndInteractions(t *testing.T) {
 	// Switch to PTT on desktop and verify PTT hotkey stays top-level while detection shows 未启用.
 	if runtime.GOOS != "android" {
 		st.Voice.CaptureMode = service.CaptureModePTT
+		st.Bump()
 		view.Frame()
 		if !view.HasText("按键说话快捷键") || !view.HasText("未启用") {
 			t.Fatalf("expected top-level PTT binding and 未启用 badge, texts=%v", view.Texts())
@@ -291,6 +294,7 @@ drained:
 
 	// 3. Whisper section actions (seed target after SetSpeechDSP's server snapshot replaced st.Voice).
 	st.Voice.WhisperTarget = &service.WhisperTargetDTO{ClientIDs: []uint16{7}}
+	st.Bump()
 	view.Frame()
 	if err := view.Click("悄悄话设置"); err != nil {
 		t.Fatalf("expand 悄悄话设置: %v", err)
@@ -333,7 +337,7 @@ func TestAudioViewAccordionPhoneModeBounds(t *testing.T) {
 	st.BluetoothAudio.State = store.BTAudioStateConnected
 	st.BluetoothAudio.BluetoothHeadsetConflict = true
 
-	view := ui.NewTester(func(c *ui.Context) { AudioView(c, st) }, 360, 2200)
+	view := ui.NewTester(func() { AudioView(st) }, 360, 2200)
 	view.Frame()
 
 	headers := []string{"说话检测细调", "声音处理"}
@@ -373,7 +377,7 @@ func TestAudioViewAccordionPhoneModeBounds(t *testing.T) {
 func TestAudioViewAccordionStateResetsOnReentry(t *testing.T) {
 	st, _ := newAudioAccordionTestStore(t)
 	st.ActivePage = store.PageAudio
-	view := ui.NewTester(func(c *ui.Context) { AppView(c, st) }, 1200, 1200)
+	view := ui.NewTester(func() { AppView(st) }, 1200, 1200)
 	view.Frame()
 
 	if err := view.Click("声音处理"); err != nil {
@@ -386,8 +390,10 @@ func TestAudioViewAccordionStateResetsOnReentry(t *testing.T) {
 
 	// Navigating away and back re-initializes view-local accordion state to collapsed.
 	st.ActivePage = store.PageSettings
+	st.Bump()
 	view.Frame()
 	st.ActivePage = store.PageAudio
+	st.Bump()
 	view.Frame()
 	if view.HasText("智能降噪") {
 		t.Fatal("expected 声音处理 collapsed again on re-entry")

@@ -1,6 +1,7 @@
 package components
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -9,14 +10,29 @@ import (
 
 // MicMeter renders the GPU-drawn 20Hz live microphone level bar with intuitive visual markers
 // for background sound level, trigger threshold, live speech energy, and peak indicator.
-func MicMeter(c *ui.Context, st *store.AppStore) {
-	p := st.PaletteTokens()
-	lvl := st.AudioLevel()
-	vs := st.Voice
-	live := st.MicTest.Running || (st.IsConnected() && vs.Running && !vs.InputMuted && !vs.OutputMuted)
+func MicMeter(st *store.AppStore) {
+	isLive := func() bool {
+		vs := st.Voice
+		return st.MicTest.Running || (st.IsConnected() && vs.Running && !vs.InputMuted && !vs.OutputMuted)
+	}
 
-	ui.Column(c).Gap(8).Children(func() {
-		ui.Box(c).Height(28).WidthPercent(100).Radius(8).Border(1, p.Border).Draw(func(painter *ui.Painter, r ui.Rect) {
+	ui.Column().Style(s.Gap(8)).Children(func() {
+		bar := ui.Box().Style(
+			s.Height(28),
+			s.Width(s.Percent(100)),
+			s.Radius(8),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				st.Revision.Get()
+				return st.PaletteTokens().Border
+			}),
+		)
+		bar.Draw(func(painter *ui.Painter, r ui.Rect) {
+			p := st.PaletteTokens()
+			lvl := st.AudioLevel()
+			vs := st.Voice
+			live := isLive()
+
 			// Background track
 			painter.Fill(r, p.MeterTrack, 7)
 
@@ -110,44 +126,88 @@ func MicMeter(c *ui.Context, st *store.AppStore) {
 			}
 		})
 
+		// Repaint bar smoothly on isolated 20Hz audio ticks or store state changes.
+		ui.Effect(func() {
+			st.AudioLevelSeq.Get()
+			st.Revision.Get()
+			bar.Repaint()
+		})
+
 		// Plain-language visual legend row (zero technical jargon)
-		ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-			legendDot(c, p.MeterNoise, "背景音", p.TextMuted)
-			if vs.CaptureMode == "" || vs.CaptureMode == service.CaptureModeVAD {
-				legendDot(c, p.MeterThreshold, "触发线", p.TextMuted)
-			}
-			legendDot(c, p.Talking, "人声收音", p.TextMuted)
-			ui.Spacer(c)
+		ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+			legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().MeterNoise }, "背景音", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
+			ui.Show(func() bool {
+				st.Revision.Get()
+				return st.Voice.CaptureMode == "" || st.Voice.CaptureMode == service.CaptureModeVAD
+			}, func() {
+				legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().MeterThreshold }, "触发线", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
+			})
+			legendDotFn(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Talking }, "人声收音", func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted })
+			ui.Spacer()
 
-			stateText := "待机"
-			stateColor := p.TextMuted
-			stateBG := p.Elevated
-			switch {
-			case !live:
-				stateText = "未启动"
-			case lvl.Active:
-				stateText = "正在收音"
-				stateColor = p.Talking
-				stateBG = p.TalkingSoft
-			default:
-				stateText = "安静待机"
-				stateColor = p.TextSecondary
-			}
-			ui.Text(c, stateText).FontSize(11.5).FontWeight(600).TextColor(stateColor).
-				Padding(2, 8).Radius(999).Background(stateBG)
+			ui.Text(func() string {
+				st.AudioLevelSeq.Get()
+				st.Revision.Get()
+				if !isLive() {
+					return "未启动"
+				}
+				if st.AudioLevel().Active {
+					return "正在收音"
+				}
+				return "安静待机"
+			}).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Semibold),
+				s.Padding(2, 8),
+				s.Radius(999),
+				s.TextColor(func() s.Color {
+					st.AudioLevelSeq.Get()
+					st.Revision.Get()
+					p := st.PaletteTokens()
+					if !isLive() {
+						return p.TextMuted
+					}
+					if st.AudioLevel().Active {
+						return p.Talking
+					}
+					return p.TextSecondary
+				}),
+				s.Background(func() s.Color {
+					st.AudioLevelSeq.Get()
+					st.Revision.Get()
+					p := st.PaletteTokens()
+					if isLive() && st.AudioLevel().Active {
+						return p.TalkingSoft
+					}
+					return p.Elevated
+				}),
+			)
 
-			if live && lvl.Active && lvl.SpeechProb >= 0.55 {
-				ui.Text(c, "人声清晰").FontSize(11.5).TextColor(p.Encrypted).
-					Padding(2, 8).Radius(999).Background(p.EncryptedSoft)
-			}
-			ui.Text(c, "防爆音已开启").FontSize(11).TextColor(p.TextMuted)
+			ui.Show(func() bool {
+				st.AudioLevelSeq.Get()
+				st.Revision.Get()
+				lvl := st.AudioLevel()
+				return isLive() && lvl.Active && lvl.SpeechProb >= 0.55
+			}, func() {
+				ui.Text("人声清晰").Style(
+					s.FontSize(11.5),
+					s.Padding(2, 8),
+					s.Radius(999),
+					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Encrypted }),
+					s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().EncryptedSoft }),
+				)
+			})
+			ui.Text("防爆音已开启").Style(
+				s.FontSize(11),
+				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
+			)
 		})
 	})
 }
 
-func legendDot(c *ui.Context, dotCol ui.Color, label string, textCol ui.Color) {
-	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
-		ui.Text(c, label).FontSize(11.5).TextColor(textCol)
+func legendDotFn(dotCol func() s.Color, label string, textCol func() s.Color) {
+	ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(dotCol))
+		ui.Text(label).Style(s.FontSize(11.5), s.TextColor(textCol))
 	})
 }

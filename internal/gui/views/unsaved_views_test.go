@@ -56,9 +56,10 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 	st.Identities = []service.IdentityDTO{idA, idB}
 	st.SelectIdentity(idA.ID)
 
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		IdentitiesView(c, st)
+		IdentitiesView(st)
 	}, 1100, 760)
 	view.Frame()
 	if view.HasText("未保存修改") || view.HasText("已保存") {
@@ -67,6 +68,7 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 
 	// Edit name -> unsaved pill appears.
 	st.IdentityEditName = " 主账号-新 "
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected 未保存修改 pill after edit, texts=%v", view.Texts())
@@ -74,6 +76,7 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 
 	// Empty name validation keeps dirty state & does not show 已保存.
 	st.IdentityEditName = "   "
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存修改"); err != nil {
 		t.Fatal(err)
@@ -86,11 +89,13 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 	// Successful save trims, clears dirty immediately, keeps editor open, and shows 已保存.
 	st.IdentityEditName = " 主账号-已改 "
 	st.IdentityEditNick = "Alpha2"
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存修改"); err != nil {
 		t.Fatal(err)
 	}
 	waitPosted(t, posted) // SaveSelectedIdentity dispatch
+	st.Bump()
 	view.Frame()
 	if view.HasText("未保存修改") || !view.HasText("已保存") {
 		t.Fatalf("expected 已保存 pill immediately after save, texts=%v", view.Texts())
@@ -102,6 +107,7 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 
 	// Switching to identity B must not inherit A's 已保存 pill.
 	st.SelectIdentity(idB.ID)
+	st.Bump()
 	view.Frame()
 	if view.HasText("已保存") || view.HasText("未保存修改") {
 		t.Fatalf("expected clean state after switching identity, texts=%v", view.Texts())
@@ -111,9 +117,10 @@ func TestIdentitiesViewUnsavedIndicatorAndIsolation(t *testing.T) {
 func TestSettingsViewUpdateMirrorUnsavedIndicator(t *testing.T) {
 	st, _ := newUnsavedViewTestStore(t)
 	defer st.WaitPrefs()
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(st.PaletteTokens().UI)
-		SettingsView(c, st)
+		SettingsView(st)
 	}, 1100, 2200)
 	view.Frame()
 	if err := view.Click("版本与更新"); err != nil {
@@ -126,6 +133,7 @@ func TestSettingsViewUpdateMirrorUnsavedIndicator(t *testing.T) {
 
 	// Invalid mirror URL shows 未保存修改 and preserves dirty on failed save.
 	st.UpdateMirrorInput = "http://invalid.example.com/"
+	st.Bump()
 	view.Frame()
 	if !view.HasText("未保存修改") {
 		t.Fatalf("expected 未保存修改 pill for mirror input, texts=%v", view.Texts())
@@ -140,6 +148,7 @@ func TestSettingsViewUpdateMirrorUnsavedIndicator(t *testing.T) {
 
 	// Valid mirror URL clears dirty and shows 已保存.
 	st.UpdateMirrorInput = "https://mirror.example.com/"
+	st.Bump()
 	view.Frame()
 	if err := view.Click("保存"); err != nil {
 		t.Fatal(err)

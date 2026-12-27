@@ -179,9 +179,7 @@ func main() {
 		st.IdentityQR = nil
 		saveWindowSize()
 		st.Session().StatusBanner = "正在断开连接…"
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		st.Bump()
 		vol := st.Prefs.SoundEffectsVolume
 
 		go func() {
@@ -275,8 +273,8 @@ func main() {
 			MinHeight:      600,
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: 40,
-			Content: ui.View(func(c *ui.Context) {
-				views.AppView(c, st)
+			Content: ui.View(func() {
+				views.AppView(st)
 			}),
 		})
 		_ = win.SetIcon(desktop.AppIconPNG())

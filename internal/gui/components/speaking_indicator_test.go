@@ -3,6 +3,7 @@ package components
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -11,7 +12,7 @@ import (
 )
 
 // A structural refresh can land while a member is speaking. Subsequent
-// talking events do not rebuild the outline, so check the rendered frames
+// talking events do not rebuild the tree, so check the rendered frames
 // themselves, including the cached row's avatar border.
 func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 	st, sess := newPopulatedTestStore(t)
@@ -20,14 +21,19 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 	peer := sess.ClientsByID[2]
 	sess.InspectorKind, sess.InspectClientID = store.InspectClient, peer.ID
 	p := st.PaletteTokens()
-	tree := ui.NewTester(func(c *ui.Context) {
+	st.Bump()
+	tree := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(p.UI)
-		ChannelTreePane(c, st)
+		ChannelTreePane(st)
 	}, 320, 640)
-	details := ui.NewTester(func(c *ui.Context) {
+	defer tree.Close()
+	details := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(p.UI)
-		InspectorPane(c, st)
+		InspectorPane(st)
 	}, 320, 640)
+	defer details.Close()
 
 	check := func(step, status string) {
 		t.Helper()
@@ -42,7 +48,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 			img := view.Image()
 			for _, flag := range []struct {
 				label string
-				color ui.Color
+				color s.Color
 			}{{"正在说话", p.Talking}, {"正在发送悄悄话", p.Whisper}} {
 				count := 0
 				for y := cy - radius; y <= cy+radius; y++ {
@@ -76,6 +82,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 				Clients: []service.ClientDTO{sess.ClientsByID[1], cl},
 			}},
 		})
+		st.Bump()
 	}
 	talk := func(rev uint64, on, whisper bool) {
 		st.ApplyEvent(service.Event{
@@ -84,6 +91,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 				SessionID: sess.SessionID, ClientID: peer.ID, Talking: on, Whispering: whisper,
 			},
 		})
+		st.Bump()
 	}
 	mute := func(rev uint64, on bool) {
 		cl := sess.ClientsByID[peer.ID]
@@ -92,6 +100,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 			Name: service.EventClientUpdated, SessionID: sess.SessionID, Revision: rev,
 			Payload: service.ClientUpdatedEvent{SessionID: sess.SessionID, Client: cl},
 		})
+		st.Bump()
 	}
 
 	check("quiet", "在线")
@@ -102,6 +111,7 @@ func TestSpeakingIndicatorAfterTreeRefresh(t *testing.T) {
 	talk(4, false, false)
 	check("stop after refresh", "在线")
 	sess.ChannelFilter = peer.Name
+	st.Bump()
 	check("filtered after stop", "在线")
 	talk(5, true, true)
 	check("whisper", "正在发送悄悄话")

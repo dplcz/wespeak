@@ -1,6 +1,7 @@
 package views
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,13 +29,50 @@ func TestFocusedHoldFallback(t *testing.T) {
 	st.Settings.Hotkeys.Whisper = "F4"
 	st.GlobalHoldKey = func(action, k string) (string, bool) { return "", action == "whisper" && k == "F4" }
 	st.WhisperPressed = true // Received from the native monitor.
-	tester := ui.NewTester(func(c *ui.Context) {
-		st.WindowActive = c.WindowActive()
-		pollFocusedHoldKeys(c, st)
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		winActive := c.WindowActive()
+		winHidden := c.WindowHidden()
+		ui.WatchFunc(func() holdPollSnapshot {
+			if st.Revision != nil {
+				st.Revision.Get()
+			}
+			keys := c.KeysDown()
+			active := winActive.Get()
+			hidden := winHidden.Get()
+			typing := ui.Untrack(c.FocusTakesText)
+			pttRaw := st.Settings.Hotkeys.PushToTalk
+			whisperRaw := st.Settings.Hotkeys.Whisper
+			_, pttGlobal := st.HoldKeyStatus("ptt", pttRaw)
+			_, whisperGlobal := st.HoldKeyStatus("whisper", whisperRaw)
+			return holdPollSnapshot{
+				keys:           slices.Clone(keys),
+				active:         active,
+				hidden:         hidden,
+				visible:        st.WindowVisible,
+				connected:      st.IsConnected(),
+				blocked:        st.RecordingHotkey != "" || (st.WindowVisible && active && typing),
+				typing:         typing,
+				waitRelease:    st.WaitForKeyRelease,
+				recording:      st.RecordingHotkey,
+				pttRaw:         pttRaw,
+				whisperRaw:     whisperRaw,
+				pttGlobal:      pttGlobal,
+				whisperGlobal:  whisperGlobal,
+				pttPressed:     st.PTTPressed,
+				whisperPressed: st.WhisperPressed,
+			}
+		}, func(snap, _ holdPollSnapshot) {
+			st.Typing = snap.typing
+			st.WindowActive = snap.active
+			pollFocusedHoldKeys(st)
+		}, func(a, b holdPollSnapshot) bool {
+			return a.equal(b)
+		})
 	}, 400, 300)
 	tester.SetWindowActive(true)
 	tester.Frame()
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	if !st.PTTPressed || !st.WhisperPressed {
 		t.Fatal("fallback must handle V without overwriting the global F4 press")
@@ -45,20 +83,22 @@ func TestFocusedHoldFallback(t *testing.T) {
 		t.Fatal("blur should release only the focused binding")
 	}
 	st.BeginHotkeyRecording("ptt")
+	st.Bump()
 	if st.WhisperPressed {
 		t.Fatal("recording a shortcut left the previous hold active")
 	}
 	tester.SetWindowActive(true)
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	st.CancelHotkeyRecording()
+	st.Bump()
 	tester.Frame()
 	if st.PTTPressed {
 		t.Fatal("recording key activated the microphone before release")
 	}
-	tester.KeyUp(ui.KeyV)
+	tester.KeyUp(0, ui.KeyV)
 	tester.Frame()
-	tester.KeyDown(ui.KeyV)
+	tester.KeyPress(0, ui.KeyV)
 	tester.Frame()
 	if !st.PTTPressed {
 		t.Fatal("fresh press did not activate the fallback")
@@ -73,6 +113,7 @@ func TestFocusedHoldFallback(t *testing.T) {
 		t.Fatal("window did not recover its focused binding")
 	}
 	st.GlobalHoldKey = func(string, string) (string, bool) { return "", true }
+	st.Bump()
 	tester.Frame()
 	if st.PTTPressed {
 		t.Fatal("switching to the native monitor kept a stale window press")

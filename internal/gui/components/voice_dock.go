@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
@@ -12,66 +13,168 @@ import (
 	"ts3client/service"
 )
 
+type voiceAvatarKey struct {
+	uid        string
+	bmp        *ui.Bitmap
+	name       string
+	talking    bool
+	whispering bool
+	dark       bool
+}
+
 // VoiceDock renders the 72px sticky bottom personal voice control bar in the left workspace pane.
-func VoiceDock(c *ui.Context, st *store.AppStore) {
-	p := st.PaletteTokens()
-	me, hasMe := st.OwnClient()
-	vs := st.Voice
-	lvl := st.AudioLevel()
+func VoiceDock(st *store.AppStore) {
+	quickOpen := ui.NewSignal(st.QuickAudioPopoverOpen)
+	ui.Watch(func() bool {
+		st.Revision.Get()
+		return st.QuickAudioPopoverOpen
+	}, func(v, _ bool) {
+		if quickOpen.Peek() != v {
+			quickOpen.Set(v)
+		}
+	})
+	ui.Watch(quickOpen.Get, func(v, prev bool) {
+		if v != prev && st.QuickAudioPopoverOpen != v {
+			st.QuickAudioPopoverOpen = v
+			st.Bump()
+		}
+	})
 
-	nick := me.Name
-	if nick == "" {
-		nick = st.QuickConnect.Nickname
+	dockState := func() (me service.ClientDTO, hasMe bool, nick, statusText string, talking, whispering, muted, deafened, away bool) {
+		st.Revision.Get()
+		me, hasMe = st.OwnClient()
+		vs := st.Voice
+		nick = me.Name
+		if nick == "" {
+			nick = st.QuickConnect.Nickname
+		}
+		if nick == "" {
+			nick = "未命名"
+		}
+		if hasMe {
+			vs.Talking, vs.Whispering = me.IsTalking, me.IsWhispering
+		}
+		talking, whispering = vs.Talking, vs.Whispering
+		muted = vs.InputMuted || me.InputMuted
+		deafened = vs.OutputMuted || me.OutputMuted
+		away = me.IsAway
+		statusText = buildVoiceDockSubtitle(vs, me, muted, deafened, away)
+		return
 	}
-	if nick == "" {
-		nick = "未命名"
-	}
-	if hasMe {
-		vs.Talking, vs.Whispering = me.IsTalking, me.IsWhispering
-	}
-	talking, whispering := vs.Talking, vs.Whispering
-	muted := vs.InputMuted || me.InputMuted
-	deafened := vs.OutputMuted || me.OutputMuted
-	away := me.IsAway
 
-	statusText := buildVoiceDockSubtitle(vs, me, muted, deafened, away)
-
-	ui.Column(c).Shrink(0).Padding(8, 10, 10, 10).Gap(7).
-		Background(p.Elevated).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+	ui.Column().Style(
+		s.NoShrink(true),
+		s.Padding(8, 10, 10, 10),
+		s.Gap(7),
+		s.Background(func() s.Color {
+			st.Revision.Get()
+			return st.PaletteTokens().Elevated
+		}),
+		s.BorderColor(func() s.Color {
+			st.Revision.Get()
+			return st.PaletteTokens().Border
+		}),
+		s.BorderWidth(1, 0, 0, 0),
+	).Children(func() {
 		// Top row: avatar + nickname + concise status (click to edit profile/away)
-		profileRow := ui.Row(c).Gap(9).AlignItems(ui.Center).Radius(6).Padding(2, 4).Cursor(ui.CursorPointer)
-		if profileRow.Hovered() {
-			profileRow.Background(p.Hover)
-		}
-		if profileRow.Clicked() && hasMe {
-			st.OpenProfileModal()
-		}
+		profileHover := ui.NewSignal(false)
+		profileRow := ui.Row().Style(
+			s.Gap(9),
+			s.Align(s.Center),
+			s.Radius(6),
+			s.Padding(2, 4),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				st.Revision.Get()
+				if profileHover.Get() {
+					return s.Background(st.PaletteTokens().Hover)
+				}
+				return s.Attr{}
+			}),
+		).OnHover(profileHover.Set).OnClick(func() {
+			if _, ok := st.OwnClient(); ok {
+				st.OpenProfileModal()
+				st.Bump()
+			}
+		})
 		profileRow.Children(func() {
-			AvatarBadge(c, p, me.UID, st.ClientAvatar(me.ID, me.UID), nick, 30, talking && !muted, whispering && !muted)
-			ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, nick).FontSize(13).Bold().TextColor(p.Text).SingleLine()
-				ui.Text(c, statusText).FontSize(11).TextColor(p.TextMuted).SingleLine()
+			ui.DynamicOn(func() voiceAvatarKey {
+				me, _, nick, _, talking, whispering, muted, _, _ := dockState()
+				p := st.PaletteTokens()
+				return voiceAvatarKey{
+					uid:        me.UID,
+					bmp:        st.ClientAvatar(me.ID, me.UID),
+					name:       nick,
+					talking:    talking && !muted,
+					whispering: whispering && !muted,
+					dark:       p.Dark,
+				}
+			}, func(k voiceAvatarKey) {
+				AvatarBadge(st.PaletteTokens(), k.uid, k.bmp, k.name, 30, k.talking, k.whispering)
+			})
+			ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(func() string {
+					_, _, nick, _, _, _, _, _, _ := dockState()
+					return nick
+				}).Style(
+					s.FontSize(13),
+					s.FontWeight(s.Bold),
+					s.TextColor(func() s.Color {
+						st.Revision.Get()
+						return st.PaletteTokens().Text
+					}),
+					s.SingleLine(true),
+				)
+				ui.Text(func() string {
+					_, _, _, statusText, _, _, _, _, _ := dockState()
+					return statusText
+				}).Style(
+					s.FontSize(11),
+					s.TextColor(func() s.Color {
+						st.Revision.Get()
+						return st.PaletteTokens().TextMuted
+					}),
+					s.SingleLine(true),
+				)
 			})
 		})
 
-		// Slim 4px live microphone capture indicator bar (GPU Painter)
-		ui.Box(c).Height(4).WidthPercent(100).Radius(2).Draw(func(painter *ui.Painter, r ui.Rect) {
-			painter.Fill(r, p.MeterTrack, 1.5)
-			if muted || deafened {
+		// Slim 4px live microphone capture indicator bar (GPU Painter).
+		// Driven exclusively by AudioLevelSeq so 20Hz meter ticks only repaint this bar.
+		var meterBar ui.Element
+		meterBar = ui.Box().Style(s.Height(4), s.Width(s.Percent(100)), s.Radius(2)).Draw(func(painter *ui.Painter, r ui.Rect) {
+			curP := st.PaletteTokens()
+			painter.Fill(r, curP.MeterTrack, 1.5)
+			me, hasMe := st.OwnClient()
+			vs := st.Voice
+			if vs.InputMuted || me.InputMuted || vs.OutputMuted || me.OutputMuted {
 				return
 			}
+			lvl := st.AudioLevel()
 			norm := float32(dbToRatio(lvl.RMSDB))
 			if norm < 0.01 {
 				return
 			}
-			fillColor := p.Accent
+			talking, whispering := vs.Talking, vs.Whispering
+			if hasMe {
+				talking, whispering = me.IsTalking, me.IsWhispering
+			}
+			fillColor := curP.Accent
 			if lvl.Whispering || whispering {
-				fillColor = p.Whisper
+				fillColor = curP.Whisper
 			} else if lvl.Active || talking {
-				fillColor = p.Talking
+				fillColor = curP.Talking
 			}
 			w := max(float32(3), r.W*norm)
 			painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, fillColor, 1.5)
+		})
+		ui.Effect(func() {
+			st.AudioLevelSeq.Get()
+			meterBar.Repaint()
+		})
+		ui.Effect(func() {
+			st.Revision.Get()
+			meterBar.Repaint()
 		})
 
 		// Bottom row: 4 primary voice controls (闭麦 / 全静音 / 离开 / 悄悄话+快捷音频)
@@ -79,145 +182,268 @@ func VoiceDock(c *ui.Context, st *store.AppStore) {
 		if st.PhoneMode {
 			btnH = 34
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			dockToggleBtn(c, p, "mic", btnH,
-				chooseIcon(muted, theme.IconMicOff, theme.IconMic),
-				chooseString(muted, "已闭麦", "闭麦"),
-				muted, p.Danger, p.DangerSoft,
-				func() { st.ToggleInputMute() },
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			dockToggleBtn(st, "mic", btnH,
+				func() *ui.SVG {
+					_, _, _, _, _, _, muted, _, _ := dockState()
+					return chooseIcon(muted, theme.IconMicOff, theme.IconMic)
+				},
+				func() string {
+					_, _, _, _, _, _, muted, _, _ := dockState()
+					return chooseString(muted, "已闭麦", "闭麦")
+				},
+				func() bool {
+					_, _, _, _, _, _, muted, _, _ := dockState()
+					return muted
+				},
+				func(p *theme.Palette) (s.Color, s.Color) { return p.Danger, p.DangerSoft },
+				func() { st.ToggleInputMute(); st.Bump() },
 			)
-			dockToggleBtn(c, p, "deafen", btnH,
-				chooseIcon(deafened, theme.IconDeafen, theme.IconHeadphone),
-				chooseString(deafened, "已静音", "全静音"),
-				deafened, p.Danger, p.DangerSoft,
-				func() { st.ToggleOutputMute() },
+			dockToggleBtn(st, "deafen", btnH,
+				func() *ui.SVG {
+					_, _, _, _, _, _, _, deafened, _ := dockState()
+					return chooseIcon(deafened, theme.IconDeafen, theme.IconHeadphone)
+				},
+				func() string {
+					_, _, _, _, _, _, _, deafened, _ := dockState()
+					return chooseString(deafened, "已静音", "全静音")
+				},
+				func() bool {
+					_, _, _, _, _, _, _, deafened, _ := dockState()
+					return deafened
+				},
+				func(p *theme.Palette) (s.Color, s.Color) { return p.Danger, p.DangerSoft },
+				func() { st.ToggleOutputMute(); st.Bump() },
 			)
-			dockToggleBtn(c, p, "away", btnH,
-				theme.IconAway,
-				chooseString(away, "离开中", "离开"),
-				away, p.Away, p.AwaySoft,
-				func() { st.ToggleAway() },
+			dockToggleBtn(st, "away", btnH,
+				func() *ui.SVG { return theme.IconAway },
+				func() string {
+					_, _, _, _, _, _, _, _, away := dockState()
+					return chooseString(away, "离开中", "离开")
+				},
+				func() bool {
+					_, _, _, _, _, _, _, _, away := dockState()
+					return away
+				},
+				func(p *theme.Palette) (s.Color, s.Color) { return p.Away, p.AwaySoft },
+				func() { st.ToggleAway(); st.Bump() },
 			)
 
 			// Quick audio & whisper popover trigger
-			hasWhisper := vs.WhisperTarget != nil
-			qBtn := ui.ButtonBase(c.Key("quick-audio")).Height(btnH).Padding(0, 8).Gap(4).Radius(6).
-				Center().Cursor(ui.CursorPointer).Tooltip("快捷音频与悄悄话").Label("快捷音频")
-			fg := p.TextSecondary
-			if hasWhisper || st.QuickAudioPopoverOpen {
-				qBtn.Background(p.WhisperSoft)
-				fg = p.Whisper
-			} else if qBtn.Hovered() {
-				qBtn.Background(p.Hover)
-				fg = p.Text
-			} else {
-				qBtn.Background(p.Surface)
+			qHover := ui.NewSignal(false)
+			qFG := func() s.Color {
+				st.Revision.Get()
+				p := st.PaletteTokens()
+				if st.Voice.WhisperTarget != nil || quickOpen.Get() {
+					return p.Whisper
+				}
+				if qHover.Get() {
+					return p.Text
+				}
+				return p.TextSecondary
 			}
-			qBtn.Children(func() {
-				ui.Icon(c, theme.IconSliders).Size(13, 13).TextColor(fg)
-				ui.Icon(c, theme.IconChevronU).Size(10, 10).TextColor(fg)
+			qBtn := ui.ButtonBase().Key("quick-audio").Style(
+				s.Height(btnH),
+				s.Padding(0, 8),
+				s.Gap(4),
+				s.Radius(6),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Background(func() s.Color {
+					st.Revision.Get()
+					p := st.PaletteTokens()
+					if st.Voice.WhisperTarget != nil || quickOpen.Get() {
+						return p.WhisperSoft
+					}
+					if qHover.Get() {
+						return p.Hover
+					}
+					return p.Surface
+				}),
+			).Tooltip("快捷音频与悄悄话").Label("快捷音频").OnHover(qHover.Set).OnClick(func() {
+				next := !quickOpen.Peek()
+				quickOpen.Set(next)
+				st.QuickAudioPopoverOpen = next
+				st.Bump()
 			})
-			if qBtn.Clicked() {
-				st.QuickAudioPopoverOpen = !st.QuickAudioPopoverOpen
-			}
-			quickAudioPopover(c, st, qBtn, p)
+			qBtn.Children(func() {
+				ui.Icon(theme.IconSliders).Style(s.Width(13), s.Height(13), s.TextColor(qFG))
+				ui.Icon(theme.IconChevronU).Style(s.Width(10), s.Height(10), s.TextColor(qFG))
+			})
+			quickAudioPopover(st, qBtn, quickOpen)
 		})
 	})
 }
 
-func dockToggleBtn(c *ui.Context, p *theme.Palette, key string, height float32, ic *ui.SVG, label string, active bool, activeFG, activeBG ui.Color, onClick func()) {
-	btn := ui.ButtonBase(c.Key("dock-"+key)).Height(height).Grow(1).Basis(0).Padding(0, 6).Gap(4).
-		Radius(6).Center().Cursor(ui.CursorPointer).Tooltip(label).Label(label)
-	fg := p.TextSecondary
-	if active {
-		btn.Background(activeBG)
-		fg = activeFG
-	} else if btn.Hovered() {
-		btn.Background(p.Hover)
-		fg = p.Text
-	} else {
-		btn.Background(p.Surface)
+func dockToggleBtn(
+	st *store.AppStore,
+	key string,
+	height float32,
+	iconFn func() *ui.SVG,
+	labelFn func() string,
+	activeFn func() bool,
+	colorsFn func(*theme.Palette) (fg, bg s.Color),
+	onClick func(),
+) {
+	hover := ui.NewSignal(false)
+	fgFn := func() s.Color {
+		st.Revision.Get()
+		p := st.PaletteTokens()
+		if activeFn() {
+			fg, _ := colorsFn(p)
+			return fg
+		}
+		if hover.Get() {
+			return p.Text
+		}
+		return p.TextSecondary
 	}
-	btn.Children(func() {
-		ui.Icon(c, ic).Size(13, 13).TextColor(fg).Shrink(0)
-		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+	btn := ui.ButtonBase().Key("dock-"+key).Style(
+		s.Height(height),
+		s.Grow(1),
+		s.Basis(0),
+		s.Padding(0, 6),
+		s.Gap(4),
+		s.Radius(6),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			st.Revision.Get()
+			p := st.PaletteTokens()
+			if activeFn() {
+				_, bg := colorsFn(p)
+				return bg
+			}
+			if hover.Get() {
+				return p.Hover
+			}
+			return p.Surface
+		}),
+	).Tooltip(labelFn).Label(labelFn).OnHover(hover.Set).OnClick(func() {
+		if onClick != nil {
+			onClick()
+		}
 	})
-	if btn.Clicked() && onClick != nil {
-		onClick()
-	}
+	btn.Children(func() {
+		ui.Icon(iconFn).Style(s.Width(13), s.Height(13), s.TextColor(fgFn), s.NoShrink(true))
+		ui.Text(labelFn).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fgFn), s.SingleLine(true))
+	})
 }
 
-func quickAudioPopover(c *ui.Context, st *store.AppStore, anchor ui.Element, p *theme.Palette) {
+func quickAudioPopover(st *store.AppStore, anchor ui.Element, open *ui.Signal[bool]) {
 	if st.PhoneMode {
 		return
 	}
-	ui.Popover(c, anchor, &st.QuickAudioPopoverOpen, func() {
-		ui.Column(c).Width(270).Padding(6).Gap(12).Children(func() {
-			QuickAudioContent(c, st, p)
-		})
-	})
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(s.Width(270), s.Padding(6))
+		QuickAudioContent(st, st.PaletteTokens())
+	}, ui.Placement{Side: ui.SideTop})
 }
 
 // QuickAudioContent renders the quick audio & whisper controls shared by desktop popovers
 // and mobile bottom sheets.
-func QuickAudioContent(c *ui.Context, st *store.AppStore, p *theme.Palette) {
-	vs := st.Voice
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "快捷音频控制").FontSize(14).Bold().TextColor(p.Text)
+func QuickAudioContent(st *store.AppStore, p *theme.Palette) {
+	vol := ui.NewSignal(st.Voice.MasterVolume)
+	ui.Watch(func() float64 {
+		st.Revision.Get()
+		return st.Voice.MasterVolume
+	}, func(v, _ float64) {
+		if math.Abs(vol.Peek()-v) > 1e-6 {
+			vol.Set(v)
+		}
+	})
+
+	tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
+	nsIndex := func(level string) int {
+		idx := 2
+		if runtime.GOOS == "android" {
+			idx = 0
+		}
+		for i, t := range tiers {
+			if level == t {
+				idx = i
+			}
+		}
+		return idx
+	}
+	tierIdx := ui.NewSignal(nsIndex(st.Voice.NoiseSuppression))
+	ui.Watch(func() int {
+		st.Revision.Get()
+		return nsIndex(st.Voice.NoiseSuppression)
+	}, func(v, _ int) {
+		if tierIdx.Peek() != v {
+			tierIdx.Set(v)
+		}
+	})
+
+	textColor := func() s.Color {
+		st.Revision.Get()
+		return st.PaletteTokens().Text
+	}
+	secColor := func() s.Color {
+		st.Revision.Get()
+		return st.PaletteTokens().TextSecondary
+	}
+
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		ui.Text("快捷音频控制").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(textColor))
 
 		// Master volume slider
-		volPct := math.Round(vs.MasterVolume * 100)
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Children(func() {
-				ui.Text(c, "整体播放音量").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-				ui.Textf(c, "%.0f%%", volPct).FontSize(12.5).Bold().FontFeatures("tnum")
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Children(func() {
+				ui.Text("整体播放音量").Style(s.FontSize(12.5), s.TextColor(secColor), s.Grow(1))
+				ui.Text(func() string {
+					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
+				}).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(textColor))
 			})
-			vol := vs.MasterVolume
-			if ui.Slider(c, &vol, 0, 2.0).WidthPercent(100).Changed() {
-				st.SetMasterVolume(vol)
-			}
+			ui.Slider(vol, 0, 2.0).Style(s.Width(s.Percent(100))).OnChange(func() {
+				st.SetMasterVolume(vol.Peek())
+				st.Bump()
+			})
 		})
 
 		// Quick smart noise suppression selector
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, "智能降噪").FontSize(12.5).TextColor(p.TextSecondary)
-			tiers := []string{service.NoiseSuppressionOff, service.NoiseSuppressionLow, service.NoiseSuppressionMedium, service.NoiseSuppressionHigh}
-			idx := 2
-			if runtime.GOOS == "android" {
-				idx = 0
-			}
-			for i, t := range tiers {
-				if vs.NoiseSuppression == t {
-					idx = i
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			ui.Text("智能降噪").Style(s.FontSize(12.5), s.TextColor(secColor))
+			ui.Segmented(tierIdx, "关闭", "轻度", "标准", "强力").FillEqually().OnChange(func() {
+				idx := tierIdx.Peek()
+				if idx >= 0 && idx < len(tiers) {
+					st.SetNoiseSuppression(tiers[idx])
+					st.Bump()
 				}
-			}
-			if ui.Segmented(c, &idx, "关闭", "轻度", "标准", "强力").FillEqually().Changed() {
-				st.SetNoiseSuppression(tiers[idx])
-			}
+			})
 		})
 
 		// Quick whisper action (desktop-only; triggered by hold hotkey)
 		if runtime.GOOS != "android" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "悄悄话").FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
-				if vs.WhisperTarget != nil {
-					if ui.Button(c, "清除").Height(26).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("悄悄话").Style(s.FontSize(12.5), s.TextColor(secColor), s.Grow(1))
+				ui.Show(func() bool {
+					st.Revision.Get()
+					return st.Voice.WhisperTarget != nil
+				}, func() {
+					ui.Button("清除").Style(s.Height(26)).OnClick(func() {
 						st.ClearWhisper()
-					}
-				}
-				if ui.Button(c, "选择对象").Height(26).Clicked() {
+						st.Bump()
+					})
+				})
+				ui.Button("选择对象").Style(s.Height(26)).OnClick(func() {
 					st.QuickAudioPopoverOpen = false
 					st.WhisperModal.Open = true
-				}
+					st.Bump()
+				})
 			})
 		}
 
-		ui.Divider(c)
-		if ui.Button(c, "打开完整音频设置").WidthPercent(100).Clicked() {
+		ui.Divider()
+		ui.Button("打开完整音频设置").Style(s.Width(s.Percent(100))).OnClick(func() {
 			st.QuickAudioPopoverOpen = false
 			st.Navigate(store.PageAudio)
-		}
+		})
 	})
+	_ = p
 }
 
 func buildVoiceDockSubtitle(vs service.VoiceStatusDTO, me service.ClientDTO, muted, deafened, away bool) string {

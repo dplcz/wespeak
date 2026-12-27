@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,15 +247,49 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	})
 
 	st := store.NewAppStore(app)
+	var dispatchMu sync.Mutex
+	var pendingDispatch []func()
+	st.Dispatch = func(fn func()) {
+		dispatchMu.Lock()
+		pendingDispatch = append(pendingDispatch, fn)
+		dispatchMu.Unlock()
+	}
+	drainDispatch := func() {
+		for {
+			dispatchMu.Lock()
+			if len(pendingDispatch) == 0 {
+				dispatchMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			dispatchMu.Unlock()
+			for _, fn := range batch {
+				fn()
+			}
+		}
+	}
+	defer st.Shutdown()
 	st.Bootstrap()
 
-	// Helper to build one full frame cleanly without panics or duplicate keys.
+	// Helper to build one full frame cleanly without panics, duplicate keys, or reactive mistakes.
 	renderAt := func(w, h int) {
 		t.Helper()
-		tester := ui.NewTester(func(c *ui.Context) {
-			views.AppView(c, st)
-		}, w, h)
-		tester.Frame()
+		drainDispatch()
+		tt := ui.NewTester(func() {
+			views.AppView(st)
+		}, float32(w), float32(h))
+		defer tt.Close()
+		tt.Frame()
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("(%dx%d) untracked reads: %v", w, h, u)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("(%dx%d) static effects: %v", w, h, se)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("(%dx%d) owned writes: %v", w, h, ow)
+		}
 	}
 
 	// 1. Disconnected Welcome Hub, Bookmarks, Identities, Audio, Settings
@@ -266,6 +301,7 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 		store.PageSettings,
 	} {
 		st.ActivePage = pg
+		st.Bump()
 		renderAt(1200, 760)
 	}
 
@@ -290,68 +326,84 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 	sess.State = service.ConnectionStateConnected
 	sess.ApplySnapshot(snap)
 	st.ActivePage = store.PageWorkspace
+	st.Bump()
 
 	// Wide 3-column layout (Server, Channel, and Client inspector modes)
 	sess.InspectorKind = store.InspectServer
+	st.Bump()
 	renderAt(1200, 760)
 	sess.InspectorKind = store.InspectChannel
 	sess.InspectChannelID = 1
+	st.Bump()
 	renderAt(1200, 760)
 	for cid := range sess.ClientsByID {
 		sess.InspectorKind = store.InspectClient
 		sess.InspectClientID = cid
+		st.Bump()
 		renderAt(1200, 760)
 		break
 	}
 
 	// Activity feed toggle & Compact width (< 1120px)
 	sess.ShowActivityFeed = true
+	st.Bump()
 	renderAt(960, 640)
 	sess.ShowActivityFeed = false
+	st.Bump()
 
 	// Command Palette & Popovers & Modals
-	st.Palette.Open = true
+	st.Palette.Open.Set(true)
 	renderAt(1200, 760)
-	st.Palette.Open = false
+	st.Palette.Open.Set(false)
 
 	st.NetPopoverOpen = true
+	st.Bump()
 	renderAt(1200, 760)
 	st.NetPopoverOpen = false
 
 	st.QuickConnectModalOpen = true
+	st.Bump()
 	renderAt(1200, 760)
 	st.QuickConnectModalOpen = false
 
 	st.WhisperModal.Open = true
+	st.Bump()
 	renderAt(1200, 760)
 	st.WhisperModal.Open = false
 
 	st.PrivilegeKeyModal.Open = true
 	st.PrivilegeKeyModal.FromServerHint = true
+	st.Bump()
 	renderAt(1200, 760)
 	st.PrivilegeKeyModal.Open = false
 	st.PrivilegeKeyModal.FromServerHint = false
 
 	st.ClientModerationModal = store.ClientModerationModalState{Open: true, Mode: "ban", ClientID: 20, ClientName: "Alice", BanDurationSec: 3600}
+	st.Bump()
 	renderAt(1200, 760)
 	st.ClientModerationModal = store.ClientModerationModalState{}
 
 	st.MoveClientModal = store.MoveClientModalState{Open: true, ClientID: 20, ClientName: "Alice", TargetChannelID: 1}
+	st.Bump()
 	renderAt(1200, 760)
 	st.MoveClientModal = store.MoveClientModalState{}
 
 	st.ChannelEditorModal = store.ChannelEditorModalState{Open: true, Name: "Test", ChannelType: "permanent", Codec: "opus_voice", Quality: 6}
+	st.Bump()
 	renderAt(1200, 760)
 	st.ChannelEditorModal.Editing = true
 	st.ChannelEditorModal.HasPassword = true
+	st.Bump()
 	renderAt(1200, 760)
 	st.ChannelEditorModal = store.ChannelEditorModalState{}
 
 	st.ChannelDeleteModal = store.ChannelDeleteModalState{Open: true, ChannelID: 2, ChannelName: "Lobby"}
+	st.Bump()
 	renderAt(1200, 760)
 	st.ChannelDeleteModal = store.ChannelDeleteModalState{}
 
 	st.ClientGroupsModal = store.ClientGroupsModalState{Open: true, ClientID: 20, ClientName: "Alice", ClientDatabaseID: 200, ChannelID: 2, ChannelName: "Lobby"}
+	st.Bump()
 	renderAt(1200, 760)
 	st.ClientGroupsModal = store.ClientGroupsModalState{}
 
@@ -366,12 +418,15 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 			{Token: "KEY-2", Type: "channel_group", GroupID: 5, GroupName: "Channel Admin", ChannelID: 1, ChannelName: "Lobby", CreatedUnix: 1700000100},
 		},
 	}
+	st.Bump()
 	renderAt(1200, 760)
 	st.PrivilegeKeysModal.TokenType = "server_group"
+	st.Bump()
 	renderAt(390, 844)
 	st.PrivilegeKeysModal = store.PrivilegeKeysModalState{}
 
 	st.ServerEditModal = store.ServerEditModalState{Open: true, Name: "WeSpeak", WelcomeMessage: "Hi", HostMessage: "Notice", HostMessageMode: "modal", HasPassword: true, MaxClientsStr: "32", SecurityLevelStr: "8"}
+	st.Bump()
 	renderAt(1200, 760)
 	st.ServerEditModal = store.ServerEditModalState{}
 
@@ -382,13 +437,16 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 			{BanID: 1, IP: "198.51.100.10", Name: "Spammer", UID: "badUID123=", DurationSec: 0, InvokerName: "Admin", Reason: "Spam", Enforcements: 3, CreatedUnix: 1700000000},
 		},
 	}
+	st.Bump()
 	renderAt(1200, 760)
 	st.BansModal = store.BansModalState{}
 
 	// Channel tree filtering
 	sess.ChannelFilter = "lobby"
+	st.Bump()
 	renderAt(1200, 760)
 	sess.ChannelFilter = ""
+	st.Bump()
 	renderAt(1200, 760)
 
 	// Optional visual QA screenshot export when TS3GUI_SNAPSHOT_DIR is set.
@@ -398,7 +456,7 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 		}
 		saveShot := func(name string, w, h int) {
 			t.Helper()
-			img := ui.Render(func(c *ui.Context) { views.AppView(c, st) }, w, h, 1.5)
+			img := ui.Render(func() { views.AppView(st) }, w, h, 1.5)
 			f, err := os.Create(filepath.Join(outDir, name+".png"))
 			if err != nil {
 				t.Fatalf("create %s: %v", name, err)
@@ -431,6 +489,7 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 		st.SetAudioLevel(service.AudioLevelDTO{
 			RMSDB: -28, PeakDB: -18, NoiseFloorDB: -62, DynamicThresholdDB: -46, SpeechProb: 0.91, Active: true,
 		})
+		st.BumpAudioLevel()
 
 		// 1. Connected Workspace (Dark)
 		st.Prefs.ThemeMode = theme.ModeDark
@@ -443,35 +502,42 @@ func TestHeadlessRenderAllPages(t *testing.T) {
 				break
 			}
 		}
+		st.Bump()
 		saveShot("01_workspace_dark", 1200, 760)
 		if sess.InspectClientID != 0 {
 			sess.ClientContextMenuID = sess.InspectClientID
+			st.Bump()
 			saveShot("07_client_context_menu", 1200, 760)
 			sess.ClientContextMenuID = 0
 		}
 
 		// 2. Connected Workspace (Light)
 		st.Prefs.ThemeMode = theme.ModeLight
+		st.Bump()
 		saveShot("02_workspace_light", 1200, 760)
 
 		// 3. Audio Settings (Dark + Live Mic Meter)
 		st.Prefs.ThemeMode = theme.ModeDark
 		st.ActivePage = store.PageAudio
 		st.MicTest.Running = true
+		st.Bump()
 		saveShot("03_audio_settings", 1200, 760)
 		st.MicTest.Running = false
 
 		// 4. Identities & Security Level Upgrade
 		st.ActivePage = store.PageIdentities
+		st.Bump()
 		saveShot("04_identities", 1200, 760)
 
 		// 5. General Settings
 		st.ActivePage = store.PageSettings
+		st.Bump()
 		saveShot("05_settings", 1200, 760)
 
 		// 6. Disconnected Welcome Hub
 		st.ActiveSessionID = ""
 		st.ActivePage = store.PageWorkspace
+		st.Bump()
 		saveShot("06_welcome_hub", 1200, 760)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/theme"
@@ -17,18 +18,21 @@ func hasText(tester *ui.Tester, target string) bool {
 func TestBBCodeTextInputKeyboardAndClickAndUndo(t *testing.T) {
 	p := theme.ForDark(true)
 	draft := ""
+	rev := ui.NewSignal[uint64](0)
+	bump := func() { rev.Set(rev.Peek() + 1) }
 	submitted := 0
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Padding(16).Gap(8).Children(func() {
-			in := bbcodeTextInput(c, "test-bb", &draft, p, bbcodeInputOptions{
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {
+			in := bbcodeTextInput("test-bb", &draft, p, bbcodeInputOptions{
 				placeholder: "输入内容",
 				autoFocus:   true,
 				widthPct:    100,
+				syncRev:     rev,
 			})
-			if in.Submitted() {
+			in.OnSubmit(func() {
 				submitted++
-			}
+			})
 		})
 	}, 640, 480)
 	tester.Frame()
@@ -67,6 +71,7 @@ func TestBBCodeTextInputKeyboardAndClickAndUndo(t *testing.T) {
 
 	// Down arrow moves to second item ([i]) when popup is open for "["; Tab accepts it.
 	draft = ""
+	bump()
 	tester.Frame()
 	tester.Type("[")
 	tester.Frame()
@@ -80,6 +85,7 @@ func TestBBCodeTextInputKeyboardAndClickAndUndo(t *testing.T) {
 
 	// Clicking a popup item keeps focus on the input so subsequent typing lands inside tags.
 	draft = ""
+	bump()
 	tester.Frame()
 	tester.Type("前缀😀 [co")
 	tester.Frame()
@@ -113,8 +119,8 @@ func TestBBCodeChatComposerEnterCompletesInsteadOfSending(t *testing.T) {
 	tab := sess.ActiveChatTab()
 	initialMsgs := len(tab.Messages)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	tester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 960, 640)
 	tester.Frame()
 
@@ -146,9 +152,10 @@ func TestBBCodeChatComposerEnterCompletesInsteadOfSending(t *testing.T) {
 func TestBBCodePokeModalEscapeAndEnterDoNotCloseOrSend(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
 	st.OpenPokeModal(service.ClientDTO{ID: 2, Name: "队友"})
+	st.Bump()
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		pokeModal(c, st)
+	tester := ui.NewTester(func() {
+		pokeModal(st)
 	}, 800, 600)
 	tester.Frame()
 
@@ -177,6 +184,7 @@ func TestBBCodePokeModalEscapeAndEnterDoNotCloseOrSend(t *testing.T) {
 
 	// Re-open and verify Enter completes without closing/sending the poke modal.
 	st.OpenPokeModal(service.ClientDTO{ID: 2, Name: "队友"})
+	st.Bump()
 	tester.Frame()
 	tester.Type("[b")
 	tester.Frame()
@@ -197,9 +205,10 @@ func TestBBCodeServerEditModalSetsDirtyOnCompletion(t *testing.T) {
 	st.ServerEditModal.Dirty = false
 	st.ServerEditModal.WelcomeMessage = ""
 	st.ServerEditModal.HostMessage = ""
+	st.Bump()
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		serverEditModal(c, st)
+	tester := ui.NewTester(func() {
+		serverEditModal(st)
 	}, 900, 700)
 	tester.Frame()
 
@@ -220,6 +229,7 @@ func TestBBCodeServerEditModalSetsDirtyOnCompletion(t *testing.T) {
 
 	// Click completion in HostMessage also sets Dirty = true.
 	st.ServerEditModal.Dirty = false
+	st.Bump()
 	tester.Frame()
 	if err := tester.Click("服务器公告输入框"); err != nil {
 		t.Fatalf("focus hostmsg input: %v", err)
@@ -242,13 +252,14 @@ func TestBBCodePhoneModeKeyBackDismissesPopupOnly(t *testing.T) {
 	st, _ := newPopulatedTestStore(t)
 	st.PhoneMode = true
 	st.OpenPokeModal(service.ClientDTO{ID: 2, Name: "队友"})
+	st.Bump()
 
 	backHandledByWindow := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		if c.Shortcut(0, ui.KeyBack) {
+	tester := ui.NewTester(func() {
+		ui.Shortcut(0, ui.KeyBack, func() {
 			backHandledByWindow = true
-		}
-		pokeModal(c, st)
+		})
+		pokeModal(st)
 	}, 390, 844)
 	tester.Frame()
 
@@ -280,9 +291,10 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 	tab.RecordSentMessage("[b", 4) // incomplete BBCode tag should not hijack repeated Up navigation
 	tab.RecordSentMessage("msg-2", 4)
 	tab.RecordSentMessage("msg-3", 4)
+	st.Bump()
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ChatStage(c, st)
+	tester := ui.NewTester(func() {
+		ChatStage(st)
 	}, 960, 640)
 	tester.Frame()
 
@@ -354,6 +366,7 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 	// Recording a new message resets history position so Up starts at the newest message again.
 	tab.Draft = ""
 	tab.RecordSentMessage("msg-3", st.Prefs.ChatHistoryLimit) // duplicate of latest
+	st.Bump()
 	tester.Frame()
 	tester.Key(0, ui.KeyUp)
 	tester.Frame()
@@ -364,6 +377,7 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 	// Setting ChatHistoryLimit to 0 disables history navigation.
 	st.Prefs.ChatHistoryLimit = 0
 	tab.Draft = "fresh"
+	st.Bump()
 	tester.Frame()
 	tester.Key(0, ui.KeyUp)
 	tester.Frame()
@@ -375,11 +389,15 @@ func TestBBCodeChatComposerHistoryNavigation(t *testing.T) {
 func TestBBCodeSlashTriggerAndEmbeddedSuppression(t *testing.T) {
 	p := theme.ForDark(true)
 	draft := ""
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Padding(16).Children(func() {
-			bbcodeTextInput(c, "slash-bb", &draft, p, bbcodeInputOptions{
+	rev := ui.NewSignal[uint64](0)
+	bump := func() { rev.Set(rev.Peek() + 1) }
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Padding(16)).Children(func() {
+			bbcodeTextInput("slash-bb", &draft, p, bbcodeInputOptions{
 				autoFocus: true,
 				widthPct:  100,
+				syncRev:   rev,
 			})
 		})
 	}, 640, 480)
@@ -392,6 +410,7 @@ func TestBBCodeSlashTriggerAndEmbeddedSuppression(t *testing.T) {
 		t.Fatalf("embedded '/' inside URL unexpectedly opened popup: %v", tester.Texts())
 	}
 	draft = ""
+	bump()
 	tester.Frame()
 	tester.Type("说明[b")
 	tester.Frame()
@@ -401,6 +420,7 @@ func TestBBCodeSlashTriggerAndEmbeddedSuppression(t *testing.T) {
 
 	// Leading '/' or whitespace + '/' opens popup and replaces '/b' with '[b][/b]'.
 	draft = ""
+	bump()
 	tester.Frame()
 	tester.Type("/b")
 	tester.Frame()

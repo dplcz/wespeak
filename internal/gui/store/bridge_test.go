@@ -88,3 +88,116 @@ func TestAudioLevelRepaintGating(t *testing.T) {
 		t.Fatal("expected audio page to keep 20Hz responsiveness for >=0.6 dB delta")
 	}
 }
+
+func TestStoreRetainedUIContract(t *testing.T) {
+	// Zero AppStore helpers are nil-safe.
+	var zero AppStore
+	zero.Bump()
+	zero.BumpAudioLevel()
+	zero.DispatchAudioLevel()
+
+	app, err := service.NewApp(service.AppOptions{ConfigDir: t.TempDir(), DeviceManager: ts3mock.NewAudioDeviceManager()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	st := NewAppStore(app)
+	if st.Revision == nil || st.AudioLevelSeq == nil {
+		t.Fatal("expected Revision and AudioLevelSeq signals to be initialized")
+	}
+	if st.Palette == nil || st.Palette.Open == nil || st.Palette.Query == nil {
+		t.Fatal("expected Palette to be initialized via command.NewState()")
+	}
+	if st.Palette.Label == "" || st.Palette.Placeholder == "" || st.Palette.EmptyText == "" {
+		t.Fatal("expected Palette localized strings to be populated")
+	}
+
+	sess := NewSessionState()
+	if sess.TreeOutline == nil || sess.FilterOutline == nil {
+		t.Fatal("expected TreeOutline and FilterOutline sets to be initialized")
+	}
+	if !sess.ActivityList.FollowEnd {
+		t.Fatal("expected ActivityList.FollowEnd to default true")
+	}
+	for _, tab := range sess.ChatTabs {
+		if !tab.ListState.FollowEnd {
+			t.Fatalf("expected default tab %q ListState.FollowEnd to be true", tab.ID)
+		}
+	}
+	pm := sess.EnsurePMTab(2, "uid-2", "Alice")
+	if !pm.ListState.FollowEnd {
+		t.Fatal("expected PM tab ListState.FollowEnd to be true")
+	}
+	pm.ListState.FollowEnd = false
+	pm.ListState.RequestScrollToEnd()
+	if !pm.ListState.FollowEnd || pm.ListState.ScrollToEndSeq != 1 {
+		t.Fatalf("unexpected ListScrollState after RequestScrollToEnd: %+v", pm.ListState)
+	}
+
+	// Bare SessionState without NewSessionState initializes outline sets on ApplySnapshot / EventChannelAdded.
+	bare := &SessionState{}
+	bare.ApplySnapshot(service.ChannelTreeSnapshotDTO{
+		SessionID: "s1",
+		Tree:      []service.ChannelTreeNodeDTO{{Channel: service.ChannelDTO{ID: 7, Name: "Lobby"}}},
+	})
+	if bare.TreeOutline == nil || !bare.TreeOutline.PeekHas("ch:7") {
+		t.Fatal("expected ApplySnapshot to initialize TreeOutline and open ch:7")
+	}
+	bare2 := &SessionState{SessionID: "s2", ChannelsByID: make(map[uint64]service.ChannelDTO)}
+	st.Sessions["s2"] = bare2
+	st.ApplyEvent(service.Event{
+		SessionID: "s2",
+		Name:      service.EventChannelAdded,
+		Payload:   service.ChannelAddedEvent{SessionID: "s2", Channel: service.ChannelDTO{ID: 9, Name: "Room"}},
+	})
+	if bare2.TreeOutline == nil || !bare2.TreeOutline.PeekHas("ch:9") {
+		t.Fatal("expected EventChannelAdded to initialize TreeOutline and open ch:9")
+	}
+
+	// DispatchUI bumps Revision exactly once even if fn already bumped it.
+	rev0 := st.Revision.Peek()
+	st.DispatchUI(func() {})
+	if got := st.Revision.Peek(); got != rev0+1 {
+		t.Fatalf("DispatchUI revision = %d, want %d", got, rev0+1)
+	}
+	st.DispatchUI(func() { st.Bump() })
+	if got := st.Revision.Peek(); got != rev0+2 {
+		t.Fatalf("DispatchUI double-bumped revision = %d, want %d", got, rev0+2)
+	}
+
+	// SetAudioLevel and DispatchAudioLevel stay isolated from Revision.
+	revBefore := st.Revision.Peek()
+	lvlBefore := st.AudioLevelSeq.Peek()
+	st.SetAudioLevel(service.AudioLevelDTO{RMSDB: -18})
+	if st.Revision.Peek() != revBefore || st.AudioLevelSeq.Peek() != lvlBefore {
+		t.Fatal("SetAudioLevel must not touch Revision or AudioLevelSeq")
+	}
+	st.DispatchAudioLevel() // Dispatch is nil: safe no-op
+	if st.AudioLevelSeq.Peek() != lvlBefore {
+		t.Fatal("DispatchAudioLevel with nil Dispatch must be a no-op")
+	}
+	var dispatched []func()
+	st.Dispatch = func(fn func()) { dispatched = append(dispatched, fn) }
+	st.DispatchAudioLevel()
+	if len(dispatched) != 1 {
+		t.Fatalf("expected 1 dispatched audio tick, got %d", len(dispatched))
+	}
+	dispatched[0]()
+	if st.AudioLevelSeq.Peek() != lvlBefore+1 {
+		t.Fatalf("AudioLevelSeq = %d, want %d", st.AudioLevelSeq.Peek(), lvlBefore+1)
+	}
+	if st.Revision.Peek() != revBefore {
+		t.Fatal("DispatchAudioLevel must not bump Revision")
+	}
+
+	// SetWindowVisible bumps Revision only when visibility changes.
+	st.SetWindowVisible(true)
+	if st.Revision.Peek() != revBefore {
+		t.Fatal("redundant SetWindowVisible(true) should not bump Revision")
+	}
+	st.SetWindowVisible(false)
+	if st.Revision.Peek() != revBefore+1 {
+		t.Fatalf("SetWindowVisible(false) revision = %d, want %d", st.Revision.Peek(), revBefore+1)
+	}
+}
