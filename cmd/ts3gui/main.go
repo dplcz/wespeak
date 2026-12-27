@@ -273,11 +273,13 @@ func main() {
 			MinHeight:      600,
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: 40,
+			Hidden:         true,
 			Content: ui.View(func() {
 				views.AppView(st)
 			}),
 		})
 		_ = win.SetIcon(desktop.AppIconPNG())
+		win.Show()
 		applyThemeSource(st.Prefs.ThemeMode)
 
 		st.Dispatch = func(fn func()) {
