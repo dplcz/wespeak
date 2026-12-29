@@ -19,8 +19,9 @@ type P2PPacketConn interface {
 }
 
 type udpPacketConn struct {
-	conn *net.UDPConn
-	isV6 bool
+	conn      *net.UDPConn
+	isV6      bool
+	dualStack bool
 }
 
 func (u *udpPacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
@@ -73,14 +74,14 @@ type P2PSocket struct {
 // falling back to udp4+udp6 or single udp4 if dual-stack is unavailable.
 func OpenP2PSocket() (*P2PSocket, error) {
 	if c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0}); err == nil {
-		return NewP2PSocketFromConns(&udpPacketConn{conn: c, isV6: true}), nil
+		return NewP2PSocketFromConns(&udpPacketConn{conn: c, isV6: true, dualStack: true}), nil
 	}
 	var conns []P2PPacketConn
 	if c4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}); err == nil {
-		conns = append(conns, &udpPacketConn{conn: c4, isV6: false})
+		conns = append(conns, &udpPacketConn{conn: c4, isV6: false, dualStack: false})
 	}
 	if c6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0}); err == nil {
-		conns = append(conns, &udpPacketConn{conn: c6, isV6: true})
+		conns = append(conns, &udpPacketConn{conn: c6, isV6: true, dualStack: false})
 	}
 	if len(conns) == 0 {
 		return nil, errors.New("p2p: failed to bind any UDP socket")
@@ -112,6 +113,44 @@ func (s *P2PSocket) LocalPort() uint16 {
 		return 0
 	}
 	return s.conns[0].LocalAddrPort().Port()
+}
+
+// SupportsIPv4 reports whether the socket can send and receive IPv4 UDP datagrams.
+func (s *P2PSocket) SupportsIPv4() bool {
+	if s == nil {
+		return false
+	}
+	for _, c := range s.conns {
+		if u, ok := c.(*udpPacketConn); ok {
+			if !u.isV6 || u.dualStack {
+				return true
+			}
+			continue
+		}
+		if c.LocalAddrPort().Addr().Unmap().Is4() {
+			return true
+		}
+	}
+	return false
+}
+
+// SupportsIPv6 reports whether the socket can send and receive IPv6 UDP datagrams.
+func (s *P2PSocket) SupportsIPv6() bool {
+	if s == nil {
+		return false
+	}
+	for _, c := range s.conns {
+		if u, ok := c.(*udpPacketConn); ok {
+			if u.isV6 {
+				return true
+			}
+			continue
+		}
+		if c.LocalAddrPort().Addr().Unmap().Is6() {
+			return true
+		}
+	}
+	return false
 }
 
 // Start spawns one reader goroutine per underlying socket (typically 1).

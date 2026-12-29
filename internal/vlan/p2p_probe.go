@@ -198,6 +198,9 @@ func evaluateNATProbeReport(r *NATProbeReport) {
 	case r.STUNv4.NATType == NATTypeSym && r.PublicIPv6Ready:
 		r.Verdict = "p2p_ipv6_ready_v4_sym"
 		r.Notes = append(r.Notes, "IPv4 is symmetric NAT, but public IPv6 reached STUN; FEAT-031 can bypass IPv4 CGNAT via IPv6 direct path against IPv6-capable peers (~95%+).")
+	case r.STUNv4.PortPoolJumped:
+		r.Verdict = "p2p_sym_port_bucketed_fallback"
+		r.Notes = append(r.Notes, "IPv4 looked sequential/cone on dstPort=3478, but a non-3478 STUN check jumped to a different port pool; port prediction is disabled and FEAT-031 fast-falls back to WhisperDataPlane.")
 	case r.STUNv4.NATType == NATTypeSym && (r.STUNv4.SymmetricPattern == SymPatternSequential || r.STUNv4.SymmetricPattern == SymPatternNearSequential):
 		r.Verdict = "p2p_sym_sequential"
 		r.Notes = append(r.Notes, fmt.Sprintf("IPv4 is symmetric NAT with small step deltas (%v); bounded prediction only helps against cone peers (~30-60%%), and dual symmetric falls back to WhisperDataPlane.", r.STUNv4.Deltas))
@@ -297,6 +300,12 @@ func redactSTUNResult(in STUNNATResult) STUNNATResult {
 			s.ResolvedIP = RedactAddr(s.ResolvedIP)
 			out.Samples[i] = s
 		}
+	}
+	if in.AltPortSample != nil {
+		cp := *in.AltPortSample
+		cp.MappedAddr = RedactAddr(cp.MappedAddr)
+		cp.ResolvedIP = RedactAddr(cp.ResolvedIP)
+		out.AltPortSample = &cp
 	}
 	return out
 }
@@ -421,6 +430,18 @@ func writeSTUNSection(b *strings.Builder, title string, res STUNNATResult) {
 			fmt.Fprintf(b, "    - %-28s (%s) ERR: %s\n", s.Server, s.ResolvedIP, s.Error)
 		} else {
 			fmt.Fprintf(b, "    - %-28s (%s) -> %s (%d ms)\n", s.Server, s.ResolvedIP, s.MappedAddr, s.RTTMs)
+		}
+	}
+	if res.AltPortSample != nil {
+		s := *res.AltPortSample
+		tag := "alt_port"
+		if res.PortPoolJumped {
+			tag = "alt_port JUMP"
+		}
+		if s.Error != "" {
+			fmt.Fprintf(b, "    - [%s] %-18s (%s) ERR: %s\n", tag, s.Server, s.ResolvedIP, s.Error)
+		} else {
+			fmt.Fprintf(b, "    - [%s] %-18s (%s) -> %s (%d ms)\n", tag, s.Server, s.ResolvedIP, s.MappedAddr, s.RTTMs)
 		}
 	}
 }

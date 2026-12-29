@@ -56,9 +56,12 @@ type VLANConfig struct {
 	// AllowJumbo opts into experimental >500B single-packet VoiceWhisper(NP=0) frames (<=1400B UDP).
 	// Non-official; keep false outside self-hosted test servers.
 	AllowJumbo bool
-	// P2P enables experimental FEAT-031 single-socket UDP direct paths (Phase 1: LAN/IPv6; STUN/UPnP in Phase 2).
-	P2P            bool
-	P2PAllowHostV4 *bool
+	// P2P enables experimental FEAT-031 single-socket UDP direct paths (LAN/IPv6 + STUN/UPnP).
+	P2P                  bool
+	P2PAllowHostV4       *bool
+	P2PEnableSTUN        *bool
+	P2PEnableUPnP        *bool
+	P2PCustomSTUNServers []string
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -620,12 +623,33 @@ func (h clientVLANHost) IsLocalSpeaking() bool {
 }
 
 func (h clientVLANHost) SendPluginCmd(ctx context.Context, name, data string, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {
-	return h.c.SendMessageAndWait(ctx, &protocol.PluginCommandRequest{
+	prio := PluginCmdPrioScreen
+	switch name {
+	case vlan.PluginName:
+		prio = PluginCmdPrioVLAN
+	case vlan.P2PPluginName:
+		prio = PluginCmdPrioP2P
+	}
+	if err := h.c.pluginGate.Acquire(ctx, prio); err != nil {
+		return err
+	}
+	err := h.c.SendMessageAndWait(ctx, &protocol.PluginCommandRequest{
 		Name:           name,
 		Data:           data,
 		Target:         target,
 		TargetClientId: targetClientID,
 	})
+	if err != nil {
+		var tsErr *protocol.TS3Error
+		if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrClientIsFlooding {
+			retry := 1500 * time.Millisecond
+			if d, ok := tsErr.FloodRetryAfter(); ok && d > 0 {
+				retry = d
+			}
+			h.c.pluginGate.RecordFlood(retry)
+		}
+	}
+	return err
 }
 
 func (c *Client) getVLANManager() *vlan.Manager {
@@ -665,6 +689,100 @@ func (c *Client) VLANDirectTransport() vlan.DirectTransport {
 func (c *Client) RetryVLANP2P(ctx context.Context, peerID protocol.ClientId) {
 	if pm := c.getVLANP2P(); pm != nil {
 		pm.RetryP2P(ctx, peerID)
+	}
+}
+
+// VLANP2PPeerStatus holds per-peer P2P diagnostics for CLI/tooling output.
+type VLANP2PPeerStatus struct {
+	ClientID           protocol.ClientId `json:"clientId"`
+	State              string            `json:"state"`
+	PathMode           string            `json:"pathMode"`
+	MaxPayload         int               `json:"maxPayload"`
+	DirectRTTMs        int64             `json:"directRttMs"`
+	LocalNAT           string            `json:"localNat,omitempty"`
+	LocalDelta         int               `json:"localDelta,omitempty"`
+	RemoteNAT          string            `json:"remoteNat,omitempty"`
+	RemoteDelta        int               `json:"remoteDelta,omitempty"`
+	LocalCandSummary   string            `json:"localCandSummary,omitempty"`
+	RemoteCandSummary  string            `json:"remoteCandSummary,omitempty"`
+	BackoffFailures    int               `json:"backoffFailures"`
+	BackoffLocked      bool              `json:"backoffLocked"`
+	ProbesSent         uint64            `json:"probesSent"`
+	ProbesRecv         uint64            `json:"probesRecv"`
+	ProbeAcksRecv      uint64            `json:"probeAcksRecv"`
+	PredictPortsTried  int               `json:"predictPortsTried"`
+	PredictPacketsSent int               `json:"predictPacketsSent"`
+	TrickleCandSent    bool              `json:"trickleCandSent,omitempty"`
+	AuthDrops          uint64            `json:"authDrops"`
+	RebindRejects      uint64            `json:"rebindRejects"`
+	RebindSuccesses    uint64            `json:"rebindSuccesses"`
+	PMTUDSucceeded     bool              `json:"pmtudSucceeded"`
+	FallbackReason     string            `json:"fallbackReason,omitempty"`
+}
+
+// VLANP2PStatus holds aggregate FEAT-031 P2P diagnostics (no raw public IPs).
+type VLANP2PStatus struct {
+	Enabled       bool                `json:"enabled"`
+	LocalPort     uint16              `json:"localPort"`
+	AuthDrops     uint64              `json:"authDrops"`
+	UnknownConnID uint64              `json:"unknownConnId"`
+	SigErrors     uint64              `json:"sigErrors"`
+	CtrlDropped   uint64              `json:"ctrlDropped"`
+	CtrlSent      uint64              `json:"ctrlSent"`
+	CtrlErrors    uint64              `json:"ctrlErrors"`
+	CtrlFlood524  uint64              `json:"ctrlFlood524"`
+	LastSTUNError string              `json:"lastStunError,omitempty"`
+	Peers         []VLANP2PPeerStatus `json:"peers,omitempty"`
+}
+
+// VLANP2PStatus returns aggregate FEAT-031 diagnostics (zero value when P2P is disabled).
+func (c *Client) VLANP2PStatus() VLANP2PStatus {
+	pm := c.getVLANP2P()
+	if pm == nil {
+		return VLANP2PStatus{}
+	}
+	st := pm.Stats()
+	peers := make([]VLANP2PPeerStatus, len(st.Peers))
+	for i, p := range st.Peers {
+		peers[i] = VLANP2PPeerStatus{
+			ClientID:           p.ClientID,
+			State:              p.State,
+			PathMode:           p.PathMode,
+			MaxPayload:         p.MaxPayload,
+			DirectRTTMs:        p.DirectRTTMs,
+			LocalNAT:           p.LocalNAT,
+			LocalDelta:         p.LocalDelta,
+			RemoteNAT:          p.RemoteNAT,
+			RemoteDelta:        p.RemoteDelta,
+			LocalCandSummary:   p.LocalCandSummary,
+			RemoteCandSummary:  p.RemoteCandSummary,
+			BackoffFailures:    p.BackoffFailures,
+			BackoffLocked:      p.BackoffLocked,
+			ProbesSent:         p.ProbesSent,
+			ProbesRecv:         p.ProbesRecv,
+			ProbeAcksRecv:      p.ProbeAcksRecv,
+			PredictPortsTried:  p.PredictPortsTried,
+			PredictPacketsSent: p.PredictPacketsSent,
+			TrickleCandSent:    p.TrickleCandSent,
+			AuthDrops:          p.AuthDrops,
+			RebindRejects:      p.RebindRejects,
+			RebindSuccesses:    p.RebindSuccesses,
+			PMTUDSucceeded:     p.PMTUDSucceeded,
+			FallbackReason:     p.FallbackReason,
+		}
+	}
+	return VLANP2PStatus{
+		Enabled:       st.Enabled,
+		LocalPort:     st.LocalPort,
+		AuthDrops:     st.AuthDrops,
+		UnknownConnID: st.UnknownConnID,
+		SigErrors:     st.SigErrors,
+		CtrlDropped:   st.CtrlDropped,
+		CtrlSent:      st.CtrlSent,
+		CtrlErrors:    st.CtrlErrors,
+		CtrlFlood524:  st.CtrlFlood524,
+		LastSTUNError: st.LastSTUNError,
+		Peers:         peers,
 	}
 }
 
@@ -991,9 +1109,14 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 	}
 	mgr := vlan.NewManager(mgrCfg, host, dp)
 	if vcfg.P2P {
+		allowSTUN := vcfg.P2PEnableSTUN == nil || *vcfg.P2PEnableSTUN
+		allowUPnP := vcfg.P2PEnableUPnP == nil || *vcfg.P2PEnableUPnP
 		pm := vlan.NewP2PManager(vlan.P2PConfig{
 			Enabled:            true,
 			AllowHostV4:        vcfg.P2PAllowHostV4,
+			AllowSTUN:          allowSTUN,
+			AllowUPnP:          allowUPnP,
+			STUNServers:        append([]string(nil), vcfg.P2PCustomSTUNServers...),
 			RequireIdentitySig: vcfg.RequireIdentitySig,
 			OnLog: func(format string, args ...any) {
 				c.recordVLANLog(format, args...)

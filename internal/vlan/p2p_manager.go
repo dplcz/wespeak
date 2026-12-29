@@ -78,7 +78,9 @@ type P2PConfig struct {
 	AllowUPnP          bool
 	STUNServers        []string
 	GatherTimeout      time.Duration
+	TrickleGrace       time.Duration
 	PunchWindow        time.Duration
+	SignalingTimeout   time.Duration
 	DualSymTimeout     time.Duration
 	KeepaliveInterval  time.Duration
 	FastProbeInterval  time.Duration
@@ -111,10 +113,20 @@ func (c *P2PConfig) allowHostV4() bool {
 
 func (c *P2PConfig) applyDefaults() {
 	if c.GatherTimeout <= 0 {
-		c.GatherTimeout = 1200 * time.Millisecond
+		if c.AllowSTUN {
+			c.GatherTimeout = 2800 * time.Millisecond
+		} else {
+			c.GatherTimeout = 1200 * time.Millisecond
+		}
+	}
+	if c.TrickleGrace <= 0 {
+		c.TrickleGrace = defaultLiveTrickleGrace
 	}
 	if c.PunchWindow <= 0 {
 		c.PunchWindow = 3000 * time.Millisecond
+	}
+	if c.SignalingTimeout <= 0 {
+		c.SignalingTimeout = 8 * time.Second
 	}
 	if c.DualSymTimeout <= 0 {
 		c.DualSymTimeout = 900 * time.Millisecond
@@ -174,11 +186,17 @@ type P2PPeerSnapshot struct {
 	MaxPayload          int               `json:"maxPayload"`
 	DirectRTTMs         int64             `json:"directRttMs"`
 	LocalNAT            string            `json:"localNat,omitempty"`
+	LocalDelta          int               `json:"localDelta,omitempty"`
 	RemoteNAT           string            `json:"remoteNat,omitempty"`
 	RemoteDelta         int               `json:"remoteDelta,omitempty"`
+	LocalCandSummary    string            `json:"localCandSummary,omitempty"`
+	RemoteCandSummary   string            `json:"remoteCandSummary,omitempty"`
 	BackoffFailures     int               `json:"backoffFailures"`
 	BackoffLocked       bool              `json:"backoffLocked"`
 	NextRetryAt         time.Time         `json:"nextRetryAt,omitempty"`
+	ProbesSent          uint64            `json:"probesSent"`
+	ProbesRecv          uint64            `json:"probesRecv"`
+	ProbeAcksRecv       uint64            `json:"probeAcksRecv"`
 	PredictPortsTried   int               `json:"predictPortsTried"`
 	PredictPacketsSent  int               `json:"predictPacketsSent"`
 	TrickleCandSent     bool              `json:"trickleCandSent,omitempty"`
@@ -199,6 +217,9 @@ type P2PStats struct {
 	SigErrors      uint64            `json:"sigErrors"`
 	CtrlDropped    uint64            `json:"ctrlDropped"`
 	CtrlSent       uint64            `json:"ctrlSent"`
+	CtrlErrors     uint64            `json:"ctrlErrors"`
+	CtrlFlood524   uint64            `json:"ctrlFlood524"`
+	LastSTUNError  string            `json:"lastStunError,omitempty"`
 	Peers          []P2PPeerSnapshot `json:"peers,omitempty"`
 }
 
@@ -253,6 +274,7 @@ type p2pPeerSession struct {
 	remoteCands  []Candidate
 	prflxLearned int
 	trickleSent  bool
+	candsDirty   bool
 
 	pendingProbes map[uint64]pendingProbe
 	bestVerified  *verifiedCandidate
@@ -281,6 +303,10 @@ type p2pPeerSession struct {
 
 	predictPortsTried  int
 	predictPacketsSent int
+	probesSent         uint64
+	probesRecv         uint64
+	probeAcksRecv      uint64
+	stateSince         time.Time
 	authDrops          uint64
 	rebindRejects      uint64
 	rebindSuccesses    uint64
@@ -318,8 +344,10 @@ type P2PManager struct {
 	cfg     P2PConfig
 	host    Host
 	vlanMgr *Manager
-	sock    *P2PSocket
-	nowFn   func() time.Time
+	sock     *P2PSocket
+	liveSTUN *liveSTUNProber
+	liveUPnP *liveUPnPManager
+	nowFn    func() time.Time
 
 	enabled atomic.Bool
 	closed  atomic.Bool
@@ -337,6 +365,8 @@ type P2PManager struct {
 	sigErrors     atomic.Uint64
 	ctrlDropped   atomic.Uint64
 	ctrlSent      atomic.Uint64
+	ctrlErrors    atomic.Uint64
+	ctrlFlood524  atomic.Uint64
 
 	magicMu       sync.RWMutex
 	magicHandlers map[[4]byte]map[uint64]func(from protocol.ClientId, frame []byte, receivedAt time.Time)
@@ -401,10 +431,24 @@ func (pm *P2PManager) Start() error {
 		pm.sock = s
 	}
 	sock := pm.sock
+	if pm.cfg.AllowSTUN && pm.cfg.STUNHook == nil && pm.liveSTUN == nil {
+		pm.liveSTUN = newLiveSTUNProber(stunLiveOptions{
+			Servers: append([]string(nil), pm.cfg.STUNServers...),
+			NowFn:   pm.nowFn,
+			OnLog:   pm.logf,
+		})
+	}
+	if pm.cfg.AllowUPnP && pm.cfg.UPnPHook == nil && pm.liveUPnP == nil {
+		pm.liveUPnP = newLiveUPnPManager(upnpLiveOptions{
+			SnapshotFn: pm.cfg.SnapshotFn,
+			NowFn:      pm.nowFn,
+			OnLog:      pm.logf,
+		})
+	}
 	pm.mu.Unlock()
 
 	sock.SetHandlers(
-		nil,
+		pm.handleInboundSTUN,
 		pm.handleInboundWVP1,
 		pm.handleInboundWVL1,
 		pm.handleInboundWVS1,
@@ -412,6 +456,15 @@ func (pm *P2PManager) Start() error {
 	sock.Start()
 	pm.enabled.Store(true)
 	return nil
+}
+
+func (pm *P2PManager) handleInboundSTUN(pkt []byte, from netip.AddrPort) {
+	pm.mu.Lock()
+	sp := pm.liveSTUN
+	pm.mu.Unlock()
+	if sp != nil {
+		sp.handlePacket(pkt, from)
+	}
 }
 
 // Close sends best-effort p2p_close / WVP1 CLOSE notices, wipes all keys, and closes the socket.
@@ -441,9 +494,13 @@ func (pm *P2PManager) Close() error {
 	}
 	clear(pm.peersByConnID)
 	sock := pm.sock
+	upnp := pm.liveUPnP
 	pm.publishRoutesLocked()
 	pm.mu.Unlock()
 
+	if upnp != nil {
+		upnp.Close()
+	}
 	if sock != nil {
 		for _, j := range jobs {
 			_ = sock.WriteTo(j.pkt, j.addr)
@@ -473,6 +530,10 @@ func (pm *P2PManager) Stats() P2PStats {
 	if pm.sock != nil {
 		port = pm.sock.LocalPort()
 	}
+	lastSTUNErr := ""
+	if pm.liveSTUN != nil {
+		lastSTUNErr = pm.liveSTUN.LastError()
+	}
 	st := P2PStats{
 		Enabled:       pm.enabled.Load(),
 		LocalPort:     port,
@@ -481,6 +542,9 @@ func (pm *P2PManager) Stats() P2PStats {
 		SigErrors:     pm.sigErrors.Load(),
 		CtrlDropped:   pm.ctrlDropped.Load(),
 		CtrlSent:      pm.ctrlSent.Load(),
+		CtrlErrors:    pm.ctrlErrors.Load(),
+		CtrlFlood524:  pm.ctrlFlood524.Load(),
+		LastSTUNError: lastSTUNErr,
 		Peers:         make([]P2PPeerSnapshot, 0, len(pm.peers)),
 	}
 	for _, p := range pm.peers {
@@ -491,11 +555,17 @@ func (pm *P2PManager) Stats() P2PStats {
 			MaxPayload:         p.maxPayload,
 			DirectRTTMs:        p.directRTT.Milliseconds(),
 			LocalNAT:           string(p.localNAT),
+			LocalDelta:         p.localDelta,
 			RemoteNAT:          string(p.remoteNAT),
 			RemoteDelta:        p.remoteDelta,
+			LocalCandSummary:   summarizeCandidates(p.localCands),
+			RemoteCandSummary:  summarizeCandidates(p.remoteCands),
 			BackoffFailures:    p.backoffFailures,
 			BackoffLocked:      p.backoffLocked,
 			NextRetryAt:        p.nextRetryAt,
+			ProbesSent:         p.probesSent,
+			ProbesRecv:         p.probesRecv,
+			ProbeAcksRecv:      p.probeAcksRecv,
 			PredictPortsTried:  p.predictPortsTried,
 			PredictPacketsSent: p.predictPacketsSent,
 			TrickleCandSent:    p.trickleSent,
@@ -690,12 +760,26 @@ func (pm *P2PManager) OnPeerReady(ctx context.Context, peerID protocol.ClientId)
 		return
 	}
 	p.state = P2PStateGathering
+	p.stateSince = now
 	pm.mu.Unlock()
 
 	pm.wg.Add(1)
 	go func() {
 		defer pm.wg.Done()
-		pm.startOffer(ctx, peerID)
+		// Never inherit a short-lived caller context (e.g. Maintain tick or HTTP retry handler)
+		// because the caller returns immediately and cancels ctx while startOffer is still gathering/sending.
+		offerCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-pm.closeCh:
+				cancel()
+			case <-stopWatch:
+			}
+		}()
+		pm.startOffer(offerCtx, peerID)
+		close(stopWatch)
+		cancel()
 	}()
 }
 
@@ -739,8 +823,12 @@ func (pm *P2PManager) OnSessionReset() {
 		delete(pm.peers, id)
 	}
 	clear(pm.peersByConnID)
+	upnp := pm.liveUPnP
 	pm.publishRoutesLocked()
 	pm.mu.Unlock()
+	if upnp != nil {
+		upnp.Cleanup()
+	}
 	for _, ev := range events {
 		pm.emitPathChanged(ev)
 	}
@@ -760,6 +848,7 @@ func (pm *P2PManager) RetryP2P(ctx context.Context, peerID protocol.ClientId) {
 		p.backoffFailures = 0
 		p.backoffLocked = false
 		p.nextRetryAt = time.Time{}
+		p.lastFallback = time.Time{}
 		if p.state == P2PStateFallback || p.state == P2PStateIdle {
 			p.state = P2PStateIdle
 			targets = append(targets, id)
@@ -773,6 +862,16 @@ func (pm *P2PManager) RetryP2P(ctx context.Context, peerID protocol.ClientId) {
 
 // OnInterfaceChanged clears backoff locks across all fallback peers (e.g. network switch / VPN toggle).
 func (pm *P2PManager) OnInterfaceChanged(ctx context.Context) {
+	pm.mu.Lock()
+	sp := pm.liveSTUN
+	upnp := pm.liveUPnP
+	pm.mu.Unlock()
+	if sp != nil {
+		sp.Invalidate()
+	}
+	if upnp != nil {
+		upnp.Cleanup()
+	}
 	pm.RetryP2P(ctx, 0)
 }
 
@@ -825,7 +924,7 @@ func randomNonce64() uint64 {
 	return v
 }
 
-func (pm *P2PManager) gatherCandidates(ctx context.Context) ([]Candidate, NATMappingType, int) {
+func (pm *P2PManager) gatherCandidatesWithTrickle(ctx context.Context, peerID protocol.ClientId, psid string) ([]Candidate, NATMappingType, int) {
 	gCtx, cancel := context.WithTimeout(ctx, pm.cfg.GatherTimeout)
 	defer cancel()
 
@@ -840,28 +939,180 @@ func (pm *P2PManager) gatherCandidates(ctx context.Context) ([]Candidate, NATMap
 
 	pm.mu.Lock()
 	sock := pm.sock
+	liveSTUN := pm.liveSTUN
+	liveUPnP := pm.liveUPnP
 	pm.mu.Unlock()
 
-	if pm.cfg.AllowUPnP && pm.cfg.UPnPHook != nil && port != 0 {
-		if cands, err := pm.cfg.UPnPHook(gCtx, port); err == nil {
-			extra = append(extra, cands...)
-		}
+	type stunOut struct {
+		cands []Candidate
+		nat   NATMappingType
+		delta int
+		err   error
 	}
-	if pm.cfg.AllowSTUN && pm.cfg.STUNHook != nil && sock != nil {
-		if cands, nt, d, err := pm.cfg.STUNHook(gCtx, sock); err == nil {
-			extra = append(extra, cands...)
-			if nt != "" {
-				natType = nt
+	var stunCh chan stunOut
+	if pm.cfg.AllowSTUN && sock != nil && (pm.cfg.STUNHook != nil || liveSTUN != nil) {
+		stunCh = make(chan stunOut, 1)
+		hook := pm.cfg.STUNHook
+		go func() {
+			var res stunOut
+			if hook != nil {
+				res.cands, res.nat, res.delta, res.err = hook(gCtx, sock)
+			} else {
+				res.cands, res.nat, res.delta, res.err = liveSTUN.Probe(gCtx, sock, snap)
 			}
-			delta = d
+			stunCh <- res
+		}()
+	}
+
+	type upnpOut struct {
+		cands []Candidate
+		err   error
+	}
+	var upnpCh chan upnpOut
+	if pm.cfg.AllowUPnP && port != 0 && (pm.cfg.UPnPHook != nil || liveUPnP != nil) {
+		upnpCh = make(chan upnpOut, 1)
+		hook := pm.cfg.UPnPHook
+		pm.wg.Add(1)
+		go func() {
+			defer pm.wg.Done()
+			// Use an independent bounded context so a slow UPnP router can still deliver
+			// one optional p2p_cand trickle after the initial gather window returns.
+			uBudget := pm.cfg.GatherTimeout
+			if uBudget < 2500*time.Millisecond {
+				uBudget = 2500 * time.Millisecond
+			}
+			uCtx, uCancel := context.WithTimeout(context.Background(), uBudget)
+			stopWatch := make(chan struct{})
+			go func() {
+				select {
+				case <-pm.closeCh:
+					uCancel()
+				case <-stopWatch:
+				}
+			}()
+			var res upnpOut
+			if hook != nil {
+				res.cands, res.err = hook(uCtx, port)
+			} else {
+				res.cands, res.err = liveUPnP.EnsureMapping(uCtx, port)
+			}
+			close(stopWatch)
+			uCancel()
+			select {
+			case upnpCh <- res:
+			default:
+			}
+		}()
+	}
+
+	upnpGrace := pm.cfg.TrickleGrace
+	if upnpGrace > pm.cfg.GatherTimeout {
+		upnpGrace = pm.cfg.GatherTimeout
+	}
+	graceTimer := time.NewTimer(upnpGrace)
+	defer graceTimer.Stop()
+	upnpDone := upnpCh == nil
+	upnpGraceExpired := false
+
+	if stunCh != nil {
+		select {
+		case sr := <-stunCh:
+			if sr.err == nil {
+				extra = append(extra, sr.cands...)
+				if sr.nat != "" {
+					natType = sr.nat
+				}
+				delta = sr.delta
+			}
+		case <-gCtx.Done():
 		}
 	}
+
+	if !upnpDone {
+		select {
+		case ur := <-upnpCh:
+			upnpDone = true
+			if ur.err == nil {
+				extra = append(extra, ur.cands...)
+			}
+		case <-graceTimer.C:
+			upnpGraceExpired = true
+		case <-gCtx.Done():
+			upnpGraceExpired = true
+		}
+	}
+
+	if !upnpDone && upnpGraceExpired && psid != "" {
+		pm.wg.Add(1)
+		go func() {
+			defer pm.wg.Done()
+			select {
+			case ur := <-upnpCh:
+				if ur.err == nil && len(ur.cands) > 0 {
+					pm.emitTrickleCandidates(peerID, psid, ur.cands)
+				}
+			case <-pm.closeCh:
+			}
+		}()
+	}
+
 	cands := GatherLocalCandidates(snap, port, pm.cfg.allowHostV4(), extra...)
 	return cands, natType, delta
 }
 
+func (pm *P2PManager) emitTrickleCandidates(peerID protocol.ClientId, psid string, cands []Candidate) {
+	if !pm.enabled.Load() || pm.closed.Load() || len(cands) == 0 {
+		return
+	}
+	var msg P2PControlMessage
+	var send bool
+	pm.mu.Lock()
+	p, ok := pm.peers[peerID]
+	if ok && p.psid == psid && !p.trickleSent && p.keysReady &&
+		(p.state == P2PStateSignaling || p.state == P2PStateReadyWait || p.state == P2PStatePunching || p.state == P2PStateVerifying) {
+		seen := make(map[netip.AddrPort]bool, len(p.localCands))
+		for _, c := range p.localCands {
+			seen[c.Addr] = true
+		}
+		var encoded []string
+		for _, c := range cands {
+			if !c.Addr.IsValid() || c.Addr.Port() == 0 || seen[c.Addr] {
+				continue
+			}
+			if c.Type == CandHostV4 && !pm.cfg.allowHostV4() {
+				continue
+			}
+			seen[c.Addr] = true
+			p.localCands = append(p.localCands, c)
+			encoded = append(encoded, c.Encode())
+			if len(encoded) >= MaxP2PTrickleCandidates {
+				break
+			}
+		}
+		if len(encoded) > 0 {
+			p.trickleSent = true
+			p.candsDirty = true
+			send = true
+			msg = P2PControlMessage{
+				Op:   P2POpCand,
+				V:    P2PProtocolVersion,
+				PSID: psid,
+				C:    encoded,
+				TS:   pm.nowFn().UnixMilli(),
+			}
+		}
+	}
+	pm.mu.Unlock()
+	if send {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pm.sendP2PControl(ctx, peerID, msg)
+	}
+}
+
 func (pm *P2PManager) startOffer(ctx context.Context, peerID protocol.ClientId) {
-	cands, natType, delta := pm.gatherCandidates(ctx)
+	psid := randomPSID()
+	cands, natType, delta := pm.gatherCandidatesWithTrickle(ctx, peerID, psid)
 	if !pm.enabled.Load() || pm.closed.Load() {
 		return
 	}
@@ -869,7 +1120,6 @@ func (pm *P2PManager) startOffer(ctx context.Context, peerID protocol.ClientId) 
 	if !ok {
 		return
 	}
-	psid := randomPSID()
 	txKey, rxKey, ok := pm.vlanMgr.DeriveP2PProbeKeys(peerID, psid)
 	if !ok {
 		return
@@ -898,8 +1148,12 @@ func (pm *P2PManager) startOffer(ctx context.Context, peerID protocol.ClientId) 
 	p.trickleSent = false
 	p.bestVerified = nil
 	p.state = P2PStateSignaling
+	p.stateSince = pm.nowFn()
 	p.predictPortsTried = 0
 	p.predictPacketsSent = 0
+	p.probesSent = 0
+	p.probesRecv = 0
+	p.probeAcksRecv = 0
 	encoded := make([]string, 0, len(cands))
 	for _, c := range cands {
 		encoded = append(encoded, c.Encode())
@@ -918,7 +1172,10 @@ func (pm *P2PManager) startOffer(ctx context.Context, peerID protocol.ClientId) 
 	}
 	pm.mu.Unlock()
 
-	_ = pm.sendP2PControl(ctx, peerID, msg)
+	if err := pm.sendP2PControl(ctx, peerID, msg); err != nil {
+		pm.logf("[p2p] send p2p_offer failed (peer=%d): %v", peerID, err)
+		pm.demotePeerToFallback(peerID, "offer_send_failed")
+	}
 }
 
 func (pm *P2PManager) sendP2PControl(ctx context.Context, target protocol.ClientId, msg P2PControlMessage) error {
@@ -933,9 +1190,19 @@ func (pm *P2PManager) sendP2PControl(ctx context.Context, target protocol.Client
 		pm.ctrlDropped.Add(1)
 		return err
 	}
-	pm.ctrlSent.Add(1)
 	t := target
-	return pm.host.SendPluginCmd(ctx, P2PPluginName, raw, protocol.PluginTargetModeClient, &t)
+	err = pm.host.SendPluginCmd(ctx, P2PPluginName, raw, protocol.PluginTargetModeClient, &t)
+	if err != nil {
+		pm.ctrlErrors.Add(1)
+		var tsErr *protocol.TS3Error
+		if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrClientIsFlooding {
+			pm.ctrlFlood524.Add(1)
+			pm.logf("[p2p] plugincmd %s hit 524 flooding (peer=%d)", msg.Op, target)
+		}
+		return err
+	}
+	pm.ctrlSent.Add(1)
+	return nil
 }
 
 // HandlePluginCommand processes inbound wespeak.p2p.v1 signaling messages.
@@ -1023,7 +1290,7 @@ func (pm *P2PManager) handleOffer(ctx context.Context, invID protocol.ClientId, 
 		return
 	}
 	remoteCands := decodeCandidateList(msg.C)
-	localCands, natType, delta := pm.gatherCandidates(ctx)
+	localCands, natType, delta := pm.gatherCandidatesWithTrickle(ctx, invID, msg.PSID)
 	txKey, rxKey, ok := pm.vlanMgr.DeriveP2PProbeKeys(invID, msg.PSID)
 	if !ok {
 		return
@@ -1054,10 +1321,16 @@ func (pm *P2PManager) handleOffer(ctx context.Context, invID protocol.ClientId, 
 	p.localDelta = delta
 	p.remoteNAT = NATMappingType(msg.NAT)
 	p.remoteDelta = msg.Delta
+	p.trickleSent = false
+	p.candsDirty = false
 	p.bestVerified = nil
 	p.predictPortsTried = 0
 	p.predictPacketsSent = 0
+	p.probesSent = 0
+	p.probesRecv = 0
+	p.probeAcksRecv = 0
 	p.state = P2PStateReadyWait
+	p.stateSince = pm.nowFn()
 	encoded := make([]string, 0, len(localCands))
 	for _, c := range localCands {
 		encoded = append(encoded, c.Encode())
@@ -1076,7 +1349,10 @@ func (pm *P2PManager) handleOffer(ctx context.Context, invID protocol.ClientId, 
 	}
 	pm.mu.Unlock()
 
-	_ = pm.sendP2PControl(ctx, invID, answer)
+	if err := pm.sendP2PControl(ctx, invID, answer); err != nil {
+		pm.logf("[p2p] send p2p_answer failed (peer=%d): %v", invID, err)
+		pm.demotePeerToFallback(invID, "answer_send_failed")
+	}
 }
 
 func (pm *P2PManager) handleAnswer(ctx context.Context, invID protocol.ClientId, invUID protocol.Uid, msg P2PControlMessage) {
@@ -1096,6 +1372,7 @@ func (pm *P2PManager) handleAnswer(ctx context.Context, invID protocol.ClientId,
 	p.remoteNAT = NATMappingType(msg.NAT)
 	p.remoteDelta = msg.Delta
 	p.state = P2PStateReadyWait
+	p.stateSince = pm.nowFn()
 
 	owd = 60 * time.Millisecond
 	goMsg = P2PControlMessage{
@@ -1107,7 +1384,11 @@ func (pm *P2PManager) handleAnswer(ctx context.Context, invID protocol.ClientId,
 	}
 	pm.mu.Unlock()
 
-	_ = pm.sendP2PControl(ctx, invID, goMsg)
+	if err := pm.sendP2PControl(ctx, invID, goMsg); err != nil {
+		pm.logf("[p2p] send p2p_go failed (peer=%d): %v", invID, err)
+		pm.demotePeerToFallback(invID, "go_send_failed")
+		return
+	}
 	pm.schedulePunchStart(invID, owd)
 }
 
@@ -1116,6 +1397,13 @@ func (pm *P2PManager) handleTrickleCand(invID protocol.ClientId, invUID protocol
 	if len(extra) == 0 {
 		return
 	}
+	type immediateProbe struct {
+		addr netip.AddrPort
+		pkt  []byte
+	}
+	var probes []immediateProbe
+	var sock *P2PSocket
+
 	pm.mu.Lock()
 	p, ok := pm.peers[invID]
 	if !ok || p.uid != invUID || p.psid != msg.PSID {
@@ -1126,14 +1414,40 @@ func (pm *P2PManager) handleTrickleCand(invID protocol.ClientId, invUID protocol
 	for _, c := range p.remoteCands {
 		seen[c.Addr] = true
 	}
+	now := pm.nowFn()
+	txMs := uint32(now.UnixMilli() & 0xFFFFFFFF)
+	added := 0
 	for _, c := range extra {
 		if seen[c.Addr] || len(p.remoteCands) >= MaxP2PCandidates+MaxP2PTrickleCandidates {
 			continue
 		}
 		seen[c.Addr] = true
 		p.remoteCands = append(p.remoteCands, c)
+		added++
+		if p.punchRunning && p.keysReady && p.remoteCID != 0 {
+			nonce := randomNonce64()
+			p.pendingProbes[nonce] = pendingProbe{
+				target: c.Addr,
+				sentAt: now,
+				cand:   c,
+			}
+			probes = append(probes, immediateProbe{
+				addr: c.Addr,
+				pkt:  EncodeWVP1Probe(nil, p.txMACKey, p.remoteCID, nonce, uint32(c.Priority), txMs, p.initiator),
+			})
+		}
 	}
+	if added > 0 {
+		p.candsDirty = true
+	}
+	sock = pm.sock
 	pm.mu.Unlock()
+
+	if sock != nil {
+		for _, pr := range probes {
+			_ = sock.WriteTo(pr.pkt, pr.addr)
+		}
+	}
 }
 
 func (pm *P2PManager) handleGo(invID protocol.ClientId, invUID protocol.Uid, msg P2PControlMessage) {
@@ -1196,13 +1510,19 @@ func (pm *P2PManager) buildProbePlanLocked(p *p2pPeerSession) (pairs []Candidate
 		return pairs, nil, pm.cfg.DualSymTimeout, false
 	}
 
-	// Bounded cone <-> sym port prediction (hard-capped at <=32 ports, <=64 packets, <=50 pps).
-	if p.localNAT == NATTypeCone && p.remoteNAT == NATTypeSym && p.remoteDelta != 0 && absInt(p.remoteDelta) <= 16 {
+	// Bounded cone/open <-> sym port prediction (hard-capped at <=32 ports, <=64 packets, <=50 pps).
+	// Anchor at the highest observed STUN port (when delta > 0) or lowest (when delta < 0) so all
+	// 32 prediction slots cover fresh future ports rather than re-probing already-included STUN ports.
+	if (p.localNAT == NATTypeCone || p.localNAT == NATTypeOpen) && p.remoteNAT == NATTypeSym && p.remoteDelta != 0 && absInt(p.remoteDelta) <= 16 {
 		var baseSRFLX *Candidate
 		for i := range p.remoteCands {
-			if p.remoteCands[i].Type == CandSRFLX && p.remoteCands[i].Addr.Addr().Unmap().Is4() {
+			if p.remoteCands[i].Type != CandSRFLX || !p.remoteCands[i].Addr.Addr().Unmap().Is4() {
+				continue
+			}
+			if baseSRFLX == nil ||
+				(p.remoteDelta > 0 && p.remoteCands[i].Addr.Port() > baseSRFLX.Addr.Port()) ||
+				(p.remoteDelta < 0 && p.remoteCands[i].Addr.Port() < baseSRFLX.Addr.Port()) {
 				baseSRFLX = &p.remoteCands[i]
-				break
 			}
 		}
 		if baseSRFLX != nil {
@@ -1238,8 +1558,12 @@ func (pm *P2PManager) runPunchLoop(peerID protocol.ClientId, stopCh chan struct{
 	sock := pm.sock
 	pm.mu.Unlock()
 
-	if fastFail || sock == nil || (len(pairs) == 0 && len(predictTargets) == 0) {
+	if fastFail {
 		pm.demotePeerToFallback(peerID, "dual_sym_no_bypass")
+		return
+	}
+	if sock == nil || (len(pairs) == 0 && len(predictTargets) == 0) {
+		pm.demotePeerToFallback(peerID, "no_candidate_pairs")
 		return
 	}
 
@@ -1256,6 +1580,17 @@ func (pm *P2PManager) runPunchLoop(peerID protocol.ClientId, stopCh chan struct{
 		txMs := uint32(now.UnixMilli() & 0xFFFFFFFF)
 		var buf [64]byte
 
+		pm.mu.Lock()
+		if p, ok := pm.peers[peerID]; ok && p.candsDirty {
+			p.candsDirty = false
+			updatedPairs, updatedPredict, _, _ := pm.buildProbePlanLocked(p)
+			pairs = updatedPairs
+			if len(predictTargets) == 0 && len(updatedPredict) > 0 {
+				predictTargets = updatedPredict
+			}
+		}
+		pm.mu.Unlock()
+
 		for _, pair := range pairs {
 			nonce := randomNonce64()
 			pm.mu.Lock()
@@ -1264,6 +1599,7 @@ func (pm *P2PManager) runPunchLoop(peerID protocol.ClientId, stopCh chan struct{
 				pm.mu.Unlock()
 				return
 			}
+			p.probesSent++
 			p.pendingProbes[nonce] = pendingProbe{
 				target:  pair.Remote.Addr,
 				sentAt:  now,
@@ -1299,6 +1635,7 @@ func (pm *P2PManager) runPunchLoop(peerID protocol.ClientId, stopCh chan struct{
 					p.predictPortsTried++
 				}
 				p.predictPacketsSent++
+				p.probesSent++
 				p.pendingProbes[nonce] = pendingProbe{
 					target: cand.Addr,
 					sentAt: pm.nowFn(),
@@ -1447,6 +1784,7 @@ func (pm *P2PManager) handleWVP1Probe(peerID protocol.ClientId, hdr WVP1Header, 
 		pm.mu.Unlock()
 		return
 	}
+	p.probesRecv++
 
 	// Peer-reflexive address learning during punching.
 	if p.state == P2PStatePunching || p.state == P2PStateVerifying || p.state == P2PStateReadyWait {
@@ -1509,6 +1847,7 @@ func (pm *P2PManager) handleWVP1ProbeAck(peerID protocol.ClientId, hdr WVP1Heade
 		return
 	}
 	delete(p.pendingProbes, hdr.Seq)
+	p.probeAcksRecv++
 	rtt := now.Sub(pp.sentAt)
 	if rtt < 0 {
 		rtt = 0
@@ -1969,8 +2308,13 @@ func (pm *P2PManager) Maintain(ctx context.Context) {
 
 	pm.mu.Lock()
 	sock := pm.sock
+	upnp := pm.liveUPnP
 	for id, p := range pm.peers {
 		switch p.state {
+		case P2PStateGathering, P2PStateSignaling, P2PStateReadyWait:
+			if !p.stateSince.IsZero() && now.Sub(p.stateSince) >= pm.cfg.SignalingTimeout {
+				demote = append(demote, id)
+			}
 		case P2PStateEstablished:
 			silence := now.Sub(p.lastRecv)
 			if silence < pm.cfg.KeepaliveInterval {
@@ -1993,17 +2337,50 @@ func (pm *P2PManager) Maintain(ctx context.Context) {
 	}
 	pm.mu.Unlock()
 
+	if upnp != nil {
+		upnp.MaybeRenew(ctx)
+	}
 	if sock != nil {
 		for _, s := range sends {
 			_ = sock.WriteTo(s.pkt, s.addr)
 		}
 	}
 	for _, id := range demote {
-		pm.demotePeerToFallback(id, "keepalive_timeout")
+		reason := "keepalive_timeout"
+		pm.mu.Lock()
+		if p, ok := pm.peers[id]; ok && (p.state == P2PStateGathering || p.state == P2PStateSignaling || p.state == P2PStateReadyWait) {
+			reason = "signaling_timeout"
+		}
+		pm.mu.Unlock()
+		pm.demotePeerToFallback(id, reason)
 	}
 	for _, id := range retries {
 		pm.OnPeerReady(ctx, id)
 	}
+}
+
+func summarizeCandidates(list []Candidate) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	var n6, nh, nu, ns, nv, np int
+	for _, c := range list {
+		switch c.Type {
+		case CandHostV6:
+			n6++
+		case CandHostV4:
+			nh++
+		case CandUPnP:
+			nu++
+		case CandSRFLX:
+			ns++
+		case CandVPNV4:
+			nv++
+		case CandPRFLX:
+			np++
+		}
+	}
+	return fmt.Sprintf("6:%d,h:%d,u:%d,s:%d,v:%d,p:%d", n6, nh, nu, ns, nv, np)
 }
 
 func hasCandidateAddr(list []Candidate, ap netip.AddrPort) bool {

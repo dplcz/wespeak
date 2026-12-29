@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"runtime"
 	"strconv"
 	"strings"
@@ -95,6 +96,11 @@ type VLANSettings struct {
 	WintunPath              string `json:"wintun_path,omitempty"`
 	WintunSHA256            string `json:"wintun_sha256,omitempty"`
 	AllowUnsignedWintun     bool   `json:"allow_unsigned_wintun,omitempty"`
+	P2PAcceptedPrivacyRisk  bool   `json:"p2p_accepted_privacy_risk,omitempty"`
+	P2PEnabled              bool   `json:"p2p_enabled,omitempty"`
+	P2PEnableSTUN           bool   `json:"p2p_enable_stun"`
+	P2PEnableUPnP           bool   `json:"p2p_enable_upnp"`
+	P2PCustomSTUNServers    string `json:"p2p_custom_stun_servers,omitempty"`
 }
 
 // Settings holds persisted application-wide preferences.
@@ -145,6 +151,10 @@ func DefaultSettings() Settings {
 			AutoWakeRoute: true,
 			WakeRouteMode: "session",
 			WakeDelayMs:   250,
+		},
+		VLAN: VLANSettings{
+			P2PEnableSTUN: true,
+			P2PEnableUPnP: true,
 		},
 		DefaultMinSecurityLevel: DefaultMinSecurityLevel,
 	}
@@ -274,6 +284,23 @@ func (s *Settings) Validate() error {
 			return fmt.Errorf("%w: invalid vlan.wintun_sha256 hex: %v", ErrInvalidArgument, err)
 		}
 		s.VLAN.WintunSHA256 = norm
+	}
+	s.VLAN.P2PCustomSTUNServers = strings.TrimSpace(s.VLAN.P2PCustomSTUNServers)
+	if s.VLAN.P2PCustomSTUNServers != "" {
+		for _, raw := range strings.Split(s.VLAN.P2PCustomSTUNServers, ",") {
+			tok := strings.TrimSpace(raw)
+			if tok == "" {
+				continue
+			}
+			host, portStr, err := net.SplitHostPort(tok)
+			if err != nil || strings.TrimSpace(host) == "" {
+				return fmt.Errorf("%w: invalid vlan.p2p_custom_stun_servers entry %q (want host:port)", ErrInvalidArgument, tok)
+			}
+			port, err := strconv.Atoi(portStr)
+			if err != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("%w: invalid port in vlan.p2p_custom_stun_servers entry %q", ErrInvalidArgument, tok)
+			}
+		}
 	}
 
 	if s.DefaultMinSecurityLevel < 0 || s.DefaultMinSecurityLevel > 64 {

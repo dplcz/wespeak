@@ -42,6 +42,9 @@ type commonNodeFlags struct {
 	jumbo                  bool
 	p2p                    bool
 	p2pNoHostV4            bool
+	p2pNoSTUN              bool
+	p2pNoUPnP              bool
+	p2pSTUNServers         string
 	globalPPS              float64
 	globalBPS              float64
 	yieldVoice             bool
@@ -63,8 +66,11 @@ func bindCommonNodeFlags(fs *flag.FlagSet, f *commonNodeFlags, defaultNick strin
 	fs.IntVar(&f.mtu, "mtu", vlan.FragMTU, "VLAN advertised MTU (440 unfragmented or 1280 fragmented)")
 	fs.BoolVar(&f.allowFrag, "allow-frag", true, "Allow WVL1 outer fragmentation (required for 1280B DataPing)")
 	fs.BoolVar(&f.jumbo, "jumbo", false, "EXPERIMENTAL: allow single-packet VoiceWhisper(NP=0) up to 1400B UDP (non-official; self-hosted servers only)")
-	fs.BoolVar(&f.p2p, "p2p", false, "EXPERIMENTAL: enable FEAT-031 P2P UDP direct paths (Phase 1: LAN/IPv6 + WVP1/PLPMTUD)")
+	fs.BoolVar(&f.p2p, "p2p", false, "EXPERIMENTAL: enable FEAT-031 P2P UDP direct paths (LAN/IPv6 + STUN/UPnP + WVP1/PLPMTUD)")
 	fs.BoolVar(&f.p2pNoHostV4, "p2p-no-host-v4", false, "Debug/test: exclude LAN host_v4 candidates to force WAN/IPv6/Hairpin paths")
+	fs.BoolVar(&f.p2pNoSTUN, "p2p-no-stun", false, "Disable STUN server queries (zero DNS/UDP to external STUN servers)")
+	fs.BoolVar(&f.p2pNoUPnP, "p2p-no-upnp", false, "Disable UPnP IGD / NAT-PMP automatic port mapping")
+	fs.StringVar(&f.p2pSTUNServers, "p2p-stun", "", "Optional comma-separated custom STUN servers (host:port)")
 	fs.Float64Var(&f.globalPPS, "pps", 60, "Global VLAN TX packet rate limit (packets/sec)")
 	fs.Float64Var(&f.globalBPS, "bps", 32*1024, "Global VLAN TX byte rate limit (bytes/sec)")
 	fs.BoolVar(&f.yieldVoice, "yield-voice", false, "Drop/defer VLAN TX while local microphone is transmitting")
@@ -223,9 +229,12 @@ func connectVLANNode(ctx context.Context, f commonNodeFlags, stderr io.Writer) (
 			MTU:               f.mtu,
 			AllowFrag:         f.allowFrag,
 			AllowJumbo:        f.jumbo,
-			P2P:               f.p2p,
-			P2PAllowHostV4:    client.Bool(!f.p2pNoHostV4),
-			GlobalPPS:         f.globalPPS,
+			P2P:                  f.p2p,
+			P2PAllowHostV4:       client.Bool(!f.p2pNoHostV4),
+			P2PEnableSTUN:        client.Bool(!f.p2pNoSTUN),
+			P2PEnableUPnP:        client.Bool(!f.p2pNoUPnP),
+			P2PCustomSTUNServers: parseSTUNServerList(f.p2pSTUNServers),
+			GlobalPPS:            f.globalPPS,
 			GlobalBytesPerSec: f.globalBPS,
 			YieldToVoice:      f.yieldVoice,
 		},
@@ -290,6 +299,7 @@ func (n *vlanNode) status() nodeStatusSnapshot {
 		PacketsSentData:   tst.PacketsSentData,
 		PacketsRecvData:   tst.PacketsRecvData,
 		VLAN:              n.c.VLANStatus(),
+		P2P:               n.c.VLANP2PStatus(),
 		Relay:             n.c.VLANRelayStats(),
 		TUN:               n.c.VLANTUNStatus(),
 	}
@@ -364,11 +374,44 @@ func formatStatusSummary(st nodeStatusSnapshot) string {
 		st.VLAN.TXPackets, st.VLAN.TXBytes, st.VLAN.RXPackets, st.VLAN.RXBytes,
 		st.VLAN.DecryptErrors, st.VLAN.ReplayDrops, st.VLAN.MalformedFrames, st.VLAN.FragTimeouts,
 		st.VLAN.DroppedRateLimit, st.VLAN.DroppedVoiceYield)
+	if st.P2P.Enabled {
+		stunErr := ""
+		if st.P2P.LastSTUNError != "" {
+			stunErr = fmt.Sprintf(" stunErr=%q", st.P2P.LastSTUNError)
+		}
+		fmt.Fprintf(&b, "P2P: port=%d ctrlSent=%d ctrlErr=%d ctrlDrop=%d flood524=%d sigErr=%d authDrop=%d unkCID=%d%s\n",
+			st.P2P.LocalPort, st.P2P.CtrlSent, st.P2P.CtrlErrors, st.P2P.CtrlDropped, st.P2P.CtrlFlood524,
+			st.P2P.SigErrors, st.P2P.AuthDrops, st.P2P.UnknownConnID, stunErr)
+	}
+	p2pPeerByID := make(map[protocol.ClientId]client.VLANP2PPeerStatus, len(st.P2P.Peers))
+	for _, pp := range st.P2P.Peers {
+		p2pPeerByID[pp.ClientID] = pp
+	}
 	fmt.Fprintf(&b, "Peers (%d):\n", len(st.VLAN.Peers))
 	for _, p := range st.VLAN.Peers {
 		p2pInfo := ""
 		if p.PathMode != "" || p.P2PState != "" {
 			p2pInfo = fmt.Sprintf(" path=%s p2p=%s p2p_mtu=%d drtt=%dms", p.PathMode, p.P2PState, p.P2PMTU, p.DirectRTTMs)
+			if pp, ok := p2pPeerByID[p.ClientID]; ok {
+				if pp.LocalNAT != "" || pp.RemoteNAT != "" {
+					p2pInfo += fmt.Sprintf(" nat=%s(d=%d)->%s(d=%d)", pp.LocalNAT, pp.LocalDelta, pp.RemoteNAT, pp.RemoteDelta)
+				}
+				if pp.LocalCandSummary != "" || pp.RemoteCandSummary != "" {
+					p2pInfo += fmt.Sprintf(" cand=[L:%s R:%s]", pp.LocalCandSummary, pp.RemoteCandSummary)
+				}
+				p2pInfo += fmt.Sprintf(" prb=%d/%d/%d pred=%d/%d", pp.ProbesSent, pp.ProbesRecv, pp.ProbeAcksRecv, pp.PredictPortsTried, pp.PredictPacketsSent)
+				if pp.FallbackReason != "" {
+					p2pInfo += fmt.Sprintf(" reason=%s", pp.FallbackReason)
+				}
+				if pp.BackoffLocked {
+					p2pInfo += " backoff=locked"
+				} else if pp.BackoffFailures > 0 {
+					p2pInfo += fmt.Sprintf(" backoff=%d", pp.BackoffFailures)
+				}
+				if pp.TrickleCandSent {
+					p2pInfo += " trickle=sent"
+				}
+			}
 		}
 		fmt.Fprintf(&b, "  id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v jumbo=%v%s\n",
 			p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag, p.Jumbo, p2pInfo)
@@ -835,6 +878,37 @@ func runStatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	fmt.Fprint(stdout, formatStatusSummary(st))
 	return nil
+}
+
+func runRetryCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("ts3vlan retry", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ctl := fs.String("ctl", "127.0.0.1:17777", "Loopback control endpoint of running node")
+	token := fs.String("ctl-token", "", "Optional shared token")
+	peer := fs.String("peer", "", "Optional target peer VIP or ClientId (empty/all resets all peers)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := doControlCall(ctx, *ctl, *token, "POST", "/p2p/retry", ctlIDReq{ID: *peer}, nil); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "p2p retry triggered")
+	return nil
+}
+
+func parseSTUNServerList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if tok := strings.TrimSpace(p); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 func runPingCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {

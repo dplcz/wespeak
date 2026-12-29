@@ -497,6 +497,7 @@ type DataPlane interface {
     - 两台返回完全相同的 `(extIP, extPort)` → 判定 **`nat = "cone"`**（Endpoint-Independent Mapping，双锥形打洞主力场景）。
     - `extIP` 相同但 `extPort` 不同 → 判定 **`nat = "sym"`**（Endpoint-Dependent Mapping），记录 `delta = port2 - port1`（若 `|delta| <= 16` 记为递增型对称 NAT 提示）。
     - 仅 1 台响应 → 判定 **`nat = "unknown"`**（仍上报该 `srflx` 尝试常规打洞）。
+- **跨端口分桶（假 `sequential`）检测**：实测发现部分企业/校园/运营商 NAT 在 `dstPort=3478` 上呈现规整递增（如 PC1：`3825→3836→3847`，`+11`），但在非 `3478` 目标端口（如 `443`→`27882`、`80`→`27926` 或对端高端口）会跳入完全无关的端口池。因此在判定为 `cone` 或小步长 `sym`（`|delta| <= 16`）后，`nat-probe` 与 `liveSTUNProber` 会复用同一 socket 追加 1 次非 `3478` STUN 探测（`DefaultNon3478STUNServers`：`stun.nextcloud.com:443`、`stun.relay.metered.ca:80`）；若跳出阈值（`diff > max(64, 4×|delta|)`），立即标记 `port_bucketed`（`liveSTUNProber` 将 `delta` 清零），直接跳过无效的 64 包预测并更快回退 `WhisperDataPlane`。
 - **隐私保护与完全关闭 STUN 模式**：
   - 提供独立配置开关 `P2PEnableSTUN`（允许用户关闭）。
   - **当 `P2PEnableSTUN == false` 时**：客户端**绝对不向任何第三方公网 STUN 服务器发出任何 DNS/UDP 请求**，自动运行于「纯内网 / 公网 IPv6 / 本地路由器 UPnP 模式」，彻底满足极致隐私或离线内网环境诉求。

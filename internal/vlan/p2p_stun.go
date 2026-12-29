@@ -53,6 +53,13 @@ var DefaultIPv6STUNServers = []string{
 	"stun.nextcloud.com:3478",
 }
 
+// DefaultNon3478STUNServers lists live-verified STUN endpoints on non-3478 ports used
+// to detect port-bucketed NATs that look sequential/cone on 3478 but jump port pools elsewhere.
+var DefaultNon3478STUNServers = []string{
+	"stun.nextcloud.com:443",
+	"stun.relay.metered.ca:80",
+}
+
 // NATMappingType classifies RFC 5389 / RFC 4787 NAT mapping behavior.
 type NATMappingType string
 
@@ -73,6 +80,7 @@ const (
 	SymPatternConstantWide   SymmetricPattern = "constant_wide"   // constant delta, |delta| > 16
 	SymPatternRandom         SymmetricPattern = "random"
 	SymPatternSingleDelta    SymmetricPattern = "single_delta" // only 2 valid samples; cannot confirm constancy
+	SymPatternPortBucketed   SymmetricPattern = "port_bucketed"
 )
 
 // STUNSample records a single STUN Binding exchange result.
@@ -99,6 +107,8 @@ type STUNNATResult struct {
 	ConstantDelta        int              `json:"constantDelta,omitempty"`
 	MaxAbsDelta          int              `json:"maxAbsDelta,omitempty"`
 	HadGapBetweenSamples bool             `json:"hadGapBetweenSamples,omitempty"`
+	PortPoolJumped       bool             `json:"portPoolJumped,omitempty"`
+	AltPortSample        *STUNSample      `json:"altPortSample,omitempty"`
 	DistinctServerIPs    int              `json:"distinctServerIPs"`
 	Samples              []STUNSample     `json:"samples,omitempty"`
 	ElapsedMs            int64            `json:"elapsedMs"`
@@ -108,7 +118,8 @@ type STUNNATResult struct {
 // STUNProbeOptions configures STUN NAT mapping probing.
 type STUNProbeOptions struct {
 	Servers          []string
-	Network          string // "ip4" or "ip6"
+	AltPortServers   []string // optional non-3478 check targets; nil uses DefaultNon3478STUNServers when Servers uses defaults
+	Network          string   // "ip4" or "ip6"
 	PerServerTimeout time.Duration
 	MaxServers       int
 	LocalPublicIPs   []netip.Addr
@@ -430,8 +441,58 @@ func ProbeSTUNDetailed(ctx context.Context, opts STUNProbeOptions) STUNNATResult
 	}
 
 	classifySTUNResult(&res, mapped, localPort, opts.LocalPublicIPs)
+
+	// Cross-check non-3478 destination port to detect NATs that appear sequential/cone
+	// on dstPort=3478 but hash into an unrelated port pool on other destination ports.
+	if network == "ip4" && len(mapped) >= 2 && ctx.Err() == nil &&
+		(res.NATType == NATTypeCone || (res.NATType == NATTypeSym && res.HasDelta && absInt(res.ConstantDelta) <= 16)) {
+		altServers := opts.AltPortServers
+		if altServers == nil && (len(opts.Servers) == 0 || stringSlicesEqual(opts.Servers, DefaultSTUNServers)) {
+			altServers = DefaultNon3478STUNServers
+		}
+		if len(altServers) > 0 {
+			altTargets, _ := resolveDistinctSTUNTargets(ctx, altServers, network, len(altServers))
+			for _, at := range altTargets {
+				if ctx.Err() != nil {
+					break
+				}
+				altSample, altAP, altErr := querySTUNOnce(ctx, conn, at, timeout, buf[:])
+				if altErr != nil {
+					res.AltPortSample = &altSample
+					continue
+				}
+				res.AltPortSample = &altSample
+				lastPort := mapped[len(mapped)-1].Port()
+				if res.NATType == NATTypeCone {
+					if altAP.Port() != mapped[0].Port() || altAP.Addr().Unmap() != mapped[0].Addr().Unmap() {
+						res.PortPoolJumped = true
+						res.NATType = NATTypeSym
+						res.SymmetricPattern = SymPatternPortBucketed
+						res.HasDelta = false
+						res.ConstantDelta = 0
+					}
+				} else if isPortPoolJump(lastPort, altAP.Port(), res.ConstantDelta) {
+					res.PortPoolJumped = true
+					res.SymmetricPattern = SymPatternPortBucketed
+					res.HasDelta = false
+					res.ConstantDelta = 0
+				}
+				break
+			}
+		}
+	}
+
 	res.ElapsedMs = time.Since(start).Milliseconds()
 	return res
+}
+
+func isPortPoolJump(lastPort, altPort uint16, delta int) bool {
+	diff := absInt(int(altPort) - int(lastPort))
+	bound := 4 * absInt(delta)
+	if bound < 64 {
+		bound = 64
+	}
+	return diff > bound
 }
 
 func querySTUNOnce(ctx context.Context, conn *net.UDPConn, target resolvedSTUNTarget, timeout time.Duration, buf []byte) (STUNSample, netip.AddrPort, error) {

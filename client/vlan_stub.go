@@ -43,8 +43,11 @@ type VLANConfig struct {
 	MTU                int
 	AllowFrag          bool
 	AllowJumbo         bool
-	P2P                bool
-	P2PAllowHostV4     *bool
+	P2P                  bool
+	P2PAllowHostV4       *bool
+	P2PEnableSTUN        *bool
+	P2PEnableUPnP        *bool
+	P2PCustomSTUNServers []string
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -343,6 +346,55 @@ func (*Client) StopVLANTUN() error { return nil }
 
 // VLANTUNStatus returns an empty snapshot on mobile platforms (Android/iOS).
 func (*Client) VLANTUNStatus() VLANTUNStatus { return VLANTUNStatus{} }
+
+// VLANP2PPeerStatus is retained as a stub diagnostics type on mobile platforms.
+type VLANP2PPeerStatus struct {
+	ClientID           protocol.ClientId `json:"clientId"`
+	State              string            `json:"state"`
+	PathMode           string            `json:"pathMode"`
+	MaxPayload         int               `json:"maxPayload"`
+	DirectRTTMs        int64             `json:"directRttMs"`
+	LocalNAT           string            `json:"localNat,omitempty"`
+	LocalDelta         int               `json:"localDelta,omitempty"`
+	RemoteNAT          string            `json:"remoteNat,omitempty"`
+	RemoteDelta        int               `json:"remoteDelta,omitempty"`
+	LocalCandSummary   string            `json:"localCandSummary,omitempty"`
+	RemoteCandSummary  string            `json:"remoteCandSummary,omitempty"`
+	BackoffFailures    int               `json:"backoffFailures"`
+	BackoffLocked      bool              `json:"backoffLocked"`
+	ProbesSent         uint64            `json:"probesSent"`
+	ProbesRecv         uint64            `json:"probesRecv"`
+	ProbeAcksRecv      uint64            `json:"probeAcksRecv"`
+	PredictPortsTried  int               `json:"predictPortsTried"`
+	PredictPacketsSent int               `json:"predictPacketsSent"`
+	TrickleCandSent    bool              `json:"trickleCandSent,omitempty"`
+	AuthDrops          uint64            `json:"authDrops"`
+	RebindRejects      uint64            `json:"rebindRejects"`
+	RebindSuccesses    uint64            `json:"rebindSuccesses"`
+	PMTUDSucceeded     bool              `json:"pmtudSucceeded"`
+	FallbackReason     string            `json:"fallbackReason,omitempty"`
+}
+
+// VLANP2PStatus is retained as a stub diagnostics type on mobile platforms.
+type VLANP2PStatus struct {
+	Enabled       bool                `json:"enabled"`
+	LocalPort     uint16              `json:"localPort"`
+	AuthDrops     uint64              `json:"authDrops"`
+	UnknownConnID uint64              `json:"unknownConnId"`
+	SigErrors     uint64              `json:"sigErrors"`
+	CtrlDropped   uint64              `json:"ctrlDropped"`
+	CtrlSent      uint64              `json:"ctrlSent"`
+	CtrlErrors    uint64              `json:"ctrlErrors"`
+	CtrlFlood524  uint64              `json:"ctrlFlood524"`
+	LastSTUNError string              `json:"lastStunError,omitempty"`
+	Peers         []VLANP2PPeerStatus `json:"peers,omitempty"`
+}
+
+// RetryVLANP2P is a no-op on mobile platforms (Android/iOS).
+func (*Client) RetryVLANP2P(context.Context, protocol.ClientId) {}
+
+// VLANP2PStatus returns an empty disabled snapshot on mobile platforms (Android/iOS).
+func (*Client) VLANP2PStatus() VLANP2PStatus { return VLANP2PStatus{} }
 
 // VLANStatus returns an empty disabled snapshot on mobile platforms (Android/iOS).
 func (*Client) VLANStatus() VLANStatus { return VLANStatus{} }

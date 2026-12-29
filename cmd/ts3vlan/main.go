@@ -30,6 +30,7 @@ Usage:
   ts3vlan on        [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -tun / -ctl)
   ts3vlan off    [flags]   Disable VLAN (and tear down TUN) on a running node (-ctl)
   ts3vlan status [flags]   Query status, peers, voice, relay, and TUN stats (-ctl)
+  ts3vlan retry  [flags]   Reset P2P backoff and retry direct connection (-ctl)
   ts3vlan ping   [flags]   Run WVL1 DataPing RTT check (via -ctl or standalone -addr/-env)
   ts3vlan bench  [flags]   Run DataPing 440B vs 1280B benchmark (via -ctl, standalone, or -pair)
   ts3vlan fwd    [flags]   Manage local TCP/UDP port forward (via -ctl or standalone -addr/-env)
@@ -81,6 +82,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return runOffCmd(ctx, args[1:], stdout, stderr)
 		case "status":
 			return runStatusCmd(ctx, args[1:], stdout, stderr)
+		case "retry":
+			return runRetryCmd(ctx, args[1:], stdout, stderr)
 		case "ping":
 			return runPingCmd(ctx, args[1:], stdout, stderr)
 		case "bench":
