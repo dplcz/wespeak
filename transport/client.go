@@ -174,17 +174,12 @@ type Client struct {
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	cfg.applyDefaults()
 
-	addr := cfg.Address
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		// Append default TS3 UDP port 9987 if no port specified.
-		if !strings.Contains(addr, ":") || (strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]")) {
-			addr = net.JoinHostPort(strings.Trim(addr, "[]"), "9987")
-		}
-	}
+	connCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
+	defer cancel()
 
-	raddr, err := net.ResolveUDPAddr("udp", addr)
+	candidates, err := resolveServerCandidates(connCtx, cfg.Address, netServerResolver{r: net.DefaultResolver}, cfg.Logger)
 	if err != nil {
-		return nil, fmt.Errorf("ts3: resolve %q: %w", addr, err)
+		return nil, err
 	}
 
 	id := cfg.Identity
@@ -205,53 +200,67 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		cfg.Logger.Printf("[identity] loaded | UID=%s | level=%d | offset=%d", uid, lvl, id.KeyOffset)
 	}
 
-	udpConn, err := net.DialUDP("udp", nil, raddr)
-	if err != nil {
-		return nil, fmt.Errorf("ts3: dial UDP %s: %w", raddr, err)
-	}
+	var lastErr error
+	for i, cand := range candidates {
+		udpConn, err := net.DialUDP("udp", nil, cand.udpAddr)
+		if err != nil {
+			lastErr = fmt.Errorf("ts3: dial UDP %s: %w", cand.udpAddr, err)
+			if i < len(candidates)-1 {
+				cfg.Logger.Printf("[dns] dial %s (%s) failed: %v; trying next candidate", cand.target, cand.udpAddr, err)
+			}
+			continue
+		}
 
-	c := &Client{
-		cfg:            cfg,
-		conn:           udpConn,
-		remoteIP:       raddr.IP.String(),
-		identity:       id,
-		session:        crypto.NewSession(),
-		pending:        make(map[uint32]*pendingPacket),
-		cmdIn:          newCommandStream(1, true),  // PId=0 is initivexpand(2), next is 1 (initserver)
-		cmdLowIn:       newCommandStream(0, false), // Initialize on first CommandLow packet
-		pingFlags:      packet.FlagUnencrypted,
-		waiters:        make(map[string]chan *protocol.CommandError),
-		handshakeCh:        make(chan *packet.S2CPacket, 32),
-		loginDoneCh:        make(chan error, 1),
-		pings:              newPingTracker(),
-		stopCh:             make(chan struct{}),
-		connectedAt:        time.Now(),
-		lastAckTime:        time.Now(),
-		lastServerPacketAt: time.Now(),
-	}
-	// Per ts3protocol.md §1.9.1: all Packet IDs start at 1 unless otherwise specified.
-	// TypeCommand starts at 0 (clientinitiv in Init4) and TypeAck starts at 0 (Ack for initivexpand(2)).
-	c.outPId[packet.TypeVoice] = 1
-	c.outPId[packet.TypeVoiceWhisper] = 1
-	c.outPId[packet.TypeCommandLow] = 1
-	c.outPId[packet.TypePing] = 1
-	c.outPId[packet.TypePong] = 1
-	c.outPId[packet.TypeAckLow] = 1
-	c.inHandshake.Store(true)
+		c := &Client{
+			cfg:                cfg,
+			conn:               udpConn,
+			remoteIP:           cand.udpAddr.IP.String(),
+			identity:           id,
+			session:            crypto.NewSession(),
+			pending:            make(map[uint32]*pendingPacket),
+			cmdIn:              newCommandStream(1, true),  // PId=0 is initivexpand(2), next is 1 (initserver)
+			cmdLowIn:           newCommandStream(0, false), // Initialize on first CommandLow packet
+			pingFlags:          packet.FlagUnencrypted,
+			waiters:            make(map[string]chan *protocol.CommandError),
+			handshakeCh:        make(chan *packet.S2CPacket, 32),
+			loginDoneCh:        make(chan error, 1),
+			pings:              newPingTracker(),
+			stopCh:             make(chan struct{}),
+			connectedAt:        time.Now(),
+			lastAckTime:        time.Now(),
+			lastServerPacketAt: time.Now(),
+		}
+		// Per ts3protocol.md §1.9.1: all Packet IDs start at 1 unless otherwise specified.
+		// TypeCommand starts at 0 (clientinitiv in Init4) and TypeAck starts at 0 (Ack for initivexpand(2)).
+		c.outPId[packet.TypeVoice] = 1
+		c.outPId[packet.TypeVoiceWhisper] = 1
+		c.outPId[packet.TypeCommandLow] = 1
+		c.outPId[packet.TypePing] = 1
+		c.outPId[packet.TypePong] = 1
+		c.outPId[packet.TypeAckLow] = 1
+		c.inHandshake.Store(true)
 
-	// Start UDP reader loop
-	c.wg.Add(1)
-	go c.readLoop()
+		// Start UDP reader loop
+		c.wg.Add(1)
+		go c.readLoop()
 
-	connCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
-	defer cancel()
+		attemptCtx, attemptCancel := candidateAttemptContext(connCtx, len(candidates)-i)
+		err = c.performHandshakeAndLogin(attemptCtx)
+		attemptCancel()
+		if err == nil {
+			return c, nil
+		}
 
-	if err := c.performHandshakeAndLogin(connCtx); err != nil {
 		_ = c.Close()
+		lastErr = err
+		if i < len(candidates)-1 && shouldRetryNextCandidate(connCtx, err) {
+			cfg.Logger.Printf("[dns] candidate %s (%s) failed (%v); trying next candidate", cand.target, cand.udpAddr, err)
+			continue
+		}
 		return nil, err
 	}
 
-	return c, nil
+	return nil, lastErr
 }
 
 // ServerInfo returns server details learned from initserver.
