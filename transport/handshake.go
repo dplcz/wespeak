@@ -41,7 +41,7 @@ func (c *Client) performHandshakeAndLogin(ctx context.Context) error {
 
 		init1, err := c.sendAndWaitInit1(ctx, init0Wire)
 		if err != nil {
-			return fmt.Errorf("handshake Init0->Init1: %w", err)
+			return init1Error{err: err}
 		}
 		c.cfg.Logger.Printf("[handshake] <- Init1 received")
 

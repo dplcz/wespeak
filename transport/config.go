@@ -90,7 +90,7 @@ var DefaultClientVersion = ClientVersion{
 
 // Config configures a TS3 UDP client connection.
 type Config struct {
-	Address         string // host:port (defaults to :9987 if port omitted)
+	Address         string // host[:port]; without port, resolves _ts3._udp.<host> SRV first then falls back to :9987
 	Nickname        string
 	ServerPassword  string
 	DefaultChannel  string // e.g. "" or "/1" or channel path
