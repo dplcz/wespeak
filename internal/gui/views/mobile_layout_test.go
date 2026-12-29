@@ -357,13 +357,29 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 
-	var uiMu sync.Mutex
+	var dispatchMu sync.Mutex
+	var pendingDispatch []func()
 	st := store.NewAppStore(app)
 	t.Cleanup(func() { st.Shutdown() })
 	st.Dispatch = func(fn func()) {
-		uiMu.Lock()
-		defer uiMu.Unlock()
-		fn()
+		dispatchMu.Lock()
+		pendingDispatch = append(pendingDispatch, fn)
+		dispatchMu.Unlock()
+	}
+	drainDispatch := func() {
+		for {
+			dispatchMu.Lock()
+			if len(pendingDispatch) == 0 {
+				dispatchMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			dispatchMu.Unlock()
+			for _, fn := range batch {
+				fn()
+			}
+		}
 	}
 	st.Bootstrap()
 
@@ -375,10 +391,8 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			uiMu.Lock()
-			ok := cond()
-			uiMu.Unlock()
-			if ok {
+			drainDispatch()
+			if cond() {
 				return
 			}
 			time.Sleep(15 * time.Millisecond)
@@ -386,26 +400,21 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		t.Fatalf("timed out waiting for: %s", desc)
 	}
 
-	uiMu.Lock()
 	st.QuickConnect.Address = srv.Addr()
 	st.QuickConnect.Nickname = "PhoneUser"
 	st.QuickConnect.AutoReconnect = false
 	st.ConnectQuick()
-	uiMu.Unlock()
 	waitUntil("initial connection", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != ""
 	})
 
 	tester := ui.NewTester(func() {
-		uiMu.Lock()
-		defer uiMu.Unlock()
 		AppView(st)
 	}, 360, 780)
+	drainDispatch()
 	tester.Frame()
 
-	uiMu.Lock()
 	sessID := st.ActiveSessionID
-	uiMu.Unlock()
 
 	if _, ok := tester.Find("断开当前连接"); !ok {
 		t.Fatalf("expected connected phone header to expose disconnect button")
@@ -421,6 +430,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	waitUntil("manual disconnect retains session", func() bool {
 		return st.HasSelectedSession() && !st.IsConnected() && st.ActiveSessionID == sessID
 	})
+	drainDispatch()
 	tester.Frame()
 
 	recRect := assertWithinWidth(t, tester, "重新连接", 360)
@@ -435,12 +445,11 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	if err := tester.Click("重新连接"); err != nil {
 		t.Fatalf("click reconnect: %v", err)
 	}
+	drainDispatch()
 	tester.Frame()
 	if _, ok := tester.Find("正在连接…"); !ok {
-		uiMu.Lock()
 		sess := st.Session()
 		state, connecting := sess.State, sess.Connecting
-		uiMu.Unlock()
 		if state != service.ConnectionStateConnected {
 			t.Fatalf("expected connecting button immediately after click, state=%q connecting=%v", state, connecting)
 		}
@@ -449,6 +458,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	waitUntil("reconnected via header button", func() bool {
 		return st.IsConnected() && st.ActiveSessionID != ""
 	})
+	drainDispatch()
 	tester.Frame()
 
 	if _, ok := tester.Find("断开当前连接"); !ok {
