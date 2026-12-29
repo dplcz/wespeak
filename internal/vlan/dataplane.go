@@ -32,6 +32,13 @@ type DataPlane interface {
 	Close() error
 }
 
+// PathAwareDataPlane is an optional extension implemented by HybridDataPlane so Manager
+// can apply path-specific rate limits and voice-yield rules without changing DataPlane.
+type PathAwareDataPlane interface {
+	// IsDirect reports whether every target in targets is currently routed over P2P direct UDP.
+	IsDirect(targets []protocol.ClientId) bool
+}
+
 // WhisperDataPlane implements DataPlane over TS3 VoiceWhisper(NP=0).
 // Per Phase 0 empirical findings, only CodecOpusVoice(4) and CodecOpusMusic(5) are accepted
 // by ts3server; all other Codec values are 100% dropped.

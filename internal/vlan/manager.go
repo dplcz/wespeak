@@ -231,14 +231,22 @@ func (p *peerState) zero() {
 	}
 }
 
+// PeerLifecycleHooks notifies an attached P2PManager of peer establishment, removal, and session reset.
+type PeerLifecycleHooks struct {
+	OnPeerReady   func(peerID protocol.ClientId)
+	OnPeerRemoved func(peerID protocol.ClientId)
+	OnSessionReset func()
+}
+
 // Manager implements the FEAT-029 control plane, E2EE session state, replay protection,
 // fragmentation, rate limiting, and VoiceWhisper(NP=0) pre-dispatch.
 type Manager struct {
-	cfg     Config
-	host    Host
-	dp      DataPlane
-	limiter *TrafficLimiter
-	nowFn   func() time.Time
+	cfg        Config
+	host       Host
+	dp         DataPlane
+	limiter    *TrafficLimiter
+	p2pLimiter *TrafficLimiter
+	nowFn      func() time.Time
 
 	enabled atomic.Bool
 
@@ -256,6 +264,7 @@ type Manager struct {
 	onDataPong     func(from protocol.ClientId, seq uint32, rtt time.Duration)
 	pongHooks      map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)
 	nextHookID     uint64
+	lifecycle      PeerLifecycleHooks
 	peers          map[protocol.ClientId]*peerState
 	stats          Stats
 }
@@ -276,12 +285,83 @@ func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
 			PerPeerPPS:         cfg.PerPeerPPS,
 			PerPeerBytesPerSec: cfg.PerPeerBytesPerSec,
 		}, now),
+		p2pLimiter: NewTrafficLimiter(LimiterConfig{
+			ControlRate:        cfg.ControlRate,
+			ControlBurst:       cfg.ControlBurst,
+			GlobalPPS:          3000,
+			GlobalBytesPerSec:  8 * 1024 * 1024,
+			PerPeerPPS:         3000,
+			PerPeerBytesPerSec: 8 * 1024 * 1024,
+		}, now),
 		nowFn:      time.Now,
 		onPayload:  cfg.OnPayload,
 		onDataPong: cfg.OnDataPong,
 		pongHooks:  make(map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)),
 		peers:      make(map[protocol.ClientId]*peerState),
 	}
+}
+
+// SetPeerLifecycleHooks attaches optional callbacks for P2PManager integration.
+func (m *Manager) SetPeerLifecycleHooks(hooks PeerLifecycleHooks) {
+	m.mu.Lock()
+	m.lifecycle = hooks
+	m.mu.Unlock()
+}
+
+// SetDataPlane swaps the underlying DataPlane (e.g. attaching HybridDataPlane).
+func (m *Manager) SetDataPlane(dp DataPlane) {
+	m.mu.Lock()
+	m.dp = dp
+	m.mu.Unlock()
+}
+
+func (m *Manager) getDataPlane() DataPlane {
+	m.mu.Lock()
+	dp := m.dp
+	m.mu.Unlock()
+	return dp
+}
+
+func (m *Manager) isDirectTargets(targets []protocol.ClientId) bool {
+	if pa, ok := m.getDataPlane().(PathAwareDataPlane); ok {
+		return pa.IsDirect(targets)
+	}
+	return false
+}
+
+// MaxPayloadForTarget returns the active single-frame WVL1 wire ceiling for target
+// (e.g. 480 B Whisper, 1380 B jumbo, 1200 B P2P floor, or 1306 B promoted P2P PLPMTUD).
+func (m *Manager) MaxPayloadForTarget(target protocol.ClientId) int {
+	dp := m.getDataPlane()
+	if dp == nil {
+		return 0
+	}
+	return dp.MaxPayload([]protocol.ClientId{target})
+}
+
+// PeerP2PContext returns metadata required for wespeak.p2p.v1 signaling for an established peer.
+func (m *Manager) PeerP2PContext(peerID protocol.ClientId) (uid protocol.Uid, vsid string, epkFP string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, exists := m.peers[peerID]
+	if !exists || p.curPair == nil {
+		return "", "", "", false
+	}
+	return p.uid, m.sid, hex.EncodeToString(p.pubKey[:8]), true
+}
+
+// DeriveP2PProbeKeys derives directional WVP1 HMAC-SHA256 keys from peerID's active X25519 PairKeys.
+func (m *Manager) DeriveP2PProbeKeys(peerID protocol.ClientId, psid string) (txKey, rxKey [GroupKeySize]byte, ok bool) {
+	m.mu.Lock()
+	p, exists := m.peers[peerID]
+	if !exists || p.curPair == nil {
+		m.mu.Unlock()
+		return txKey, rxKey, false
+	}
+	var err error
+	txKey, rxKey, err = p.curPair.DeriveP2PProbeKeys(m.channelID, m.host.OwnUID(), p.uid, psid)
+	m.mu.Unlock()
+	return txKey, rxKey, err == nil
 }
 
 // SetPayloadHandler replaces the callback invoked for decrypted non-ping WVL1 payloads.
@@ -339,6 +419,7 @@ func (m *Manager) resetSessionLocked(cid protocol.ChannelId) error {
 		delete(m.peers, id)
 	}
 	m.limiter.ResetPeers()
+	m.p2pLimiter.ResetPeers()
 	if m.ownKP != nil {
 		m.ownKP.Zero()
 		m.ownKP = nil
@@ -380,6 +461,7 @@ func (m *Manager) clearAllLocked() {
 		delete(m.peers, id)
 	}
 	m.limiter.ResetPeers()
+	m.p2pLimiter.ResetPeers()
 	if m.ownKP != nil {
 		m.ownKP.Zero()
 		m.ownKP = nil
@@ -421,8 +503,12 @@ func (m *Manager) Disable(ctx context.Context) error {
 	m.mu.Lock()
 	wasEnabled := m.enabled.Swap(false)
 	sid := m.sid
+	onReset := m.lifecycle.OnSessionReset
 	m.clearAllLocked()
 	m.mu.Unlock()
+	if onReset != nil {
+		onReset()
+	}
 
 	if !wasEnabled || m.host == nil || sid == "" {
 		return nil
@@ -438,13 +524,19 @@ func (m *Manager) Enabled() bool {
 
 // OnPeerLeft immediately wipes the peer's whitelist entry, keys, replay state, and fragment buffer.
 func (m *Manager) OnPeerLeft(clientID protocol.ClientId) {
+	var onRemoved func(protocol.ClientId)
 	m.mu.Lock()
 	if p, ok := m.peers[clientID]; ok {
 		p.zero()
 		delete(m.peers, clientID)
 		m.limiter.RemovePeer(clientID)
+		m.p2pLimiter.RemovePeer(clientID)
+		onRemoved = m.lifecycle.OnPeerRemoved
 	}
 	m.mu.Unlock()
+	if onRemoved != nil {
+		onRemoved(clientID)
+	}
 }
 
 // OnOwnChannelChanged wipes all peer keys and re-initializes ephemeral session state for newCID.
@@ -456,22 +548,33 @@ func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.Chann
 		return nil
 	}
 	if newCID == 0 {
+		onReset := m.lifecycle.OnSessionReset
 		m.clearAllLocked()
 		m.mu.Unlock()
+		if onReset != nil {
+			onReset()
+		}
 		return nil
 	}
 	if newCID == m.channelID {
 		m.mu.Unlock()
 		return nil
 	}
+	onReset := m.lifecycle.OnSessionReset
 	if err := m.resetSessionLocked(newCID); err != nil {
 		m.enabled.Store(false)
 		m.clearAllLocked()
 		m.mu.Unlock()
+		if onReset != nil {
+			onReset()
+		}
 		return err
 	}
 	hello := m.makeHelloLocked()
 	m.mu.Unlock()
+	if onReset != nil {
+		onReset()
+	}
 
 	return m.sendControl(ctx, hello, protocol.PluginTargetModeCurrentChannel, nil)
 }
@@ -480,8 +583,12 @@ func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.Chann
 func (m *Manager) OnDisconnected() {
 	m.mu.Lock()
 	m.enabled.Store(false)
+	onReset := m.lifecycle.OnSessionReset
 	m.clearAllLocked()
 	m.mu.Unlock()
+	if onReset != nil {
+		onReset()
+	}
 }
 
 func (m *Manager) signControlLocked(msg *ControlMessage) {
@@ -895,8 +1002,12 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 	}
 	m.signControlLocked(&ack)
 	targetID := invID
+	onReady := m.lifecycle.OnPeerReady
 	replies = append(replies, func() {
 		_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
+		if onReady != nil {
+			onReady(targetID)
+		}
 	})
 	return replies
 }
@@ -970,10 +1081,18 @@ func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.Clien
 			}
 			m.signControlLocked(&ack)
 			targetID := invID
+			onReady := m.lifecycle.OnPeerReady
 			replies = append(replies, func() {
 				_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
+				if onReady != nil {
+					onReady(targetID)
+				}
 			})
 		}
+	} else if m.lifecycle.OnPeerReady != nil {
+		targetID := invID
+		onReady := m.lifecycle.OnPeerReady
+		replies = append(replies, func() { onReady(targetID) })
 	}
 	return replies
 }
@@ -1178,6 +1297,7 @@ func (m *Manager) Maintain(ctx context.Context) error {
 			p.zero()
 			delete(m.peers, id)
 			m.limiter.RemovePeer(id)
+			m.p2pLimiter.RemovePeer(id)
 			m.stats.ExpiredPeers++
 			expired = append(expired, id)
 			m.logf("[vlan] evicted stale peer %d (lastSeen=%s)", id, now.Sub(p.lastSeen).Round(time.Second))
@@ -1199,8 +1319,14 @@ func (m *Manager) Maintain(ctx context.Context) error {
 		}
 	}
 	needRekey = m.needsRekeyLocked(now)
+	onRemoved := m.lifecycle.OnPeerRemoved
 	m.mu.Unlock()
 
+	if onRemoved != nil {
+		for _, id := range expired {
+			onRemoved(id)
+		}
+	}
 	if onExpired != nil {
 		for _, id := range expired {
 			onExpired(id)
@@ -1263,6 +1389,15 @@ func (m *Manager) TryConsumeWhisper(s2cPayload []byte, receivedAt time.Time) boo
 		return false
 	}
 	fromID := protocol.ClientId(binary.BigEndian.Uint16(s2cPayload[2:4]))
+	return m.ConsumeFrame(fromID, data, receivedAt)
+}
+
+// ConsumeFrame decrypts and dispatches a raw WVL1 frame from an authenticated whitelisted peer.
+// Shared between VoiceWhisper(NP=0) and direct P2P UDP sockets.
+func (m *Manager) ConsumeFrame(fromID protocol.ClientId, data []byte, receivedAt time.Time) bool {
+	if !m.enabled.Load() || len(data) < MinFrameSize || !IsWVL1Data(data) {
+		return false
+	}
 	if receivedAt.IsZero() {
 		receivedAt = m.nowFn()
 	}
@@ -1431,15 +1566,17 @@ func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, paylo
 	if !m.enabled.Load() {
 		return ErrDisabled
 	}
-	if m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() && pType != PayloadDataPong {
+	targets := []protocol.ClientId{target}
+	direct := m.isDirectTargets(targets)
+	if !direct && m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() && pType != PayloadDataPong {
 		m.mu.Lock()
 		m.stats.DroppedVoiceYield++
 		m.mu.Unlock()
 		return ErrVoiceYield
 	}
 
-	targets := []protocol.ClientId{target}
-	maxData := m.dp.MaxPayload(targets)
+	dp := m.getDataPlane()
+	maxData := dp.MaxPayload(targets)
 	maxUnfrag := maxData - FrameHeaderSize - GCMTagSize
 	if maxUnfrag <= 0 {
 		return ErrPayloadTooLarge
@@ -1469,7 +1606,11 @@ func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, paylo
 	for _, chunk := range chunks {
 		totalWireBytes += len(chunk) + FrameHeaderSize + GCMTagSize
 	}
-	if !m.limiter.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
+	lim := m.limiter
+	if direct {
+		lim = m.p2pLimiter
+	}
+	if !lim.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
 		m.mu.Lock()
 		m.stats.DroppedRateLimit++
 		m.mu.Unlock()
@@ -1508,7 +1649,7 @@ func (m *Manager) SendUnicast(target protocol.ClientId, pType PayloadType, paylo
 		sealed := p.curPair.TX.Seal(dst, nonce[:], chunk, hdrBytes)
 		m.mu.Unlock()
 
-		if err := m.dp.Send(targets, sealed); err != nil {
+		if err := dp.Send(targets, sealed); err != nil {
 			return err
 		}
 		m.mu.Lock()
@@ -1524,12 +1665,6 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 	if !m.enabled.Load() {
 		return ErrDisabled
 	}
-	if m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() {
-		m.mu.Lock()
-		m.stats.DroppedVoiceYield++
-		m.mu.Unlock()
-		return ErrVoiceYield
-	}
 
 	m.mu.Lock()
 	targets := make([]protocol.ClientId, 0, len(m.peers))
@@ -1543,7 +1678,16 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 		return nil
 	}
 
-	maxData := m.dp.MaxPayload(targets)
+	direct := m.isDirectTargets(targets)
+	if !direct && m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() {
+		m.mu.Lock()
+		m.stats.DroppedVoiceYield++
+		m.mu.Unlock()
+		return ErrVoiceYield
+	}
+
+	dp := m.getDataPlane()
+	maxData := dp.MaxPayload(targets)
 	maxUnfrag := maxData - FrameHeaderSize - GCMTagSize
 	if maxUnfrag <= 0 {
 		return ErrPayloadTooLarge
@@ -1573,7 +1717,11 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 	for _, chunk := range chunks {
 		totalWireBytes += len(chunk) + FrameHeaderSize + GCMTagSize
 	}
-	if !m.limiter.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
+	lim := m.limiter
+	if direct {
+		lim = m.p2pLimiter
+	}
+	if !lim.AllowDataBatch(targets, len(chunks), totalWireBytes, now) {
 		m.mu.Lock()
 		m.stats.DroppedRateLimit++
 		m.mu.Unlock()
@@ -1611,7 +1759,7 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 		sealed := m.ownGroupTX.AEAD.Seal(dst, nonce[:], chunk, hdrBytes)
 		m.mu.Unlock()
 
-		if err := m.dp.Send(targets, sealed); err != nil {
+		if err := dp.Send(targets, sealed); err != nil {
 			return err
 		}
 		m.mu.Lock()

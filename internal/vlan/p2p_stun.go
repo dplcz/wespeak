@@ -47,6 +47,12 @@ var DefaultSTUNServers = []string{
 	"stun.qq.com:3478",
 }
 
+// DefaultIPv6STUNServers lists live-verified dual-stack STUN servers (omits IPv4-only twilio).
+var DefaultIPv6STUNServers = []string{
+	"stun.cloudflare.com:3478",
+	"stun.nextcloud.com:3478",
+}
+
 // NATMappingType classifies RFC 5389 / RFC 4787 NAT mapping behavior.
 type NATMappingType string
 

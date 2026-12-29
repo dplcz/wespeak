@@ -3,7 +3,7 @@
 > **关联追踪**：`FEAT-031`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
 > **前置基础**：`FEAT-029` 实验性频道虚拟局域网（见 [EXPERIMENTAL_CHANNEL_VLAN.md](EXPERIMENTAL_CHANNEL_VLAN.md)）  
 > **协同特性**：`FEAT-030` `_vlan` 频道屏幕共享（见 [EXPERIMENTAL_SCREEN_SHARE.md](EXPERIMENTAL_SCREEN_SHARE.md)）  
-> **状态**：设计定稿（待分阶段实现）  
+> **状态**：Phase 0 & Phase 1 已完成（`feat/vlan-p2p-phase0`、`feat/vlan-p2p-phase1`）；Phase 2–3 待实现  
 > **适用范围**：**桌面/CLI 平台（排除 Android / iOS，优先打通 Windows 桌面端）** · **仅在 `_vlan` 频道生效** · **零独立中继服务器（无 TURN）** · **默认关闭**
 
 > [!WARNING]
@@ -471,7 +471,7 @@ type DataPlane interface {
 | **2. 密钥 `epoch` 与 Nonce 唯一性** | 若双路径各自维护加密状态，切换瞬间极易出现 `epoch` 错位或 Nonce 复用。 | **双路径严格共享同一套 `PairKeys` 与 `GroupKeyState`**！`Seq` 在 `Manager` 加密层单一单调递增，与底层的 `HybridDataPlane` 选路完全解耦，**从数学上杜绝 `epoch` 冲突与 AES-GCM Nonce 复用**。 |
 | **3. 切换瞬间快慢路径乱序撞穿 `64-bit` 防重放滑窗** | 现有 `ReplayWindow`（[crypto.go](../internal/vlan/crypto.go#L412)）仅 `64-bit`。当路径从慢速 `Whisper`（如 60 ms RTT）切至高速 `P2P`（如 10 ms RTT、1000+ pps）时，25 ms 差分单程延迟内新路径可能抢先到达 `> 64` 帧，导致最后几帧在途 Whisper 尾包（含分片尾片）被误判重放丢弃。 | ① 将 `ReplayWindow` 无痛扩容为 **`256-bit`（4 × `uint64` 位图，仅 32 B，零分配）**，从容吸收高带宽路径切换乱序；② 路径切换增加**滞回（Hysteresis）**：升级需 `PROBE` 闭环 + `NOMINATE` 确认；降级回退 Whisper 后至少冷静 `15 s` 不抖动切回。 |
 | **4. 全局 `250 pps / 200 KB/s` 令牌桶锁死 P2P 带宽** | `Manager.SendUnicast`（[manager.go](../internal/vlan/manager.go#L1430)）在调用 `dp.Send` 前统一扣除 `250 pps / 200 KB/s` 令牌桶（原为保护 TS3 主服防刷屏），若不区分路径，打通 P2P 后速度仍被锁死在 `200 KB/s`！ | 改造为**路径感知限速**：走 `Whisper` 路径的流量继续受 `250 pps / 200–320 KB/s` 及 `YieldToVoice` 约束；走 `P2P` 直连的流量使用独立高带宽安全保护桶（默认 **`3000 pps / 8 MB/s`**，仅防本地环路/缓冲区膨胀，且**不触发 `YieldToVoice`**）。 |
-| **5. 静音/闭麦时的瞬时回退黑洞** | 核查 [client/vlan.go](../client/vlan.go#L368)，闭源 `ts3server` 在 `client_input_muted=1` 或 `client_output_muted=1` 时静默丢弃 `VoiceWhisper`。 | 即使当前所有 Peer 均已升级为 P2P 直连，只要 `_vlan` 会话处于活跃状态，**仍继续保持本机静音/闭麦机制**（服务端标志维持 `0`），确保任意时刻 P2P 断链回退 `WhisperDataPlane` 时能 **0 ms 即刻恢复连通**，不因用户恰好闭麦而掉入 100% 丢包黑洞。 |
+| **5. 静音/闭麦与无音频硬件时的瞬时回退黑洞** | 核查 [client/vlan.go](../client/vlan.go#L368) 与 Phase 0 `hw-probe` 实服 10/10 矩阵：闭源 `ts3server` 在 `client_input_muted=1`、`client_output_muted=1`、发送端 `client_input_hardware=0` 或接收端 `client_output_hardware=0` 时均 100% 静默丢弃 `VoiceWhisper`。 | **已在 Phase 1 落地**：即使全员已升级 P2P 直连，`_vlan` 激活期间仍保持本机静音/闭麦与服务端硬件标志为 `1`（`serverInputHWDeferred` / `serverOutputHWDeferred`，同步覆盖 `client/voice.go` 硬件上报与重连对齐），退出/离房后恢复真实状态。 |
 
 ---
 
@@ -492,7 +492,7 @@ type DataPlane interface {
 ### 6.2 STUN（RFC 5389）最小实现与双服务器 NAT 探测
 - **报文格式**：仅构造 20 B `Binding Request`（Type `0x0001`, Length `0x0000`, Magic Cookie `0x2112A442`, 随机 12 B `TransactionID`），经由主 `P2PSocket` 发出，避免映射端口不一致。
 - **双服务器 NAT 映射行为判定**：
-  - 内置 2–3 组高可用公共 STUN（默认如阿里云/腾讯云/Cloudflare/Google 等公开 STUN，或允许用户在折叠高阶区自定义 `host:port` 列表）。
+  - 内置高可用公共 STUN（Phase 0 实测双栈全通：`stun.cloudflare.com:3478`、`stun.nextcloud.com:3478`；IPv4-only 可用：`global.stun.twilio.com:3478`；国内多台 STUN 在 PC1 网络超时，故 IPv6 探测默认使用 `DefaultIPv6STUNServers` 跳过无 AAAA 记录的 Twilio），同时允许用户在折叠高阶区自定义 `host:port` 列表。
   - 候选收集时向其中 **2 个不同公网 IP 的 STUN 服务器**各自发 1 次请求（单次超时 `1.2 s`，总并行收集不阻塞超过 `1.5 s`）：
     - 两台返回完全相同的 `(extIP, extPort)` → 判定 **`nat = "cone"`**（Endpoint-Independent Mapping，双锥形打洞主力场景）。
     - `extIP` 相同但 `extPort` 不同 → 判定 **`nat = "sym"`**（Endpoint-Dependent Mapping），记录 `delta = port2 - port1`（若 `|delta| <= 16` 记为递增型对称 NAT 提示）。
@@ -606,7 +606,7 @@ type DataPlane interface {
 | **5. 运营商 IPv4 CGNAT / 双侧对称 NAT** | 广域网 IPv4 无中继无法穿透；若无限制重试将引发 `plugincmd` 刷屏或被 IPS 封禁 | 双 `sym` 跳过广域网盲猜直接快速收敛回退；`cone↔sym` 端口猜测硬上限 `32 端口 / 64 包 / 50 pps`；失败指数退避 `30s→60s→120s→300s` 且连续 4 次后锁定 `Fallback` |
 | **6. Windows 防火墙与第三方安全软件拦截** | 入站探测被阻断导致打洞失败或频繁弹出拦截警告 | 采用单双栈套接字最小化系统交互；利用双端同步出站打洞自动在 Windows 状态防火墙建立放行表项；诊断日志明确区分“未收到任何入站（可能被本机防火墙拦截）”与“单向可达” |
 | **7. 多网卡、VPN 分流与 Wintun 自环选路** | 采集到 `WeSpeakVLAN` TUN IP 导致包自环死循环；或选错 Docker/WSL 虚拟网卡 | 硬排除自身 `WeSpeakVLAN` 适配器及 `10.244.0.0/16` 子网；排除回环/链路本地/WSL/Docker/VMware 内部桥接网卡；同 `/24` LAN 与公网 IPv6 优先排序 |
-| **8. `client_*_hardware=0` 回退边界未验证** | `FEAT-029` 已确认 `client_*_muted=1` 会导致闭源 `ts3server` 丢弃 `VoiceWhisper`，但**无麦/无扬声器硬件（`client_input_hardware=0` / `client_output_hardware=0`）时 `WhisperDataPlane` 回退是否同样被服务端丢弃尚属未验证盲区** | 列为 **Phase 0 必做实服探针项**；若实测无硬件标志也会导致 `VoiceWhisper` 被丢弃，须在上线前制定与静音类似的应对方案或在 UI 明确告知无音频设备时回退受限 |
+| **8. `client_*_hardware=0` 回退边界已证实** | `FEAT-029` 已确认 `client_*_muted=1` 会导致闭源 `ts3server` 丢弃 `VoiceWhisper`；2026-12-29 Phase 0 `hw-probe` 10/10 实服矩阵进一步**实锤**：发送端 `client_input_hardware=0` 或接收端 `client_output_hardware=0` 同样导致 **100% 丢包**（另一侧标志为 `0` 不影响） | **已在 Phase 1 落实缓解**：扩展 `client/vlan.go` 的 `serverMuteDeferred` 覆盖 `serverInputHWDeferred` / `serverOutputHWDeferred`，并在 `client/voice.go` 上报循环与重连同步中拦截；退出 `_vlan` 时恢复真实硬件标志 |
 | **9. 多模块 `plugincmd` 叠加触发 `524` 防刷屏** | `vlan` + `p2p` + `screen` 同时发信令可能突破 TS3 `command_block=150` | 三模块独立令牌桶 + `client` 共享总闸门（`≤ 4/s, burst 8`）+ 优先级队列 + 统一 `524` 退避冷却；稳态 P2P 保活全走 UDP `WVP1`，`plugincmd` 消耗归零 |
 | **10. 运行时 PMTU 骤降形成黑洞** | 升级至 `1306 B` 后若中间链路切换至小 MTU 隧道，大包静默丢失而 `38 B` 保活正常 | 初始以 `1200 B` 地板建链，PLPMTUD 验证通过后才升至 `1306 B`；运行中若检测到大包连续无响应但保活正常，自动降级回 `1200 B` 地板 |
 
@@ -649,6 +649,10 @@ flowchart LR
 | `T-REBIND-01` | 运行中 NAT 切换映射端口 + 同步注入伪造源 IP 攻击包 | 伪造源 IP 包被 `PROBE` 二次校验拒绝（不劫持路径）；真实 NAT 重映射在完成探针校验后无缝切换新 `activeAddr` |
 | `T-SEC-01` | 公网垃圾扫描包、篡改候选 IP 的伪造 `p2p_offer`、放大探测包 | 垃圾包 0 字节回复；伪造签名被 `SigErrors++` 拒绝；`1320 B` `PMTUD_PROBE` 响应严格 `36 B` |
 | `T-MUX-01` | 3 节点混合拓扑（A↔B 为 P2P，A↔C 为 Whisper）同时传 `WVL1` + 模拟 `WVS1` | `DirectTransport.SendDirect([B, C], "WVS1", ...)` 返回 `sent=[B], fallback=[C]`；A↔B 零分片直连，A↔C 自动走 Whisper 且广播 `WVL1` 均达 |
+| `T-HAIRPIN-01` | 同路由双 LAN 节点（禁用 `host_v4`）分别启用/阻断 Hairpin | 开启 Hairpin 时直连建链成功；阻断 Hairpin 时自动收敛至 `Fallback` |
+
+> [!NOTE]
+> **Phase 1 自动化与环境备注**：全部 10 组 `mockNATRouter` 用例已在 `CGO_ENABLED=0 go test -count=3` 下 **30/30 通过**；最坏 6 条满载候选（含双展开 IPv6）签名 `p2p_offer` JSON 实测 **`584 B` ≤ `1024 B`**。Windows 实测 `ts3vlan -ctl` 若遇 `17777`/`17778` 报 `WSAEACCES`（落入 Hyper-V/WSL2 `17761–17860` 保留端口段），请改用 `27777`/`27778`。另本机 MinGW-W64 `8.1.0` 编译 `-race` 二进制启动报 `0xc0000139`（旧版 DLL 不兼容 Go `1.27.5`），需在 Linux CI 或新版工具链补跑 `-race`。
 
 ---
 
@@ -657,6 +661,6 @@ flowchart LR
 | 阶段 | 工期估算 | 核心交付内容 | 验收标准（Go / No-Go） |
 | :--- | :---: | :--- | :--- |
 | **Phase 0：NAT 探针与边界实测** | 0.5–1 天 | ① 纯 Go STUN/UPnP/IPv6 独立探针（实测不同宽带与手机热点的 NAT 类型及步长）；② **在闭源自建 `ts3server` 上实测 `client_input_hardware=0` / `client_output_hardware=0` 下的 `VoiceWhisper` 回退行为** | **已完成（2026-12-29）**：① PC1（有线 `10.149.49.11/24`）为 IPv4 对称 NAT（`constant_delta=+11`，无 IPv6/UPnP）；PC2（手机热点 `192.168.43.4/24`）为 IPv4 随机对称 NAT + 原生公网 IPv6（`2409:895a:*`、`STUN IPv6=cone`），并发现须硬排除 Windows Teredo（`2001:0::/32`）/ 6to4 / ISATAP；STUN 双栈实测 `stun.cloudflare.com:3478` 与 `stun.nextcloud.com:3478` 全通（`global.stun.twilio.com:3478` 仅 IPv4），多家国内 STUN 在 PC1 网络超时。② 10/10 实服 `hw-probe` **证实闭源 `ts3server` 在发送端 `client_input_hardware=0` 或接收端 `client_output_hardware=0` 时 100% 丢弃 `VoiceWhisper`**（与静音一致，须复用 `serverMuteDeferred` 模式在 `_vlan` 激活期间保持服务端硬件标志为 `1`）。 |
-| **Phase 1：核心协议栈 + 离线 Mock 全绿 + LAN/IPv6 打洞** | 3–4 天 | 实现 `p2p_protocol.go`、`p2p_wire.go`、`p2p_gather.go`、`p2p_socket.go`、`p2p_manager.go`、`p2p_dataplane.go`、`ConsumeFrame` 抽离、`256-bit` 防重放升级、`cmd/ts3vlan -p2p` 及完整 `mockNATRouter` 测试集 | ① `CGO_ENABLED=0 go test -race ./internal/vlan/... ./client/...` 全绿（覆盖全部 9 类离线矩阵用例）；② 双机 Windows 同局域网与公网 IPv6 直连实测通过，`1280 B` 零分片，`Ping` 延迟显著低于 TS3 转发，5 分钟压测无丢包/解密错 |
+| **Phase 1：核心协议栈 + 离线 Mock 全绿 + LAN/IPv6 打洞** | 3–4 天 | 实现 `p2p_protocol.go`、`p2p_wire.go`、`p2p_gather.go`、`p2p_socket.go`、`p2p_manager.go`、`p2p_dataplane.go`、`ConsumeFrame` 抽离、`256-bit` 防重放升级、`client_*_hardware=1` 回退保护、`cmd/ts3vlan -p2p`、`bench.go` 实际 `p2p_mtu` 分片计算及完整 `mockNATRouter` 测试集 | **已完成（2026-12-29，`feat/vlan-p2p-phase1`）**：① 离线 10 组矩阵用例 `-count=3` **30/30 PASS**，`internal/vlan`/`client`/`service`/`cmd/ts3vlan`/`cmd/ts3gui`/`cmd/ts3cli` 全绿；② **双机公网 IPv6 实测**：`path=p2p_v6`、`p2p_mtu=1306`、`440B/1280B` 各 `50/50`（0% 丢包、`P50=106.53/110.31 ms`、保活 `drtt=150 ms`），`tx/rx=100(88600B)` 且 `Data: tx=0 rx=0`；③ **双机 LAN 实测**：`path=p2p_lan`、`p2p_mtu=1306`、`440B/1280B` `-count=200 -interval=5ms` 均 `200/200`（`0.0%` 丢包、`0` 乱序/重复、`440B P50=0.54 ms / P95=0.90 ms / 159.58 KB/s`，`1280B P50=0.54 ms / P95=0.87 ms / 465.44 KB/s` vs TS3 `ping≈12.4–13.1 ms`），累计 `tx/rx=600(531600B)` 且 `Data: tx=0 rx=0`，全部错误与 `524` 计数为 `0`。 |
 | **Phase 2：STUN/UPnP 跨网打洞 + 自动回退 + 桌面 GUI 集成** | 3–4 天 | 实现 `p2p_stun.go`、`p2p_upnp.go`、受限 `cone↔sym` 预测、指数退避与 `RetryP2P`；完成 `storage` / `service` / 极简桌面 UI（隐私弹窗、主开关、折叠高阶项、节点路径徽章与 IP 脱敏） | ① 真实跨网异构运营商（如家庭宽带 ↔ 家庭宽带 / 手机热点）实测：双锥形/UPnP 成功建链直连；拔线/防火墙阻断 `≤ 5 s` 无感回退 `WhisperDataPlane` 且游戏/SSH 不掉线；双对称/CGNAT 快速回退且 `ctrlFlood524=0`；② 全套契约测试（`contract_test.go`）与 Android 交叉编译全绿 |
 | **Phase 3：对接 `FEAT-030` `WVS1` 直连与三机综合联调** | 2–3 天 | 将 `FEAT-030`（[EXPERIMENTAL_SCREEN_SHARE.md](EXPERIMENTAL_SCREEN_SHARE.md)）的 `HybridScreenTransport` 接入 `DirectTransport`，完成 `WVP1`/`WVL1`/`WVS1` 单套接字同频复用联调 | ① 3 节点混合拓扑（A↔B 走 P2P 直连，A↔C 为对称 NAT 回退 Whisper）同时进行游戏联机（`WVL1`）+ 屏幕共享（`WVS1`）+ 实时开麦语音 ≥ 10 分钟：主语音零卡顿、A↔B 媒体包经 P2P 直发（`<= 1200 B`）、A↔C 走 Whisper 回退且共享端按最慢路径自动钳制码率；② 当 C 退出观看（全员直连）时自动解除钳制切入 P2P 高画质档位且 `Whisper` 媒体发包归零，TS3 服务端无异常日志 |

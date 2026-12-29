@@ -89,6 +89,9 @@ func startControlServer(addr, token string, node *vlanNode) (*http.Server, strin
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "access permissions") || strings.Contains(strings.ToLower(err.Error()), "forbidden") {
+			return nil, "", fmt.Errorf("%w (port may fall in a Windows Hyper-V/WSL2 excluded range; check `netsh interface ipv4 show excludedportrange protocol=tcp` or try -ctl 127.0.0.1:27777)", err)
+		}
 		return nil, "", err
 	}
 

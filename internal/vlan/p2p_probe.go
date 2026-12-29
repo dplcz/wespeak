@@ -110,8 +110,12 @@ func RunNATProbe(ctx context.Context, cfg NATProbeConfig) (*NATProbeReport, erro
 	})
 
 	if cfg.EnableSTUN && cfg.EnableIPv6STUN && len(localPubIPv6) > 0 && ctx.Err() == nil {
+		v6Servers := cfg.STUNServers
+		if len(v6Servers) == 0 || stringSlicesEqual(v6Servers, DefaultSTUNServers) {
+			v6Servers = DefaultIPv6STUNServers
+		}
 		report.STUNv6 = ProbeSTUNDetailed(ctx, STUNProbeOptions{
-			Servers:          cfg.STUNServers,
+			Servers:          v6Servers,
 			Network:          "ip6",
 			PerServerTimeout: cfg.STUNTimeout,
 			MaxServers:       cfg.MaxSTUNServersIPv6,
@@ -419,4 +423,16 @@ func writeSTUNSection(b *strings.Builder, title string, res STUNNATResult) {
 			fmt.Fprintf(b, "    - %-28s (%s) -> %s (%d ms)\n", s.Server, s.ResolvedIP, s.MappedAddr, s.RTTMs)
 		}
 	}
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

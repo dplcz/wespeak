@@ -43,6 +43,8 @@ type VLANConfig struct {
 	MTU                int
 	AllowFrag          bool
 	AllowJumbo         bool
+	P2P                bool
+	P2PAllowHostV4     *bool
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -71,6 +73,10 @@ type VLANPeerInfo struct {
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
 	Jumbo        bool              `json:"jumbo,omitempty"`
+	PathMode     string            `json:"pathMode,omitempty"`
+	P2PState     string            `json:"p2pState,omitempty"`
+	P2PMTU       int               `json:"p2pMtu,omitempty"`
+	DirectRTTMs  int64             `json:"directRttMs,omitempty"`
 	LastSeen     time.Time         `json:"lastSeen"`
 	RTTMs        float64           `json:"rttMs,omitempty"`
 	ProbeLossPct float64           `json:"probeLossPct,omitempty"`

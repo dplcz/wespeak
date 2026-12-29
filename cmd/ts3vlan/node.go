@@ -40,6 +40,8 @@ type commonNodeFlags struct {
 	mtu                    int
 	allowFrag              bool
 	jumbo                  bool
+	p2p                    bool
+	p2pNoHostV4            bool
 	globalPPS              float64
 	globalBPS              float64
 	yieldVoice             bool
@@ -61,6 +63,8 @@ func bindCommonNodeFlags(fs *flag.FlagSet, f *commonNodeFlags, defaultNick strin
 	fs.IntVar(&f.mtu, "mtu", vlan.FragMTU, "VLAN advertised MTU (440 unfragmented or 1280 fragmented)")
 	fs.BoolVar(&f.allowFrag, "allow-frag", true, "Allow WVL1 outer fragmentation (required for 1280B DataPing)")
 	fs.BoolVar(&f.jumbo, "jumbo", false, "EXPERIMENTAL: allow single-packet VoiceWhisper(NP=0) up to 1400B UDP (non-official; self-hosted servers only)")
+	fs.BoolVar(&f.p2p, "p2p", false, "EXPERIMENTAL: enable FEAT-031 P2P UDP direct paths (Phase 1: LAN/IPv6 + WVP1/PLPMTUD)")
+	fs.BoolVar(&f.p2pNoHostV4, "p2p-no-host-v4", false, "Debug/test: exclude LAN host_v4 candidates to force WAN/IPv6/Hairpin paths")
 	fs.Float64Var(&f.globalPPS, "pps", 60, "Global VLAN TX packet rate limit (packets/sec)")
 	fs.Float64Var(&f.globalBPS, "bps", 32*1024, "Global VLAN TX byte rate limit (bytes/sec)")
 	fs.BoolVar(&f.yieldVoice, "yield-voice", false, "Drop/defer VLAN TX while local microphone is transmitting")
@@ -219,6 +223,8 @@ func connectVLANNode(ctx context.Context, f commonNodeFlags, stderr io.Writer) (
 			MTU:               f.mtu,
 			AllowFrag:         f.allowFrag,
 			AllowJumbo:        f.jumbo,
+			P2P:               f.p2p,
+			P2PAllowHostV4:    client.Bool(!f.p2pNoHostV4),
 			GlobalPPS:         f.globalPPS,
 			GlobalBytesPerSec: f.globalBPS,
 			YieldToVoice:      f.yieldVoice,
@@ -360,8 +366,12 @@ func formatStatusSummary(st nodeStatusSnapshot) string {
 		st.VLAN.DroppedRateLimit, st.VLAN.DroppedVoiceYield)
 	fmt.Fprintf(&b, "Peers (%d):\n", len(st.VLAN.Peers))
 	for _, p := range st.VLAN.Peers {
-		fmt.Fprintf(&b, "  id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v jumbo=%v\n",
-			p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag, p.Jumbo)
+		p2pInfo := ""
+		if p.PathMode != "" || p.P2PState != "" {
+			p2pInfo = fmt.Sprintf(" path=%s p2p=%s p2p_mtu=%d drtt=%dms", p.PathMode, p.P2PState, p.P2PMTU, p.DirectRTTMs)
+		}
+		fmt.Fprintf(&b, "  id=%d vip=%s est=%v gk=%v epoch=%d mtu=%d frag=%v jumbo=%v%s\n",
+			p.ClientID, p.VIP, p.Established, p.HasGroupKey, p.Epoch, p.MTU, p.Frag, p.Jumbo, p2pInfo)
 	}
 	if len(st.Relay.Exposes) > 0 || len(st.Relay.Forwards) > 0 || st.Relay.StreamsOpen > 0 || st.Relay.DeniedCount > 0 {
 		fmt.Fprintf(&b, "Relay: streams=%d tcpTX=%dB tcpRX=%dB retrans=%d udpTX=%d udpRX=%d udpDrop=%d denied=%d\n",
