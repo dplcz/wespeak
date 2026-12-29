@@ -59,9 +59,36 @@ func TestParseProbeArgsValidationErrors(t *testing.T) {
 		t.Fatalf("help failed: %v", err)
 	}
 	if !strings.Contains(stdout.String(), "ts3vlan probe") ||
+		!strings.Contains(stdout.String(), "ts3vlan nat-probe") ||
+		!strings.Contains(stdout.String(), "ts3vlan hw-probe") ||
 		!strings.Contains(stdout.String(), "ts3vlan bench") ||
 		!strings.Contains(stdout.String(), "ts3vlan fwd") {
 		t.Fatalf("unexpected help output: %s", stdout.String())
+	}
+}
+
+func TestParsePhase0P2PProbeArgs(t *testing.T) {
+	var stderr bytes.Buffer
+	natOpts, err := parseNATProbeArgs([]string{"-no-stun", "-stun=127.0.0.1:3478,127.0.0.2:3478", "-max-stun-v4=2", "-show-ip"}, &stderr)
+	if err != nil {
+		t.Fatalf("parseNATProbeArgs: %v", err)
+	}
+	if natOpts.cfg.EnableSTUN || !natOpts.showIP || natOpts.cfg.MaxSTUNServersIPv4 != 2 || len(natOpts.cfg.STUNServers) != 2 {
+		t.Fatalf("unexpected natOpts: %+v", natOpts)
+	}
+	if _, err := parseNATProbeArgs([]string{"-max-stun-v4=99"}, &stderr); err == nil {
+		t.Fatal("expected max-stun-v4 validation error")
+	}
+
+	hwOpts, err := parseHWProbeArgs([]string{"-addr=127.0.0.1:9987", "-packets=10", "-skip-mute-ref"}, &stderr)
+	if err != nil {
+		t.Fatalf("parseHWProbeArgs: %v", err)
+	}
+	if hwOpts.addr != "127.0.0.1:9987" || hwOpts.cfg.PacketsPerCase != 10 || hwOpts.cfg.IncludeMuteBaseline {
+		t.Fatalf("unexpected hwOpts: %+v", hwOpts)
+	}
+	if _, err := parseHWProbeArgs([]string{}, &stderr); err == nil {
+		t.Fatal("expected missing addr error")
 	}
 }
 
