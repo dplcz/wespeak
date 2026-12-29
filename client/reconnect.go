@@ -37,6 +37,50 @@ func (c *Client) TriggerNetworkReconnect() {
 	go c.handleTransportLost(gen, protocol.ReasonLostConnection, "network changed", "", nil, errNetworkChanged)
 }
 
+// HandleNetworkChange attempts to migrate the active UDP session seamlessly
+// (preserving the existing CId and crypto session keys) when the OS network
+// route changes. Only if migration probes receive no valid server response
+// does it fall back to an immediate reconnect.
+func (c *Client) HandleNetworkChange() {
+	c.mu.Lock()
+	if c.closed || c.voluntaryDisc || !c.cfg.Reconnect.isEnabled() {
+		c.mu.Unlock()
+		return
+	}
+	if c.reconnecting {
+		select {
+		case c.reconnectNowCh <- struct{}{}:
+		default:
+		}
+		c.mu.Unlock()
+		return
+	}
+	if c.state != StateConnected || c.tr == nil || c.migrating {
+		c.mu.Unlock()
+		return
+	}
+	c.migrating = true
+	gen := c.sessionGen
+	tr := c.tr
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		defer func() {
+			c.mu.Lock()
+			c.migrating = false
+			c.mu.Unlock()
+		}()
+		probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := tr.MigrateSession(probeCtx); err == nil {
+			return
+		}
+		c.handleTransportLost(gen, protocol.ReasonLostConnection, "network changed", "", nil, errNetworkChanged)
+	}()
+}
+
 func (c *Client) shouldReconnect(reason protocol.Reason) bool {
 	if !c.cfg.Reconnect.isEnabled() {
 		return false

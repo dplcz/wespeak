@@ -127,6 +127,10 @@ type Config struct {
 	IsNonVoiceWhisper func(s2cPayload []byte) bool
 	// OnDisconnect is called if the connection closes due to timeout or server kick/error.
 	OnDisconnect func(err error)
+	// OnNetworkError is optionally called on fatal post-handshake UDP route/interface
+	// write errors so higher layers can attempt seamless socket migration before disconnecting.
+	// When nil, fatal write errors call OnDisconnect directly.
+	OnNetworkError func(err error)
 }
 
 // ServerInfo contains metadata received during handshake and initserver upon successful login.

@@ -66,6 +66,7 @@ func main() {
 		win         *mygo.Window
 		tray        *desktop.TrayController
 		shortcuts   *desktop.ShortcutController
+		netMon      *desktop.NetworkMonitor
 		quitting    bool
 		closingFlow bool
 		readyToExit bool
@@ -102,6 +103,9 @@ func main() {
 			saveWindowSize()
 			st.Shutdown()
 			bridge.Stop()
+			if netMon != nil {
+				netMon.Close()
+			}
 			if shortcuts != nil {
 				shortcuts.Close()
 			}
@@ -448,8 +452,10 @@ func main() {
 		}
 		shortcuts.Sync()
 
-		// Start service event bridge
+		// Start service event bridge and OS network-change monitor
 		bridge.Start()
+		netMon = desktop.NewNetworkMonitor(svcApp.ActiveEndpoints, svcApp.HandleNetworkChanged)
+		netMon.Start()
 	})
 
 	if err := mygo.App.Run(); err != nil {

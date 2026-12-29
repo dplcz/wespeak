@@ -27,6 +27,9 @@ var ErrConnectionClosed = errors.New("ts3: connection closed")
 // ErrKeepaliveTimeout is returned when no valid packets arrive from the server within KeepaliveTimeout.
 var ErrKeepaliveTimeout = errors.New("ts3: server keepalive timeout")
 
+// ErrMigrationFailed is returned when MigrateSession receives no valid server response after probing.
+var ErrMigrationFailed = errors.New("ts3: session migration probe timed out")
+
 type ackGenTracker struct {
 	initialized bool
 	lastPId     uint16
@@ -104,12 +107,15 @@ func newCommandStream(startAt uint16, initialized bool) *commandStream {
 // Client is a low-level TeamSpeak 3 UDP protocol client handling handshake,
 // encryption, fragmentation, selective-repeat ARQ, Ping/Pong, and commands.
 type Client struct {
-	cfg        Config
-	conn       *net.UDPConn
-	remoteIP   string
-	identity   *crypto.Identity
-	session    *crypto.Session
-	serverInfo ServerInfo
+	cfg            Config
+	conn           *net.UDPConn
+	sockGen        uint64
+	remoteAddrPort netip.AddrPort
+	localIP        netip.Addr
+	remoteIP       string
+	identity       *crypto.Identity
+	session        *crypto.Session
+	serverInfo     ServerInfo
 
 	mu          sync.Mutex
 	clientID    uint16
@@ -124,10 +130,12 @@ type Client struct {
 	whisperInGen ackGenTracker
 	pingFlags          uint8
 	connected          bool
+	disconnecting      bool
 	closed             bool
 	disconnectNotified bool
 	lastAckTime        time.Time
 	lastServerPacketAt time.Time
+	serverPacketSeq    uint64
 
 	// return_code request/response waiters
 	rcSeq      atomic.Uint64
@@ -202,11 +210,12 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 
 	var lastErr error
 	for i, cand := range candidates {
-		udpConn, err := net.DialUDP("udp", nil, cand.udpAddr)
+		remoteAddrPort := normalizeAddrPort(cand.udpAddr.AddrPort())
+		udpConn, err := openUnconnectedUDP(remoteAddrPort)
 		if err != nil {
-			lastErr = fmt.Errorf("ts3: dial UDP %s: %w", cand.udpAddr, err)
+			lastErr = fmt.Errorf("ts3: listen UDP for %s: %w", cand.udpAddr, err)
 			if i < len(candidates)-1 {
-				cfg.Logger.Printf("[dns] dial %s (%s) failed: %v; trying next candidate", cand.target, cand.udpAddr, err)
+				cfg.Logger.Printf("[dns] open UDP socket for %s (%s) failed: %v; trying next candidate", cand.target, cand.udpAddr, err)
 			}
 			continue
 		}
@@ -214,6 +223,8 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		c := &Client{
 			cfg:                cfg,
 			conn:               udpConn,
+			remoteAddrPort:     remoteAddrPort,
+			localIP:            probeRouteLocalIP(remoteAddrPort),
 			remoteIP:           cand.udpAddr.IP.String(),
 			identity:           id,
 			session:            crypto.NewSession(),
@@ -270,9 +281,47 @@ func (c *Client) ServerInfo() ServerInfo {
 	return c.serverInfo
 }
 
-// RemoteIP returns the connected UDP peer, including any IPv6 interface zone.
+// LocalIP returns the local UDP source IP used to reach the server at dial time
+// or after the last successful socket migration, or an invalid Addr if unavailable.
+func (c *Client) LocalIP() netip.Addr {
+	c.mu.Lock()
+	ip := c.localIP
+	conn := c.conn
+	c.mu.Unlock()
+	if ip.IsValid() && !ip.IsUnspecified() {
+		return ip
+	}
+	if conn == nil {
+		return netip.Addr{}
+	}
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || addr == nil {
+		return netip.Addr{}
+	}
+	ip = addr.AddrPort().Addr().Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() {
+		return netip.Addr{}
+	}
+	return ip
+}
+
+// RemoteIP returns the UDP server peer IP, including any IPv6 interface zone.
 func (c *Client) RemoteIP() netip.Addr {
-	return c.conn.RemoteAddr().(*net.UDPAddr).AddrPort().Addr()
+	c.mu.Lock()
+	ap := c.remoteAddrPort
+	conn := c.conn
+	c.mu.Unlock()
+	if ap.IsValid() {
+		return ap.Addr()
+	}
+	if conn == nil {
+		return netip.Addr{}
+	}
+	addr, ok := conn.RemoteAddr().(*net.UDPAddr)
+	if !ok || addr == nil {
+		return netip.Addr{}
+	}
+	return addr.AddrPort().Addr().Unmap()
 }
 
 // Done closes when this particular transport shuts down, including on reconnect.
@@ -487,6 +536,7 @@ func (c *Client) disconnect(reasonMsg string, ackTimeout, sendFailSleep time.Dur
 	c.mu.Lock()
 	alreadyClosed := c.closed
 	wasConnected := c.connected
+	c.disconnecting = true
 	c.mu.Unlock()
 
 	if !alreadyClosed && wasConnected {
@@ -549,11 +599,15 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
+	conn := c.conn
 	c.mu.Unlock()
 
 	c.failAllWaiters()
 	close(c.stopCh)
-	err := c.conn.Close()
+	var err error
+	if conn != nil {
+		err = conn.Close()
+	}
 	c.wg.Wait()
 	return err
 }
@@ -686,50 +740,88 @@ func (c *Client) sendVoicePayloadWithLimit(pType packet.PacketType, flags uint8,
 	return pID, nil
 }
 
-func (c *Client) writeVoiceRaw(wire []byte, countAsData bool) error {
-	_, err := c.conn.Write(wire)
-	if err == nil {
-		now := time.Now()
-		n := uint64(len(wire))
-		c.statsMu.Lock()
-		if countAsData {
-			c.packetsSentData++
-			c.bytesSentData += n
-		} else {
-			c.packetsSentSpeech++
-			c.bytesSentSpeech += n
-			c.txRing.add(now, n, 0, 0)
-		}
-		c.statsMu.Unlock()
+func (c *Client) writeToRemote(wire []byte) error {
+	c.mu.Lock()
+	conn := c.conn
+	dst := c.remoteAddrPort
+	c.mu.Unlock()
+	if conn == nil {
+		return ErrConnectionClosed
 	}
+	if !dst.IsValid() {
+		_, err := conn.Write(wire)
+		return err
+	}
+	_, err := conn.WriteToUDPAddrPort(wire, dst)
 	return err
+}
+
+func (c *Client) writeVoiceRaw(wire []byte, countAsData bool) error {
+	err := c.writeToRemote(wire)
+	if err != nil {
+		c.reportWriteError(err)
+		return err
+	}
+	now := time.Now()
+	n := uint64(len(wire))
+	c.statsMu.Lock()
+	if countAsData {
+		c.packetsSentData++
+		c.bytesSentData += n
+	} else {
+		c.packetsSentSpeech++
+		c.bytesSentSpeech += n
+		c.txRing.add(now, n, 0, 0)
+	}
+	c.statsMu.Unlock()
+	return nil
 }
 
 // writeInitRaw transmits a pre-session TypeInit handshake datagram without counting it
 // toward post-session control packet statistics reported via setconnectioninfo.
 func (c *Client) writeInitRaw(wire []byte) error {
-	_, err := c.conn.Write(wire)
-	return err
+	return c.writeToRemote(wire)
 }
 
 func (c *Client) writeRaw(wire []byte, isKeepalive bool) error {
-	_, err := c.conn.Write(wire)
-	if err == nil {
-		now := time.Now()
-		n := uint64(len(wire))
-		c.statsMu.Lock()
-		if isKeepalive {
-			c.packetsSentKeep++
-			c.bytesSentKeep += n
-			c.txRing.add(now, 0, 0, n)
-		} else {
-			c.packetsSentCtrl++
-			c.bytesSentCtrl += n
-			c.txRing.add(now, 0, n, 0)
-		}
-		c.statsMu.Unlock()
+	err := c.writeToRemote(wire)
+	if err != nil {
+		c.reportWriteError(err)
+		return err
 	}
-	return err
+	now := time.Now()
+	n := uint64(len(wire))
+	c.statsMu.Lock()
+	if isKeepalive {
+		c.packetsSentKeep++
+		c.bytesSentKeep += n
+		c.txRing.add(now, 0, 0, n)
+	} else {
+		c.packetsSentCtrl++
+		c.bytesSentCtrl += n
+		c.txRing.add(now, 0, n, 0)
+	}
+	c.statsMu.Unlock()
+	return nil
+}
+
+func (c *Client) reportWriteError(err error) {
+	if !isFatalWriteError(err) {
+		return
+	}
+	c.mu.Lock()
+	shouldNotify := c.connected && !c.disconnecting && !c.closed && !c.disconnectNotified
+	onNetErr := c.cfg.OnNetworkError
+	c.mu.Unlock()
+	if !shouldNotify {
+		return
+	}
+	if onNetErr != nil {
+		onNetErr(err)
+		return
+	}
+	c.cfg.Logger.Printf("[tx] UDP write error: %v", err)
+	c.notifyDisconnect(fmt.Errorf("ts3: UDP write error: %w", err))
 }
 
 func (c *Client) sendCommandRaw(pType packet.PacketType, payload []byte, useFake bool) error {
@@ -912,6 +1004,7 @@ func (c *Client) notifyDisconnect(err error) {
 func (c *Client) markServerActivity() {
 	c.mu.Lock()
 	c.lastServerPacketAt = time.Now()
+	c.serverPacketSeq++
 	c.mu.Unlock()
 }
 
@@ -922,16 +1015,50 @@ func (c *Client) readLoop() {
 	var pkt packet.S2CPacket
 
 	for {
-		n, err := c.conn.Read(buf[:])
+		c.mu.Lock()
+		conn := c.conn
+		sockGen := c.sockGen
+		expectedPeer := c.remoteAddrPort
+		c.mu.Unlock()
+		if conn == nil {
+			return
+		}
+
+		n, from, err := conn.ReadFromUDPAddrPort(buf[:])
 		if err != nil {
 			c.mu.Lock()
 			closed := c.closed
+			swapped := c.sockGen != sockGen
+			onNetErr := c.cfg.OnNetworkError
+			connected := c.connected && !c.disconnecting
 			c.mu.Unlock()
-			if !closed {
-				c.cfg.Logger.Printf("[rx] UDP read error: %v", err)
-				c.notifyDisconnect(err)
+			if closed {
+				return
 			}
+			if swapped {
+				// Socket was intentionally rebound during session migration; continue on new conn.
+				continue
+			}
+			if connected && onNetErr != nil && isFatalWriteError(err) {
+				onNetErr(err)
+				timer := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-c.stopCh:
+					timer.Stop()
+					return
+				case <-timer.C:
+					continue
+				}
+			}
+			c.cfg.Logger.Printf("[rx] UDP read error: %v", err)
+			c.notifyDisconnect(err)
 			return
+		}
+		if expectedPeer.IsValid() && !sameUDPPeer(from, expectedPeer) {
+			if c.cfg.DebugPackets {
+				c.cfg.Logger.Printf("[rx] ignoring packet from unexpected peer %s (want %s)", from, expectedPeer)
+			}
+			continue
 		}
 
 		if err := packet.ParseS2CTo(&pkt, buf[:n]); err != nil {
@@ -1010,6 +1137,7 @@ func (c *Client) handlePostHandshakePacketTo(pkt *packet.S2CPacket, ptDst []byte
 		c.mu.Lock()
 		tracker.observe(pkt.PId, usedGen)
 		c.lastServerPacketAt = now
+		c.serverPacketSeq++
 		cb := c.cfg.OnVoice
 		nonVoiceFn := c.cfg.IsNonVoiceWhisper
 		c.mu.Unlock()
@@ -1132,6 +1260,7 @@ func (c *Client) handlePostHandshakePacketTo(pkt *packet.S2CPacket, ptDst []byte
 		now := time.Now()
 		c.lastAckTime = now
 		c.lastServerPacketAt = now
+		c.serverPacketSeq++
 		c.mu.Unlock()
 		if c.cfg.DebugPackets {
 			c.cfg.Logger.Printf("[rx] %s confirmed %s pid=%d", pkt.Type, targetType, ackedPId)
@@ -1392,6 +1521,7 @@ func (c *Client) dispatchCommand(raw string, isLow bool) {
 		wasConnected := c.connected
 		c.connected = true
 		c.lastServerPacketAt = time.Now()
+		c.serverPacketSeq++
 		c.mu.Unlock()
 
 		// Deliver initserver to OnCommand BEFORE unblocking Dial so downstream Book state

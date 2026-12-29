@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -310,6 +311,31 @@ func (a *App) QuickDisconnect(reason string) error {
 		}
 	}
 	return mapError(firstErr)
+}
+
+// ActiveEndpoints returns the active session's bound local UDP IP and remote server IP.
+// Returns ok=false when there is no active connected session.
+func (a *App) ActiveEndpoints() (local, remote netip.Addr, ok bool) {
+	a.sessMu.RLock()
+	sess := a.session
+	a.sessMu.RUnlock()
+	if sess == nil {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	return sess.cli.ActiveEndpoints()
+}
+
+// HandleNetworkChanged attempts to migrate the active session's UDP socket
+// seamlessly across a network switch, falling back to immediate reconnect
+// only if the server does not respond to migration probes.
+func (a *App) HandleNetworkChanged() {
+	a.sessMu.RLock()
+	sess := a.session
+	a.sessMu.RUnlock()
+	if sess == nil {
+		return
+	}
+	sess.cli.HandleNetworkChange()
 }
 
 // NotifyNetworkChanged triggers immediate reconnection for the active session
