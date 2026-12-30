@@ -3,7 +3,7 @@
 > **关联追踪**：`FEAT-031`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
 > **前置基础**：`FEAT-029` 实验性频道虚拟局域网（见 [EXPERIMENTAL_CHANNEL_VLAN.md](EXPERIMENTAL_CHANNEL_VLAN.md)）  
 > **协同特性**：`FEAT-030` `_vlan` 频道屏幕共享（见 [EXPERIMENTAL_SCREEN_SHARE.md](EXPERIMENTAL_SCREEN_SHARE.md)）  
-> **状态**：Phase 0 & Phase 1 已完成（`feat/vlan-p2p-phase0`、`feat/vlan-p2p-phase1`）；Phase 2–3 待实现  
+> **状态**：Phase 0–2B 已完成并随 [PR #42](https://github.com/dplcz/wespeak/pull/42) 合入 `main`（CI [52691755233](https://github.com/dplcz/wespeak/actions/runs/52691755233) 7/7 通过）；异网 `cone↔cone` / 真 sequential `cone↔sym` / 公网 UPnP 待补测，Phase 3 待 `FEAT-030` 落地后联调  
 > **适用范围**：**桌面/CLI 平台（排除 Android / iOS，优先打通 Windows 桌面端）** · **仅在 `_vlan` 频道生效** · **零独立中继服务器（无 TURN）** · **默认关闭**
 
 > [!WARNING]
