@@ -179,10 +179,10 @@ jobs:
           cache: true
 
       - name: Run go vet (non-GUI packages)
-        run: go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/ts3login/... ./cmd/tsgen/...
+        run: go vet ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./internal/vlan/... ./internal/screenshare/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/ts3login/... ./cmd/tsgen/...
 
       - name: Run offline core tests (non-GUI packages)
-        run: go test -count=1 ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
+        run: go test -count=1 ./internal/command/... ./internal/crypto/... ./internal/packet/... ./internal/quicklz/... ./internal/ts3mock/... ./internal/vlan/... ./internal/screenshare/... ./protocol/... ./transport/... ./book/... ./storage/... ./voice/... ./client/... ./service/... ./cmd/ts3cli/... ./cmd/tsgen/...
 
       - name: Check production audio dependencies and offline backends
         shell: bash
@@ -226,6 +226,9 @@ jobs:
 
       - name: Check device startup, cancellation and sound caching for data races
         run: CGO_ENABLED=1 go test -race -count=3 -run 'PendingMicTest|PendingCapture|InputSwitchWhileStartingPlayback|CachedCueDoesNotWaitForAnotherLoad|NamedCuesLoadOnlyOnCacheMiss|TestEchoConcurrentReset|TestEngineEcho' ./service ./voice ./voice/pipeline
+
+      - name: Check VLAN, P2P, screen share and client for data races
+        run: CGO_ENABLED=1 go test -race -count=1 -timeout=5m ./internal/vlan/... ./internal/screenshare/... ./client/...
 
   linux-desktop:
     name: Desktop, PipeWire, X11 and BlueZ (Linux)
