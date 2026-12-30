@@ -149,4 +149,56 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 		}
 	}
 	assertCleanReactiveTest(t, activePop)
+
+	// 4. P2P all direct -> strip shows "直连", popover shows "局域网直连" / "直连" and hides retry button.
+	st.VLAN.Status.P2PEnabled = true
+	st.VLAN.Status.Peers = []service.VLANPeerDTO{
+		{ClientID: 2, UID: "peer2", VIP: "10.244.5.34", Established: true, Epoch: 3, PathMode: "p2p_lan", P2PState: "established", DirectRTTMs: 1, RTTMs: 24, LastSeen: time.Now()},
+		{ClientID: 3, UID: "peer3", VIP: "10.244.5.35", Established: true, Epoch: 3, PathMode: "p2p_v6", P2PState: "established", DirectRTTMs: 18, RTTMs: 55, LastSeen: time.Now()},
+	}
+	st.Bump()
+	directStrip := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer directStrip.Close()
+	directStrip.Frame()
+	if !directStrip.HasText("直连") || directStrip.HasText("混合转发") {
+		t.Fatalf("expected strip summary 直连 when all established peers are direct, texts=%v", directStrip.Texts())
+	}
+	directPop := ui.NewTester(func() { VLANStatusPopoverContent(st) }, 400, 600)
+	defer directPop.Close()
+	directPop.Frame()
+	for _, want := range []string{"局域网直连", "直连", "1 ms", "18 ms"} {
+		if !directPop.HasText(want) {
+			t.Fatalf("expected direct popover text %q, texts=%v", want, directPop.Texts())
+		}
+	}
+	if directPop.HasText("重新尝试直连") {
+		t.Fatalf("did not expect retry button when all peers are direct, texts=%v", directPop.Texts())
+	}
+	assertCleanReactiveTest(t, directPop)
+
+	// 5. P2P mixed topology (direct + punching + fallback) -> strip shows "混合转发", popover shows badges & retry button.
+	st.VLAN.Status.Peers = []service.VLANPeerDTO{
+		{ClientID: 2, UID: "peer2", VIP: "10.244.5.34", Established: true, Epoch: 3, PathMode: "p2p_lan", P2PState: "established", DirectRTTMs: 1, LastSeen: time.Now()},
+		{ClientID: 3, UID: "peer3", VIP: "10.244.5.35", Established: true, Epoch: 3, PathMode: "whisper", P2PState: "punching", RTTMs: 42, LastSeen: time.Now()},
+		{ClientID: 4, UID: "peer4", VIP: "10.244.5.36", Established: true, Epoch: 3, PathMode: "whisper", P2PState: "fallback", BackoffLocked: true, FallbackReason: "dual_sym_no_bypass", RTTMs: 65, LastSeen: time.Now()},
+	}
+	st.Bump()
+	mixedStrip := ui.NewTester(func() { ChatStage(st) }, 1200, 760)
+	defer mixedStrip.Close()
+	mixedStrip.Frame()
+	if !mixedStrip.HasText("混合转发") {
+		t.Fatalf("expected strip summary 混合转发 for mixed peers, texts=%v", mixedStrip.Texts())
+	}
+	mixedPop := ui.NewTester(func() { VLANStatusPopoverContent(st) }, 400, 600)
+	defer mixedPop.Close()
+	mixedPop.Frame()
+	for _, want := range []string{"局域网直连", "连接尝试中", "兼容转发", "重新尝试直连"} {
+		if !mixedPop.HasText(want) {
+			t.Fatalf("expected mixed popover text %q, texts=%v", want, mixedPop.Texts())
+		}
+	}
+	if mixedPop.HasText("dual_sym_no_bypass") {
+		t.Fatalf("must not leak raw fallbackReason into UI, texts=%v", mixedPop.Texts())
+	}
+	assertCleanReactiveTest(t, mixedPop)
 }

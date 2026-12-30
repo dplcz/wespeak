@@ -42,6 +42,69 @@ func vlanQualityMeta(p *theme.Palette, status service.VLANStatusResp) (label str
 	}
 }
 
+func isDirectPathMode(mode string) bool {
+	return mode == "p2p_lan" || mode == "p2p_v6" || mode == "p2p_udp"
+}
+
+func vlanPeerPathMeta(p *theme.Palette, status service.VLANStatusResp, peer service.VLANPeerDTO) (label string, fg s.Color, bg s.Color, show bool) {
+	switch peer.PathMode {
+	case "p2p_lan":
+		return "局域网直连", p.Talking, p.TalkingSoft, true
+	case "p2p_v6", "p2p_udp":
+		return "直连", p.Talking, p.TalkingSoft, true
+	}
+	if !status.P2PEnabled {
+		return "", p.TextMuted, p.Elevated, false
+	}
+	switch peer.P2PState {
+	case "gathering", "signaling", "ready_wait", "punching", "verifying", "rebinding":
+		return "连接尝试中", p.Accent, p.AccentSoft, true
+	default:
+		return "兼容转发", p.Away, p.AwaySoft, true
+	}
+}
+
+func vlanP2PStripSummary(p *theme.Palette, status service.VLANStatusResp) (label string, fg s.Color, bg s.Color, show bool) {
+	if !status.P2PEnabled {
+		return "", p.TextMuted, p.Elevated, false
+	}
+	var established, direct int
+	for _, peer := range status.Peers {
+		if !peer.Established {
+			continue
+		}
+		established++
+		if isDirectPathMode(peer.PathMode) {
+			direct++
+		}
+	}
+	if established == 0 || direct == 0 {
+		return "", p.TextMuted, p.Elevated, false
+	}
+	if direct == established {
+		return "直连", p.Talking, p.TalkingSoft, true
+	}
+	return "混合转发", p.Accent, p.AccentSoft, true
+}
+
+func hasFallbackP2PPeer(status service.VLANStatusResp) bool {
+	if !status.P2PEnabled {
+		return false
+	}
+	for _, peer := range status.Peers {
+		if !peer.Established || isDirectPathMode(peer.PathMode) {
+			continue
+		}
+		switch peer.P2PState {
+		case "gathering", "signaling", "ready_wait", "punching", "verifying", "rebinding":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 func formatVLANRTT(ms float64) string {
 	if ms <= 0 {
 		return "--"
@@ -358,6 +421,50 @@ func VLANChannelStrip(st *store.AppStore, p *theme.Palette) {
 						s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary })),
 						s.SingleLine(true),
 					)
+					ui.Show(func() bool {
+						st.Revision.Get()
+						_, _, _, show := vlanP2PStripSummary(st.PaletteTokens(), st.VLAN.Status)
+						return show
+					}, func() {
+						ui.Row().Style(
+							s.Gap(4),
+							s.Align(s.Center),
+							s.Padding(1, 6),
+							s.Radius(999),
+							s.Background(func() s.Color {
+								st.Revision.Get()
+								_, _, bg, _ := vlanP2PStripSummary(st.PaletteTokens(), st.VLAN.Status)
+								return bg
+							}),
+							s.NoShrink(true),
+						).Children(func() {
+							ui.Box().Style(
+								s.Width(5),
+								s.Height(5),
+								s.Radius(3),
+								s.Background(func() s.Color {
+									st.Revision.Get()
+									_, col, _, _ := vlanP2PStripSummary(st.PaletteTokens(), st.VLAN.Status)
+									return col
+								}),
+								s.NoShrink(true),
+							)
+							ui.Text(func() string {
+								st.Revision.Get()
+								lbl, _, _, _ := vlanP2PStripSummary(st.PaletteTokens(), st.VLAN.Status)
+								return lbl
+							}).Style(
+								s.FontSize(11),
+								s.FontWeight(500),
+								s.TextColor(func() s.Color {
+									st.Revision.Get()
+									_, col, _, _ := vlanP2PStripSummary(st.PaletteTokens(), st.VLAN.Status)
+									return col
+								}),
+								s.SingleLine(true),
+							)
+						})
+					})
 					ui.Text(func() string {
 						st.Revision.Get()
 						return fmt.Sprintf("丢包 %.1f%%", st.VLAN.Status.ProbeLossPct)
@@ -736,9 +843,40 @@ func VLANStatusPopoverContent(st *store.AppStore) {
 										s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.Away })),
 									)
 								})
+								ui.Show(func() bool {
+									st.Revision.Get()
+									_, _, _, show := vlanPeerPathMeta(st.PaletteTokens(), st.VLAN.Status, curPeer())
+									return show
+								}, func() {
+									ui.Text(func() string {
+										st.Revision.Get()
+										lbl, _, _, _ := vlanPeerPathMeta(st.PaletteTokens(), st.VLAN.Status, curPeer())
+										return lbl
+									}).Style(
+										s.FontSize(10.5),
+										s.FontWeight(500),
+										s.TextColor(func() s.Color {
+											st.Revision.Get()
+											_, fg, _, _ := vlanPeerPathMeta(st.PaletteTokens(), st.VLAN.Status, curPeer())
+											return fg
+										}),
+										s.Padding(1, 6),
+										s.Radius(999),
+										s.Background(func() s.Color {
+											st.Revision.Get()
+											_, _, bg, _ := vlanPeerPathMeta(st.PaletteTokens(), st.VLAN.Status, curPeer())
+											return bg
+										}),
+										s.SingleLine(true),
+									)
+								})
 								ui.Text(func() string {
 									st.Revision.Get()
-									return formatVLANRTT(curPeer().RTTMs)
+									cur := curPeer()
+									if isDirectPathMode(cur.PathMode) && cur.DirectRTTMs > 0 {
+										return formatVLANRTT(float64(cur.DirectRTTMs))
+									}
+									return formatVLANRTT(cur.RTTMs)
 								}).Style(
 									s.FontSize(11.5),
 									s.FontFeatures("tnum"),
@@ -801,7 +939,19 @@ func VLANStatusPopoverContent(st *store.AppStore) {
 					})
 				})
 
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Show(func() bool {
+						st.Revision.Get()
+						return hasFallbackP2PPeer(st.VLAN.Status)
+					}, func() {
+						ui.Button("重新尝试直连").Style(s.Height(28)).Disabled(func() bool {
+							st.Revision.Get()
+							return st.VLAN.Busy
+						}).OnClick(func() {
+							st.RetryVLANP2P(0)
+							st.Bump()
+						})
+					})
 					ui.Button("轮换密钥").Style(s.Height(28)).Disabled(func() bool {
 						st.Revision.Get()
 						return st.VLAN.Busy

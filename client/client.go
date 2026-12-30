@@ -103,7 +103,8 @@ type Client struct {
 	ops               opsCollector
 	pendingOffline    *offlineRead                                // protected by mu
 	rawWhisperHandler func(pkt transport.IncomingVoicePacket) bool // protected by mu
-	vlan              vlanState                                   // protected by mu; zero-sized stub on mobile
+	pluginGate        pluginCmdGate
+	vlan              vlanState // protected by mu; zero-sized stub on mobile
 
 	stopCh         chan struct{}
 	reconnectNowCh chan struct{}

@@ -36,6 +36,9 @@ type VLANUIState struct {
 	WintunInfo          service.VLANInspectWintunResp
 	WintunInspected     bool
 	RiskDialogOpen      bool
+	P2PAdvancedOpen     bool
+	P2PRiskDialogOpen   bool
+	P2PCustomSTUNInput  string
 	Notice              string
 	LastError           string
 }
@@ -63,6 +66,7 @@ func (s *AppStore) applyVLANConfig(cfg service.VLANConfigResp) {
 	s.VLAN.WintunPathInput = cfg.WintunPath
 	s.VLAN.WintunSHA256Input = cfg.WintunSHA256
 	s.VLAN.AllowUnsignedWintun = cfg.AllowUnsignedWintun
+	s.VLAN.P2PCustomSTUNInput = cfg.P2PCustomSTUNServers
 }
 
 func (s *AppStore) activeSessionID() string {
@@ -205,6 +209,119 @@ func (s *AppStore) ConfirmVLANRisk() {
 // CancelVLANRisk closes the risk confirmation modal without enabling VLAN.
 func (s *AppStore) CancelVLANRisk() {
 	s.VLAN.RiskDialogOpen = false
+}
+
+// SetVLANP2PEnabled toggles the opt-in direct connection switch.
+// First enable requires explicit acknowledgement of the privacy risk modal.
+func (s *AppStore) SetVLANP2PEnabled(on bool) {
+	if on && !s.VLAN.Config.P2PAcceptedPrivacyRisk {
+		s.VLAN.P2PRiskDialogOpen = true
+		return
+	}
+	note := "已关闭点对点直连，将始终使用兼容转发。"
+	if on {
+		note = "已开启点对点直连（仅限信任的好友频道）。"
+	}
+	if s.VLAN.Status.Enabled {
+		if on {
+			note = "已开启点对点直连，将在下次进入 _vlan 频道或重开开关后生效。"
+		} else {
+			note = "已关闭点对点直连，将在下次进入 _vlan 频道或重开开关后生效。"
+		}
+	}
+	s.updateVLANConfig(func(req *service.VLANUpdateConfigReq) {
+		req.P2PEnabled = on
+	}, note)
+}
+
+// ConfirmVLANP2PRisk persists privacy-risk acceptance and turns on P2P direct connection.
+func (s *AppStore) ConfirmVLANP2PRisk() {
+	s.VLAN.P2PRiskDialogOpen = false
+	note := "已开启点对点直连（仅限信任的好友频道）。"
+	if s.VLAN.Status.Enabled {
+		note = "已开启点对点直连，将在下次进入 _vlan 频道或重开开关后生效。"
+	}
+	s.updateVLANConfig(func(req *service.VLANUpdateConfigReq) {
+		req.P2PAcceptedPrivacyRisk = true
+		req.P2PEnabled = true
+	}, note)
+}
+
+// CancelVLANP2PRisk closes the P2P privacy risk modal without enabling direct connection.
+func (s *AppStore) CancelVLANP2PRisk() {
+	s.VLAN.P2PRiskDialogOpen = false
+}
+
+// SetVLANP2PEnableSTUN toggles whether external public-address discovery servers may be queried.
+func (s *AppStore) SetVLANP2PEnableSTUN(on bool) {
+	note := "已关闭公网地址探测服务，将仅尝试局域网与 IPv6 直连。"
+	if on {
+		note = "已允许使用公网地址探测服务。"
+	}
+	if s.VLAN.Status.Enabled {
+		note += "下次进入 _vlan 频道或重开开关后生效。"
+	}
+	val := on
+	s.updateVLANConfig(func(req *service.VLANUpdateConfigReq) {
+		req.P2PEnableSTUN = &val
+	}, note)
+}
+
+// SetVLANP2PEnableUPnP toggles automatic router port mapping for direct connections.
+func (s *AppStore) SetVLANP2PEnableUPnP(on bool) {
+	note := "已关闭路由器自动端口映射。"
+	if on {
+		note = "已允许路由器自动端口映射。"
+	}
+	if s.VLAN.Status.Enabled {
+		note += "下次进入 _vlan 频道或重开开关后生效。"
+	}
+	val := on
+	s.updateVLANConfig(func(req *service.VLANUpdateConfigReq) {
+		req.P2PEnableUPnP = &val
+	}, note)
+}
+
+// SaveVLANP2PCustomSTUN persists optional comma-separated host:port discovery server overrides.
+func (s *AppStore) SaveVLANP2PCustomSTUN(raw string) {
+	s.VLAN.P2PCustomSTUNInput = strings.TrimSpace(raw)
+	note := "已清空自定义探测服务器地址，恢复内置默认。"
+	if s.VLAN.P2PCustomSTUNInput != "" {
+		note = "已保存自定义探测服务器地址。"
+	}
+	if s.VLAN.Status.Enabled {
+		note += "下次进入 _vlan 频道或重开开关后生效。"
+	}
+	s.updateVLANConfig(func(req *service.VLANUpdateConfigReq) {
+		req.P2PCustomSTUNServers = s.VLAN.P2PCustomSTUNInput
+	}, note)
+}
+
+// RetryVLANP2P clears direct-connection backoff and retries clientID (or all peers if 0).
+func (s *AppStore) RetryVLANP2P(clientID uint16) {
+	if s == nil || s.App == nil || s.App.VLAN == nil || s.VLAN.Busy {
+		return
+	}
+	s.VLAN.Busy = true
+	s.VLAN.LastError = ""
+	sessID := s.activeSessionID()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		st, err := s.App.VLAN.RetryP2P(ctx, service.VLANRetryP2PReq{
+			SessionID: sessID,
+			ClientID:  clientID,
+		})
+		s.DispatchUI(func() {
+			s.VLAN.Busy = false
+			if err != nil {
+				s.VLAN.LastError = formatVLANUIError(err)
+				return
+			}
+			s.VLAN.Status = st
+			s.VLAN.Notice = st.Notice
+		})
+	}()
 }
 
 // RekeyVLAN rotates the active VLAN session keys.
@@ -404,6 +521,15 @@ func (s *AppStore) updateVLANConfig(mutate func(*service.VLANUpdateConfigReq), n
 		WintunPath:              s.VLAN.Config.WintunPath,
 		WintunSHA256:            s.VLAN.Config.WintunSHA256,
 		AllowUnsignedWintun:     s.VLAN.Config.AllowUnsignedWintun,
+		P2PAcceptedPrivacyRisk:  s.VLAN.Config.P2PAcceptedPrivacyRisk,
+		P2PEnabled:              s.VLAN.Config.P2PEnabled,
+		P2PCustomSTUNServers:    s.VLAN.Config.P2PCustomSTUNServers,
+	}
+	if s.VLAN.Config.FixedMTU != 0 {
+		enableSTUN := s.VLAN.Config.P2PEnableSTUN
+		enableUPnP := s.VLAN.Config.P2PEnableUPnP
+		req.P2PEnableSTUN = &enableSTUN
+		req.P2PEnableUPnP = &enableUPnP
 	}
 	mutate(&req)
 	go func() {

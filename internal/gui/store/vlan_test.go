@@ -185,3 +185,62 @@ func TestStartVLANTUNRelaunchesElevatedWhenNotAdmin(t *testing.T) {
 		t.Fatal("expected unsupported platform error when RelaunchElevated is nil")
 	}
 }
+
+func TestVLANP2PPrivacyRiskAndAdvancedOptions(t *testing.T) {
+	st := newTestStoreForVLAN(t)
+	waitIdle := func() {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for st.VLAN.Busy && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Updating another flag before config is loaded must preserve default true probe flags.
+	st.SetVLANAllowJumbo(true)
+	waitIdle()
+	if !st.VLAN.Config.P2PEnableSTUN || !st.VLAN.Config.P2PEnableUPnP {
+		t.Fatalf("expected default true P2P probe flags preserved, got %+v", st.VLAN.Config)
+	}
+
+	// First enable opens dedicated P2P privacy risk dialog.
+	st.SetVLANP2PEnabled(true)
+	if !st.VLAN.P2PRiskDialogOpen {
+		t.Fatal("expected P2P privacy risk dialog opened before acceptance")
+	}
+	st.CancelVLANP2PRisk()
+	if st.VLAN.P2PRiskDialogOpen || st.VLAN.Config.P2PEnabled {
+		t.Fatalf("cancel must close dialog without enabling P2P, got open=%v enabled=%v",
+			st.VLAN.P2PRiskDialogOpen, st.VLAN.Config.P2PEnabled)
+	}
+
+	st.SetVLANP2PEnabled(true)
+	st.ConfirmVLANP2PRisk()
+	waitIdle()
+	if !st.VLAN.Config.P2PAcceptedPrivacyRisk || !st.VLAN.Config.P2PEnabled {
+		t.Fatalf("expected P2P privacy accepted & enabled, got %+v", st.VLAN.Config)
+	}
+
+	// Advanced options persist explicit false values and normalized probe server list.
+	st.SetVLANP2PEnableSTUN(false)
+	waitIdle()
+	st.SetVLANP2PEnableUPnP(false)
+	waitIdle()
+	st.SaveVLANP2PCustomSTUN(" stun.cloudflare.com:3478, stun.nextcloud.com:3478 ")
+	waitIdle()
+	if st.VLAN.Config.P2PEnableSTUN || st.VLAN.Config.P2PEnableUPnP {
+		t.Fatalf("expected P2PEnableSTUN=false & P2PEnableUPnP=false, got %+v", st.VLAN.Config)
+	}
+	want := "stun.cloudflare.com:3478,stun.nextcloud.com:3478"
+	if st.VLAN.Config.P2PCustomSTUNServers != want || st.VLAN.P2PCustomSTUNInput != want {
+		t.Fatalf("custom probe servers = %q / %q, want %q",
+			st.VLAN.Config.P2PCustomSTUNServers, st.VLAN.P2PCustomSTUNInput, want)
+	}
+
+	// RetryVLANP2P surfaces error cleanly when not connected.
+	st.RetryVLANP2P(0)
+	waitIdle()
+	if st.VLAN.LastError == "" {
+		t.Fatal("expected error when retrying P2P while disconnected")
+	}
+}

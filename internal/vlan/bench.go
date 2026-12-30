@@ -109,9 +109,13 @@ type BenchRunner interface {
 	Config() Config
 }
 
-// FragsForUnicastSize returns how many WVL1 whisper datagrams a plaintext payload of size requires for M=1.
-func FragsForUnicastSize(size int) int {
-	maxUnfrag := MaxDirectWhisperDataM1 - FrameHeaderSize - GCMTagSize
+// FragsForMaxPayload returns how many WVL1 datagrams a plaintext payload of size requires
+// given an active single-frame wire ceiling maxWire (including 10 B header + 16 B GCM tag).
+func FragsForMaxPayload(size, maxWire int) int {
+	maxUnfrag := maxWire - FrameHeaderSize - GCMTagSize
+	if maxUnfrag <= 0 {
+		return 0
+	}
 	if size <= maxUnfrag {
 		return 1
 	}
@@ -120,6 +124,11 @@ func FragsForUnicastSize(size int) int {
 		return 0
 	}
 	return (size + chunk - 1) / chunk
+}
+
+// FragsForUnicastSize returns how many WVL1 whisper datagrams a plaintext payload of size requires for M=1.
+func FragsForUnicastSize(size int) int {
+	return FragsForMaxPayload(size, MaxDirectWhisperDataM1)
 }
 
 // RunDataPingBench executes sequential DataPing tiers (default 440B vs 1280B) against target.
@@ -287,17 +296,15 @@ func runBenchTier(ctx context.Context, r BenchRunner, target protocol.ClientId, 
 	mu.Unlock()
 
 	fragsForSize := FragsForUnicastSize
-	if mgr, ok := r.(*Manager); ok && mgr.Config().AllowJumbo {
-		jumboUnfrag := (JumboWhisperMaxPayload - 7) - FrameHeaderSize - GCMTagSize
-		fragsForSize = func(size int) int {
-			if size <= jumboUnfrag {
-				return 1
+	if mgr, ok := r.(*Manager); ok {
+		if maxWire := mgr.MaxPayloadForTarget(target); maxWire > FrameHeaderSize+GCMTagSize {
+			fragsForSize = func(size int) int {
+				return FragsForMaxPayload(size, maxWire)
 			}
-			chunk := jumboUnfrag - FragHeaderSize
-			if chunk <= 0 {
-				return 0
+		} else if mgr.Config().AllowJumbo {
+			fragsForSize = func(size int) int {
+				return FragsForMaxPayload(size, JumboWhisperMaxPayload-7)
 			}
-			return (size + chunk - 1) / chunk
 		}
 	}
 	res := BenchTierResult{

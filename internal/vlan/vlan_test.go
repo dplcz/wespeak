@@ -73,19 +73,19 @@ func TestReplayWindowCheckDoesNotMutateAndHandlesWindowEdges(t *testing.T) {
 	if rw.Check(10) || rw.Commit(10) {
 		t.Fatal("duplicate seq=10 must be rejected")
 	}
-	// Out-of-order within window [max-63, max].
+	// Out-of-order within window [max-255, max].
 	if !rw.Check(5) || !rw.Commit(5) || rw.Check(5) {
 		t.Fatal("out-of-order seq=5 should commit once")
 	}
-	// Advance to 100: 10 and 5 fall outside 64-bit window.
-	if !rw.Commit(100) {
-		t.Fatal("Commit(100) failed")
+	// Advance to 300: 10 and 5 fall outside 256-bit window.
+	if !rw.Commit(300) {
+		t.Fatal("Commit(300) failed")
 	}
-	if rw.Check(36) {
-		t.Fatal("seq=36 (diff=64) must be rejected")
+	if rw.Check(44) {
+		t.Fatal("seq=44 (diff=256) must be rejected")
 	}
-	if !rw.Check(37) || !rw.Commit(37) {
-		t.Fatal("seq=37 (diff=63) must be accepted")
+	if !rw.Check(45) || !rw.Commit(45) {
+		t.Fatal("seq=45 (diff=255) must be accepted")
 	}
 }
 

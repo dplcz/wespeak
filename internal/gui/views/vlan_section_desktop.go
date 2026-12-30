@@ -40,6 +40,30 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 		}},
 	)
 
+	// Separate privacy risk dialog before first opt-in to P2P direct connections.
+	p2pRiskOpenSig := ui.NewSignal(st.VLAN.P2PRiskDialogOpen)
+	syncSignal(st, p2pRiskOpenSig, func() bool { return st.VLAN.P2PRiskDialogOpen })
+	ui.Watch(p2pRiskOpenSig.Get, func(open, prev bool) {
+		if prev && !open && st.VLAN.P2PRiskDialogOpen {
+			st.CancelVLANP2PRisk()
+			st.Bump()
+		}
+	})
+	p2pRiskTitle := "开启点对点直连？"
+	p2pRiskMsg := "• IP 地址可见性：开启后，您的公网和局域网 IP 地址会告知同一 _vlan 频道内同样开启此功能的成员，以便尝试建立直连。请仅在信任的好友频道中使用。\n\n" +
+		"• 并非所有网络均可直连：受宽带运营商与路由器环境限制，部分网络下直连可能失败，届时会自动回退到服务器转发，不影响正常通话与联机。\n\n" +
+		"• 仅保存在本机：此开关不会写入服务器；关闭开关或离开 _vlan 频道后立即断开直连。"
+	ui.AlertDialog(p2pRiskOpenSig, p2pRiskTitle, p2pRiskMsg,
+		ui.AlertButton{Label: "取消", OnClick: func() {
+			st.CancelVLANP2PRisk()
+			st.Bump()
+		}},
+		ui.AlertButton{Label: "已知晓风险并开启", OnClick: func() {
+			st.ConfirmVLANP2PRisk()
+			st.Bump()
+		}},
+	)
+
 	expandedSig := ui.NewSignal(st.VLAN.Expanded)
 	syncSignal(st, expandedSig, func() bool { return st.VLAN.Expanded })
 	ui.Watch(expandedSig.Get, func(open, _ bool) {
@@ -129,6 +153,59 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 					ui.Button("刷新状态").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
 						st.RefreshVLANStatus()
 						st.Bump()
+					})
+				})
+
+				// Opt-in direct connection switch + collapsed advanced options
+				prefSwitchRow(st,
+					"优先点对点直连（实验性）",
+					"在 _vlan 频道内尝试与好友建立直连通道，以降低延迟并提升游戏联机与屏幕共享流畅度；无法直连时自动回退服务器转发。",
+					func() bool { return st.VLAN.Config.P2PEnabled },
+					func(on bool) { st.SetVLANP2PEnabled(on) },
+				)
+				p2pAdvOpenSig := ui.NewSignal(st.VLAN.P2PAdvancedOpen)
+				syncSignal(st, p2pAdvOpenSig, func() bool { return st.VLAN.P2PAdvancedOpen })
+				ui.Watch(p2pAdvOpenSig.Get, func(open, _ bool) {
+					if open != st.VLAN.P2PAdvancedOpen {
+						st.VLAN.P2PAdvancedOpen = open
+						st.Bump()
+					}
+				})
+				p2pProbeSig := ui.NewSignal(st.VLAN.P2PCustomSTUNInput)
+				syncSignal(st, p2pProbeSig, func() string { return st.VLAN.P2PCustomSTUNInput })
+				ui.Collapsible("高级连接选项", p2pAdvOpenSig, func() {
+					ui.Column().Style(s.Gap(10), s.Padding(8, 0, 0, 0)).Children(func() {
+						prefSwitchRow(st,
+							"允许使用公网地址探测服务",
+							"默认开启。关闭后仅尝试局域网与 IPv6 直连，不访问任何外部探测服务器。",
+							func() bool { return st.VLAN.Config.P2PEnableSTUN },
+							func(on bool) { st.SetVLANP2PEnableSTUN(on) },
+						)
+						prefSwitchRow(st,
+							"允许路由器自动端口映射",
+							"默认开启。尝试向所在路由器申请临时端口映射，关闭后仍可尝试其他直连方式。",
+							func() bool { return st.VLAN.Config.P2PEnableUPnP },
+							func(on bool) { st.SetVLANP2PEnableUPnP(on) },
+						)
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							ui.Text("自定义探测服务器地址").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+							ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
+									ui.TextInput(p2pProbeSig).
+										Placeholder("留空使用内置默认，多个地址用逗号分隔").
+										OnChange(func() {
+											st.VLAN.P2PCustomSTUNInput = p2pProbeSig.Peek()
+											st.Bump()
+										}).
+										Style(s.Width(s.Percent(100)))
+								})
+								ui.Button("保存探测地址").Style(s.Height(32)).Disabled(revBool(st, func() bool { return st.VLAN.Busy })).OnClick(func() {
+									st.VLAN.P2PCustomSTUNInput = p2pProbeSig.Peek()
+									st.SaveVLANP2PCustomSTUN(st.VLAN.P2PCustomSTUNInput)
+									st.Bump()
+								})
+							})
+						})
 					})
 				})
 
@@ -461,6 +538,21 @@ func renderVLANPeerSummary(st *store.AppStore) {
 							}
 							return "标准分片"
 						})).Style(s.FontSize(11.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						ui.Show(revBool(st, func() bool {
+							_, _, _, show := vlanSettingsPeerPathMeta(pal(st), st.VLAN.Status, livePeer())
+							return show
+						}), func() {
+							pathMeta := func() (string, s.Color, s.Color) {
+								lbl, c, bg, _ := vlanSettingsPeerPathMeta(pal(st), st.VLAN.Status, livePeer())
+								return lbl, c, bg
+							}
+							ui.Text(func() string { lbl, _, _ := pathMeta(); return lbl }).Style(
+								s.FontSize(11), s.FontWeight(500),
+								s.TextColor(func() s.Color { _, c, _ := pathMeta(); return c }),
+								s.Padding(2, 7), s.Radius(999),
+								s.Background(func() s.Color { _, _, bg := pathMeta(); return bg }),
+							)
+						})
 						ui.Text(revStr(st, func() string {
 							if livePeer().Established {
 								return "已连通"
@@ -481,6 +573,24 @@ func renderVLANPeerSummary(st *store.AppStore) {
 			})
 		})
 	})
+}
+
+func vlanSettingsPeerPathMeta(p *theme.Palette, status service.VLANStatusResp, peer service.VLANPeerDTO) (string, s.Color, s.Color, bool) {
+	switch peer.PathMode {
+	case "p2p_lan":
+		return "局域网直连", p.Talking, p.TalkingSoft, true
+	case "p2p_v6", "p2p_udp":
+		return "直连", p.Talking, p.TalkingSoft, true
+	}
+	if !status.P2PEnabled {
+		return "", p.TextMuted, p.Elevated, false
+	}
+	switch peer.P2PState {
+	case "gathering", "signaling", "ready_wait", "punching", "verifying", "rebinding":
+		return "连接尝试中", p.Accent, p.AccentSoft, true
+	default:
+		return "兼容转发", p.Away, p.AwaySoft, true
+	}
 }
 
 func maxInt(a, b int) int {

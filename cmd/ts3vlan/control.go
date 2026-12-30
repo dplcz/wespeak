@@ -35,6 +35,7 @@ type nodeStatusSnapshot struct {
 	PacketsSentData   uint64                `json:"packetsSentData"`
 	PacketsRecvData   uint64                `json:"packetsRecvData"`
 	VLAN              client.VLANStatus     `json:"vlan"`
+	P2P               client.VLANP2PStatus  `json:"p2p,omitempty"`
 	Relay             client.VLANRelayStats `json:"relay"`
 	TUN               client.VLANTUNStatus  `json:"tun"`
 }
@@ -89,6 +90,9 @@ func startControlServer(addr, token string, node *vlanNode) (*http.Server, strin
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "access permissions") || strings.Contains(strings.ToLower(err.Error()), "forbidden") {
+			return nil, "", fmt.Errorf("%w (port may fall in a Windows Hyper-V/WSL2 excluded range; check `netsh interface ipv4 show excludedportrange protocol=tcp` or try -ctl 127.0.0.1:27777)", err)
+		}
 		return nil, "", err
 	}
 
@@ -126,6 +130,31 @@ func startControlServer(addr, token string, node *vlanNode) (*http.Server, strin
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "disabled"})
+	})
+	mux.HandleFunc("/p2p/retry", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, errors.New("unauthorized"))
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, errors.New("POST required"))
+			return
+		}
+		var req ctlIDReq
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		var peerID protocol.ClientId
+		if strings.TrimSpace(req.ID) != "" && !strings.EqualFold(strings.TrimSpace(req.ID), "all") {
+			id, err := node.resolvePeerID(req.ID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			peerID = id
+		}
+		node.c.RetryVLANP2P(r.Context(), peerID)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "retrying", "peerId": peerID})
 	})
 	mux.HandleFunc("/bench", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {

@@ -124,17 +124,23 @@ func (c *Client) runHardwareReportWorker() {
 		if err != nil {
 			continue
 		}
+		sendInHW, sendOutHW := inHW, outHW
+		if c.isVLANEnabled() {
+			// Hold server hardware flags at 1 while VLAN is active so VoiceWhisper fallback stays alive.
+			c.setVLANServerHWDeferred(!inHW, !outHW)
+			sendInHW, sendOutHW = true, true
+		}
 		if me, ok := c.book.OwnClient(); ok {
-			if me.InputHardwareEnabled == inHW && me.OutputHardwareEnabled == outHW {
+			if me.InputHardwareEnabled == sendInHW && me.OutputHardwareEnabled == sendOutHW {
 				continue
 			}
 		}
 
 		if err := c.sendClientUpdateWithFloodRetry(context.Background(), tr, &protocol.ClientUpdate{
-			InputHardwareEnabled:  protocol.Ptr(inHW),
-			OutputHardwareEnabled: protocol.Ptr(outHW),
+			InputHardwareEnabled:  protocol.Ptr(sendInHW),
+			OutputHardwareEnabled: protocol.Ptr(sendOutHW),
 		}); err != nil {
-			c.cfg.Logger.Printf("[voice] report hardware (in=%v out=%v) failed: %v", inHW, outHW, err)
+			c.cfg.Logger.Printf("[voice] report hardware (in=%v out=%v) failed: %v", sendInHW, sendOutHW, err)
 		}
 	}
 }
@@ -197,13 +203,18 @@ func (c *Client) syncPostReconnectVoiceState(ctx context.Context) {
 		needSend = true
 	}
 	if c.cfg.Voice.Enabled {
+		wantInHW, wantOutHW := vs.InputHardware, vs.OutputHardware
+		if c.isVLANEnabled() {
+			c.setVLANServerHWDeferred(!vs.InputHardware, !vs.OutputHardware)
+			wantInHW, wantOutHW = true, true
+		}
 		if me, ok := c.book.OwnClient(); ok {
-			if me.InputHardwareEnabled != vs.InputHardware {
-				update.InputHardwareEnabled = protocol.Ptr(vs.InputHardware)
+			if me.InputHardwareEnabled != wantInHW {
+				update.InputHardwareEnabled = protocol.Ptr(wantInHW)
 				needSend = true
 			}
-			if me.OutputHardwareEnabled != vs.OutputHardware {
-				update.OutputHardwareEnabled = protocol.Ptr(vs.OutputHardware)
+			if me.OutputHardwareEnabled != wantOutHW {
+				update.OutputHardwareEnabled = protocol.Ptr(wantOutHW)
 				needSend = true
 			}
 		}

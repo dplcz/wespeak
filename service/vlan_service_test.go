@@ -8,6 +8,7 @@ import (
 
 	"ts3client/client"
 	"ts3client/internal/ts3mock"
+	"ts3client/storage"
 )
 
 func TestClassifyVLANQuality(t *testing.T) {
@@ -139,6 +140,164 @@ func TestVLANConfigDefaultsValidationAndPresets(t *testing.T) {
 	}
 	if updated.FixedBytesPerSec != client.VLANOptimalJumboBPS {
 		t.Fatalf("jumbo FixedBytesPerSec = %d, want %d", updated.FixedBytesPerSec, client.VLANOptimalJumboBPS)
+	}
+	if !updated.P2PEnableSTUN || !updated.P2PEnableUPnP {
+		t.Fatalf("omitting *bool P2P probe flags must preserve default true, got stun=%v upnp=%v",
+			updated.P2PEnableSTUN, updated.P2PEnableUPnP)
+	}
+}
+
+func TestVLANP2PConfigValidationAndClientMapping(t *testing.T) {
+	app, err := NewApp(AppOptions{
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	ctx := context.Background()
+	cfg, err := app.VLAN.GetConfig(ctx, VLANGetConfigReq{})
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if cfg.P2PAcceptedPrivacyRisk || cfg.P2PEnabled {
+		t.Fatalf("expected P2P opt-in flags default false, got %+v", cfg)
+	}
+	if !cfg.P2PEnableSTUN || !cfg.P2PEnableUPnP {
+		t.Fatalf("expected P2P STUN/UPnP default true, got %+v", cfg)
+	}
+
+	// Reject enabling P2P without privacy risk acknowledgement.
+	if _, err := app.VLAN.UpdateConfig(ctx, VLANUpdateConfigReq{
+		P2PEnabled:             true,
+		P2PAcceptedPrivacyRisk: false,
+	}); CodeOf(err) != ErrCodeInvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT without P2P privacy risk acceptance, got %v", err)
+	}
+
+	// Reject malformed custom probe server entries.
+	for _, bad := range []string{"no-port", "stun.example.com:0", "stun.example.com:70000", ":3478"} {
+		if _, err := app.VLAN.UpdateConfig(ctx, VLANUpdateConfigReq{
+			P2PCustomSTUNServers: bad,
+		}); CodeOf(err) != ErrCodeInvalidArgument {
+			t.Fatalf("expected INVALID_ARGUMENT for %q, got %v", bad, err)
+		}
+	}
+
+	// Persist explicit false values and normalized deduplicated probe server list.
+	f := false
+	updated, err := app.VLAN.UpdateConfig(ctx, VLANUpdateConfigReq{
+		P2PAcceptedPrivacyRisk: true,
+		P2PEnabled:             true,
+		P2PEnableSTUN:          &f,
+		P2PEnableUPnP:          &f,
+		P2PCustomSTUNServers:   " stun.cloudflare.com:3478 , stun.nextcloud.com:3478, stun.cloudflare.com:3478 ",
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfig P2P: %v", err)
+	}
+	if !updated.P2PAcceptedPrivacyRisk || !updated.P2PEnabled {
+		t.Fatalf("expected P2P enabled & accepted, got %+v", updated)
+	}
+	if updated.P2PEnableSTUN || updated.P2PEnableUPnP {
+		t.Fatalf("expected P2PEnableSTUN=false & P2PEnableUPnP=false persisted, got %+v", updated)
+	}
+	wantServers := "stun.cloudflare.com:3478,stun.nextcloud.com:3478"
+	if updated.P2PCustomSTUNServers != wantServers {
+		t.Fatalf("P2PCustomSTUNServers = %q, want %q", updated.P2PCustomSTUNServers, wantServers)
+	}
+
+	// Reload from disk and verify persistence + client mapping gate.
+	reloaded, err := app.VLAN.GetConfig(ctx, VLANGetConfigReq{})
+	if err != nil {
+		t.Fatalf("GetConfig reload: %v", err)
+	}
+	if reloaded.P2PEnableSTUN || reloaded.P2PEnableUPnP || !reloaded.P2PEnabled || reloaded.P2PCustomSTUNServers != wantServers {
+		t.Fatalf("reloaded P2P config mismatch: %+v", reloaded)
+	}
+
+	gatedOff := buildClientVLANConfig(storage.VLANSettings{P2PEnabled: true, P2PAcceptedPrivacyRisk: false})
+	if gatedOff.P2P {
+		t.Fatal("buildClientVLANConfig must gate P2P=false without privacy risk acceptance")
+	}
+	mapped := buildClientVLANConfig(storage.VLANSettings{
+		P2PEnabled:             true,
+		P2PAcceptedPrivacyRisk: true,
+		P2PEnableSTUN:          false,
+		P2PEnableUPnP:          true,
+		P2PCustomSTUNServers:   wantServers,
+	})
+	if !mapped.P2P || mapped.P2PEnableSTUN == nil || *mapped.P2PEnableSTUN || mapped.P2PEnableUPnP == nil || !*mapped.P2PEnableUPnP {
+		t.Fatalf("unexpected mapped P2P client config: %+v", mapped)
+	}
+	if len(mapped.P2PCustomSTUNServers) != 2 || mapped.P2PCustomSTUNServers[0] != "stun.cloudflare.com:3478" {
+		t.Fatalf("unexpected mapped P2PCustomSTUNServers: %+v", mapped.P2PCustomSTUNServers)
+	}
+}
+
+func TestVLANRetryP2PErrorsAndNoopWhenP2POff(t *testing.T) {
+	srv := ts3mock.Start(t)
+	app, err := NewApp(AppOptions{
+		ConfigDir:              t.TempDir(),
+		DeviceManager:          ts3mock.NewAudioDeviceManager(),
+		AllowCustomLicenseRoot: true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	conn, err := app.Connection.Connect(ctx, ConnectReq{
+		Address:  srv.Addr(),
+		Nickname: "RetryVLAN",
+		NoAudio:  true,
+	})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	sessID := conn.SessionID
+
+	if _, err := app.VLAN.RetryP2P(ctx, VLANRetryP2PReq{SessionID: sessID}); CodeOf(err) != ErrCodeVLANDisabled {
+		t.Fatalf("expected VLAN_DISABLED when VLAN inactive, got %v", err)
+	}
+
+	if _, err := app.Channel.CreateChannel(ctx, CreateChannelReq{
+		SessionID:   sessID,
+		Name:        "p2p_vlan",
+		ChannelType: "permanent",
+	}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	chID := findChannelIDByName(t, ctx, app, sessID, "p2p_vlan")
+	evCh, unsub := app.Subscribe(32)
+	defer unsub()
+	if _, err := app.VLAN.UpdateConfig(ctx, VLANUpdateConfigReq{
+		SessionID:               sessID,
+		AcceptedRisk:            true,
+		AutoEnableOnVLANChannel: true,
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if _, err := app.Channel.Join(ctx, JoinChannelReq{SessionID: sessID, ChannelID: chID}); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	waitVLANState(t, evCh, func(st VLANStatusResp) bool { return st.Enabled }, "VLAN enabled")
+
+	resp, err := app.VLAN.RetryP2P(ctx, VLANRetryP2PReq{SessionID: sessID})
+	if err != nil {
+		t.Fatalf("RetryP2P with VLAN enabled and P2P off: %v", err)
+	}
+	if resp.P2PEnabled {
+		t.Fatalf("expected P2PEnabled=false, got %+v", resp)
+	}
+	if !strings.Contains(resp.Notice, "未开启点对点直连") {
+		t.Fatalf("unexpected RetryP2P notice: %q", resp.Notice)
 	}
 }
 

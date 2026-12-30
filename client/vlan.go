@@ -55,7 +55,13 @@ type VLANConfig struct {
 	AllowFrag bool
 	// AllowJumbo opts into experimental >500B single-packet VoiceWhisper(NP=0) frames (<=1400B UDP).
 	// Non-official; keep false outside self-hosted test servers.
-	AllowJumbo         bool
+	AllowJumbo bool
+	// P2P enables experimental FEAT-031 single-socket UDP direct paths (LAN/IPv6 + STUN/UPnP).
+	P2P                  bool
+	P2PAllowHostV4       *bool
+	P2PEnableSTUN        *bool
+	P2PEnableUPnP        *bool
+	P2PCustomSTUNServers []string
 	GlobalPPS          float64
 	GlobalBytesPerSec  float64
 	PerPeerPPS         float64
@@ -87,6 +93,10 @@ type VLANPeerInfo struct {
 	MTU         int               `json:"mtu"`
 	Frag        bool              `json:"frag"`
 	Jumbo        bool              `json:"jumbo,omitempty"`
+	PathMode     string            `json:"pathMode,omitempty"`
+	P2PState     string            `json:"p2pState,omitempty"`
+	P2PMTU       int               `json:"p2pMtu,omitempty"`
+	DirectRTTMs  int64             `json:"directRttMs,omitempty"`
 	LastSeen     time.Time         `json:"lastSeen"`
 	RTTMs        float64           `json:"rttMs,omitempty"`
 	ProbeLossPct float64           `json:"probeLossPct,omitempty"`
@@ -318,6 +328,10 @@ type vlanState struct {
 	peerRTT                  map[protocol.ClientId]*vlanPeerProbeState
 	serverMuteDeferred       bool
 	serverOutputMuteDeferred bool
+	serverInputHWDeferred    bool
+	serverOutputHWDeferred   bool
+	p2p                      *vlan.P2PManager
+	hdp                      *vlan.HybridDataPlane
 }
 
 func (c *Client) isVLANEnabled() bool {
@@ -343,6 +357,24 @@ func (c *Client) VLANOutputMuteKeptLocal() bool {
 	return v
 }
 
+// VLANInputHWKeptActive reports whether client_input_hardware is held at 1 on ts3server while VLAN is active
+// (Phase 0 hw-probe proved tx client_input_hardware=0 drops 100% of outgoing VoiceWhisper frames).
+func (c *Client) VLANInputHWKeptActive() bool {
+	c.mu.Lock()
+	v := c.vlan.serverInputHWDeferred
+	c.mu.Unlock()
+	return v
+}
+
+// VLANOutputHWKeptActive reports whether client_output_hardware is held at 1 on ts3server while VLAN is active
+// (Phase 0 hw-probe proved rx client_output_hardware=0 drops 100% of incoming VoiceWhisper frames).
+func (c *Client) VLANOutputHWKeptActive() bool {
+	c.mu.Lock()
+	v := c.vlan.serverOutputHWDeferred
+	c.mu.Unlock()
+	return v
+}
+
 func (c *Client) setVLANServerMuteDeferred(v bool) {
 	c.mu.Lock()
 	c.vlan.serverMuteDeferred = v
@@ -355,17 +387,31 @@ func (c *Client) setVLANServerOutputMuteDeferred(v bool) {
 	c.mu.Unlock()
 }
 
-func (c *Client) takeVLANServerMutesDeferred() (input, output bool) {
+func (c *Client) setVLANServerHWDeferred(inHW, outHW bool) {
+	c.mu.Lock()
+	c.vlan.serverInputHWDeferred = inHW
+	c.vlan.serverOutputHWDeferred = outHW
+	c.mu.Unlock()
+}
+
+func (c *Client) takeVLANServerMutesDeferred() (input, output, inHW, outHW bool) {
 	c.mu.Lock()
 	input = c.vlan.serverMuteDeferred
 	output = c.vlan.serverOutputMuteDeferred
+	inHW = c.vlan.serverInputHWDeferred
+	outHW = c.vlan.serverOutputHWDeferred
 	c.vlan.serverMuteDeferred = false
 	c.vlan.serverOutputMuteDeferred = false
+	c.vlan.serverInputHWDeferred = false
+	c.vlan.serverOutputHWDeferred = false
 	c.mu.Unlock()
-	return input, output
+	return input, output, inHW, outHW
 }
 
 func (c *Client) keepServerMutesClearedForVLAN(ctx context.Context) {
+	if c.book == nil {
+		return
+	}
 	me, ok := c.Book().OwnClient()
 	if !ok {
 		return
@@ -388,13 +434,27 @@ func (c *Client) keepServerMutesClearedForVLAN(ctx context.Context) {
 		update.OutputMuted = protocol.Ptr(false)
 		needSend = true
 	}
+	if !me.InputHardwareEnabled {
+		c.mu.Lock()
+		c.vlan.serverInputHWDeferred = true
+		c.mu.Unlock()
+		update.InputHardwareEnabled = protocol.Ptr(true)
+		needSend = true
+	}
+	if !me.OutputHardwareEnabled {
+		c.mu.Lock()
+		c.vlan.serverOutputHWDeferred = true
+		c.mu.Unlock()
+		update.OutputHardwareEnabled = protocol.Ptr(true)
+		needSend = true
+	}
 	if needSend {
 		_ = c.SendMessageAndWait(ctx, update)
 	}
 }
 
 func (c *Client) restoreServerMutesAfterVLAN(ctx context.Context) {
-	inDeferred, outDeferred := c.takeVLANServerMutesDeferred()
+	inDeferred, outDeferred, inHWDeferred, outHWDeferred := c.takeVLANServerMutesDeferred()
 	update := &protocol.ClientUpdate{}
 	needSend := false
 	if inDeferred && (c.voice == nil || c.voice.Status().InputMuted) {
@@ -403,6 +463,14 @@ func (c *Client) restoreServerMutesAfterVLAN(ctx context.Context) {
 	}
 	if outDeferred && (c.voice == nil || c.voice.Status().OutputMuted) {
 		update.OutputMuted = protocol.Ptr(true)
+		needSend = true
+	}
+	if inHWDeferred && (c.voice == nil || !c.voice.Status().InputHardware) {
+		update.InputHardwareEnabled = protocol.Ptr(false)
+		needSend = true
+	}
+	if outHWDeferred && (c.voice == nil || !c.voice.Status().OutputHardware) {
+		update.OutputHardwareEnabled = protocol.Ptr(false)
 		needSend = true
 	}
 	if needSend {
@@ -555,12 +623,33 @@ func (h clientVLANHost) IsLocalSpeaking() bool {
 }
 
 func (h clientVLANHost) SendPluginCmd(ctx context.Context, name, data string, target protocol.PluginTargetMode, targetClientID *protocol.ClientId) error {
-	return h.c.SendMessageAndWait(ctx, &protocol.PluginCommandRequest{
+	prio := PluginCmdPrioScreen
+	switch name {
+	case vlan.PluginName:
+		prio = PluginCmdPrioVLAN
+	case vlan.P2PPluginName:
+		prio = PluginCmdPrioP2P
+	}
+	if err := h.c.pluginGate.Acquire(ctx, prio); err != nil {
+		return err
+	}
+	err := h.c.SendMessageAndWait(ctx, &protocol.PluginCommandRequest{
 		Name:           name,
 		Data:           data,
 		Target:         target,
 		TargetClientId: targetClientID,
 	})
+	if err != nil {
+		var tsErr *protocol.TS3Error
+		if errors.As(err, &tsErr) && tsErr.Code == protocol.ErrClientIsFlooding {
+			retry := 1500 * time.Millisecond
+			if d, ok := tsErr.FloodRetryAfter(); ok && d > 0 {
+				retry = d
+			}
+			h.c.pluginGate.RecordFlood(retry)
+		}
+	}
+	return err
 }
 
 func (c *Client) getVLANManager() *vlan.Manager {
@@ -580,6 +669,123 @@ func (c *Client) tryConsumeVLANWhisper(s2cPayload []byte, receivedAt time.Time) 
 	return mgr != nil && mgr.TryConsumeWhisper(s2cPayload, receivedAt)
 }
 
+func (c *Client) getVLANP2P() *vlan.P2PManager {
+	c.mu.Lock()
+	pm := c.vlan.p2p
+	c.mu.Unlock()
+	return pm
+}
+
+// VLANDirectTransport returns the active FEAT-031 DirectTransport (nil if P2P is disabled).
+func (c *Client) VLANDirectTransport() vlan.DirectTransport {
+	pm := c.getVLANP2P()
+	if pm == nil {
+		return nil
+	}
+	return pm
+}
+
+// RetryVLANP2P clears backoff lock and retries direct connection to peerID (or all peers if 0).
+func (c *Client) RetryVLANP2P(ctx context.Context, peerID protocol.ClientId) {
+	if pm := c.getVLANP2P(); pm != nil {
+		pm.RetryP2P(ctx, peerID)
+	}
+}
+
+// VLANP2PPeerStatus holds per-peer P2P diagnostics for CLI/tooling output.
+type VLANP2PPeerStatus struct {
+	ClientID           protocol.ClientId `json:"clientId"`
+	State              string            `json:"state"`
+	PathMode           string            `json:"pathMode"`
+	MaxPayload         int               `json:"maxPayload"`
+	DirectRTTMs        int64             `json:"directRttMs"`
+	LocalNAT           string            `json:"localNat,omitempty"`
+	LocalDelta         int               `json:"localDelta,omitempty"`
+	RemoteNAT          string            `json:"remoteNat,omitempty"`
+	RemoteDelta        int               `json:"remoteDelta,omitempty"`
+	LocalCandSummary   string            `json:"localCandSummary,omitempty"`
+	RemoteCandSummary  string            `json:"remoteCandSummary,omitempty"`
+	BackoffFailures    int               `json:"backoffFailures"`
+	BackoffLocked      bool              `json:"backoffLocked"`
+	ProbesSent         uint64            `json:"probesSent"`
+	ProbesRecv         uint64            `json:"probesRecv"`
+	ProbeAcksRecv      uint64            `json:"probeAcksRecv"`
+	PredictPortsTried  int               `json:"predictPortsTried"`
+	PredictPacketsSent int               `json:"predictPacketsSent"`
+	TrickleCandSent    bool              `json:"trickleCandSent,omitempty"`
+	AuthDrops          uint64            `json:"authDrops"`
+	RebindRejects      uint64            `json:"rebindRejects"`
+	RebindSuccesses    uint64            `json:"rebindSuccesses"`
+	PMTUDSucceeded     bool              `json:"pmtudSucceeded"`
+	FallbackReason     string            `json:"fallbackReason,omitempty"`
+}
+
+// VLANP2PStatus holds aggregate FEAT-031 P2P diagnostics (no raw public IPs).
+type VLANP2PStatus struct {
+	Enabled       bool                `json:"enabled"`
+	LocalPort     uint16              `json:"localPort"`
+	AuthDrops     uint64              `json:"authDrops"`
+	UnknownConnID uint64              `json:"unknownConnId"`
+	SigErrors     uint64              `json:"sigErrors"`
+	CtrlDropped   uint64              `json:"ctrlDropped"`
+	CtrlSent      uint64              `json:"ctrlSent"`
+	CtrlErrors    uint64              `json:"ctrlErrors"`
+	CtrlFlood524  uint64              `json:"ctrlFlood524"`
+	LastSTUNError string              `json:"lastStunError,omitempty"`
+	Peers         []VLANP2PPeerStatus `json:"peers,omitempty"`
+}
+
+// VLANP2PStatus returns aggregate FEAT-031 diagnostics (zero value when P2P is disabled).
+func (c *Client) VLANP2PStatus() VLANP2PStatus {
+	pm := c.getVLANP2P()
+	if pm == nil {
+		return VLANP2PStatus{}
+	}
+	st := pm.Stats()
+	peers := make([]VLANP2PPeerStatus, len(st.Peers))
+	for i, p := range st.Peers {
+		peers[i] = VLANP2PPeerStatus{
+			ClientID:           p.ClientID,
+			State:              p.State,
+			PathMode:           p.PathMode,
+			MaxPayload:         p.MaxPayload,
+			DirectRTTMs:        p.DirectRTTMs,
+			LocalNAT:           p.LocalNAT,
+			LocalDelta:         p.LocalDelta,
+			RemoteNAT:          p.RemoteNAT,
+			RemoteDelta:        p.RemoteDelta,
+			LocalCandSummary:   p.LocalCandSummary,
+			RemoteCandSummary:  p.RemoteCandSummary,
+			BackoffFailures:    p.BackoffFailures,
+			BackoffLocked:      p.BackoffLocked,
+			ProbesSent:         p.ProbesSent,
+			ProbesRecv:         p.ProbesRecv,
+			ProbeAcksRecv:      p.ProbeAcksRecv,
+			PredictPortsTried:  p.PredictPortsTried,
+			PredictPacketsSent: p.PredictPacketsSent,
+			TrickleCandSent:    p.TrickleCandSent,
+			AuthDrops:          p.AuthDrops,
+			RebindRejects:      p.RebindRejects,
+			RebindSuccesses:    p.RebindSuccesses,
+			PMTUDSucceeded:     p.PMTUDSucceeded,
+			FallbackReason:     p.FallbackReason,
+		}
+	}
+	return VLANP2PStatus{
+		Enabled:       st.Enabled,
+		LocalPort:     st.LocalPort,
+		AuthDrops:     st.AuthDrops,
+		UnknownConnID: st.UnknownConnID,
+		SigErrors:     st.SigErrors,
+		CtrlDropped:   st.CtrlDropped,
+		CtrlSent:      st.CtrlSent,
+		CtrlErrors:    st.CtrlErrors,
+		CtrlFlood524:  st.CtrlFlood524,
+		LastSTUNError: st.LastSTUNError,
+		Peers:         peers,
+	}
+}
+
 func (c *Client) handleVLANPluginCommand(m *protocol.PluginCommand, at time.Time) {
 	in := vlan.PluginCommandInput{
 		Name:        m.Name,
@@ -590,6 +796,12 @@ func (c *Client) handleVLANPluginCommand(m *protocol.PluginCommand, at time.Time
 		ReceivedAt:  at,
 	}
 	c.dispatchVLANAsync(func(ctx context.Context, mgr *vlan.Manager) {
+		if in.Name == vlan.P2PPluginName {
+			if pm := c.getVLANP2P(); pm != nil {
+				pm.HandlePluginCommand(ctx, in)
+			}
+			return
+		}
 		mgr.HandlePluginCommand(ctx, in)
 	})
 }
@@ -632,14 +844,20 @@ func (c *Client) notifyVLANDisconnected() {
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
 	tun := c.vlan.tun
+	pm := c.vlan.p2p
 	c.vlan.relay = nil
 	c.vlan.tun = nil
+	c.vlan.p2p = nil
+	c.vlan.hdp = nil
 	c.mu.Unlock()
 	if tun != nil {
 		_ = tun.Close()
 	}
 	if relay != nil {
 		_ = relay.Close()
+	}
+	if pm != nil {
+		_ = pm.Close()
 	}
 	if mgr != nil {
 		mgr.OnDisconnected()
@@ -648,6 +866,7 @@ func (c *Client) notifyVLANDisconnected() {
 	c.clearVLANProbeStats()
 	c.setVLANServerMuteDeferred(false)
 	c.setVLANServerOutputMuteDeferred(false)
+	c.setVLANServerHWDeferred(false, false)
 }
 
 func (c *Client) startVLANMaintenance(mgr *vlan.Manager) {
@@ -669,6 +888,9 @@ func (c *Client) startVLANMaintenance(mgr *vlan.Manager) {
 	}
 	if mcfg.RekeyInterval > 0 && mcfg.RekeyInterval/2 < tick {
 		tick = mcfg.RekeyInterval / 2
+	}
+	if c.getVLANP2P() != nil && tick > time.Second {
+		tick = time.Second
 	}
 	if tick < 50*time.Millisecond {
 		tick = 50 * time.Millisecond
@@ -693,6 +915,9 @@ func (c *Client) startVLANMaintenance(mgr *vlan.Manager) {
 					}
 				}()
 				_ = mgr.Maintain(ctx)
+				if pm := c.getVLANP2P(); pm != nil {
+					pm.Maintain(ctx)
+				}
 				close(stopWatch)
 				cancel()
 			}
@@ -810,7 +1035,7 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 	}
 	host := clientVLANHost{c: c}
 	vcfg := c.cfg.VLAN
-	dp := vlan.NewWhisperDataPlane(
+	whisperDP := vlan.NewWhisperDataPlane(
 		func(payload []byte, newProtocol bool, encrypted bool) (uint16, error) {
 			tr, err := c.activeTransport()
 			if err != nil {
@@ -824,7 +1049,7 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 		host.CurrentChannelCodec,
 		host.IsCurrentChannelVoiceEncrypted,
 	)
-	dp.SetJumbo(vcfg.AllowJumbo)
+	whisperDP.SetJumbo(vcfg.AllowJumbo)
 	onPayload := vcfg.OnPayload
 	requireSig := c.identity != nil
 	if vcfg.RequireIdentitySig != nil {
@@ -875,7 +1100,38 @@ func (c *Client) ensureVLANManager() *vlan.Manager {
 			onPayload(from, vipStr, uint8(pType), payload)
 		}
 	}
+	var dp vlan.DataPlane = whisperDP
+	var hdp *vlan.HybridDataPlane
+	if vcfg.P2P {
+		hdp = vlan.NewHybridDataPlane(whisperDP, nil)
+		dp = hdp
+		c.vlan.hdp = hdp
+	}
 	mgr := vlan.NewManager(mgrCfg, host, dp)
+	if vcfg.P2P {
+		allowSTUN := vcfg.P2PEnableSTUN == nil || *vcfg.P2PEnableSTUN
+		allowUPnP := vcfg.P2PEnableUPnP == nil || *vcfg.P2PEnableUPnP
+		pm := vlan.NewP2PManager(vlan.P2PConfig{
+			Enabled:            true,
+			AllowHostV4:        vcfg.P2PAllowHostV4,
+			AllowSTUN:          allowSTUN,
+			AllowUPnP:          allowUPnP,
+			STUNServers:        append([]string(nil), vcfg.P2PCustomSTUNServers...),
+			RequireIdentitySig: vcfg.RequireIdentitySig,
+			OnLog: func(format string, args ...any) {
+				c.recordVLANLog(format, args...)
+			},
+		}, host, mgr, nil)
+		hdp.SetP2P(pm)
+		mgr.SetPeerLifecycleHooks(vlan.PeerLifecycleHooks{
+			OnPeerReady: func(peerID protocol.ClientId) {
+				pm.OnPeerReady(context.Background(), peerID)
+			},
+			OnPeerRemoved:  pm.OnPeerRemoved,
+			OnSessionReset: pm.OnSessionReset,
+		})
+		c.vlan.p2p = pm
+	}
 	mgr.AddDataPongListener(func(from protocol.ClientId, seq uint32, rtt time.Duration) {
 		c.recordVLANProbePong(from, seq, rtt)
 	})
@@ -922,6 +1178,8 @@ func (c *Client) ConfigureVLAN(cfg VLANConfig) error {
 	}
 	c.cfg.VLAN = cfg
 	c.vlan.mgr = nil
+	c.vlan.p2p = nil
+	c.vlan.hdp = nil
 	c.vlan.warnings = nil
 	c.vlan.peerRTT = nil
 	return nil
@@ -931,12 +1189,18 @@ func (c *Client) ConfigureVLAN(cfg VLANConfig) error {
 // broadcasts a signed hello, and starts background keepalive / stale-peer eviction / auto-rekey.
 func (c *Client) EnableVLAN(ctx context.Context) error {
 	mgr := c.ensureVLANManager()
+	if pm := c.getVLANP2P(); pm != nil {
+		if err := pm.Start(); err != nil {
+			c.recordVLANLog("[p2p] start failed (continuing on Whisper fallback): %v", err)
+		}
+	}
 	if err := mgr.Enable(ctx); err != nil {
 		return err
 	}
 	c.startVLANMaintenance(mgr)
-	// ts3server silently drops VoiceWhisper packets while client_input_muted=1 or client_output_muted=1.
-	// Preserve local mute/deafen in voice.Engine and keep server flags at 0 while VLAN is active.
+	// ts3server silently drops VoiceWhisper packets while client_input_muted=1, client_output_muted=1,
+	// client_input_hardware=0 (TX), or client_output_hardware=0 (RX). Preserve local state and hold
+	// server flags active while VLAN is running so Whisper fallback never goes silent.
 	c.keepServerMutesClearedForVLAN(ctx)
 	return nil
 }
@@ -949,14 +1213,20 @@ func (c *Client) DisableVLAN(ctx context.Context) error {
 	mgr := c.vlan.mgr
 	relay := c.vlan.relay
 	tun := c.vlan.tun
+	pm := c.vlan.p2p
 	c.vlan.relay = nil
 	c.vlan.tun = nil
+	c.vlan.p2p = nil
+	c.vlan.hdp = nil
 	c.mu.Unlock()
 	if tun != nil {
 		_ = tun.Close()
 	}
 	if relay != nil {
 		_ = relay.Close()
+	}
+	if pm != nil {
+		_ = pm.Close()
 	}
 	c.clearVLANWarnings()
 	c.clearVLANProbeStats()
@@ -1249,6 +1519,14 @@ func (c *Client) VLANStatus() VLANStatus {
 		return VLANStatus{}
 	}
 	st := mgr.Stats()
+	var p2pByID map[protocol.ClientId]vlan.P2PPeerSnapshot
+	if pm := c.getVLANP2P(); pm != nil {
+		pst := pm.Stats()
+		p2pByID = make(map[protocol.ClientId]vlan.P2PPeerSnapshot, len(pst.Peers))
+		for _, pp := range pst.Peers {
+			p2pByID[pp.ClientID] = pp
+		}
+	}
 	now := time.Now()
 	peers := make([]VLANPeerInfo, len(st.Peers))
 	activeSet := make(map[protocol.ClientId]bool, len(st.Peers))
@@ -1261,6 +1539,15 @@ func (c *Client) VLANStatus() VLANStatus {
 			rttMs = ps.lastRTTMs
 			lossPct = ps.lossPct()
 		}
+		var pathMode, p2pState string
+		var p2pMTU int
+		var directRTT int64
+		if pp, ok := p2pByID[p.ClientID]; ok {
+			pathMode = pp.PathMode
+			p2pState = pp.State
+			p2pMTU = pp.MaxPayload
+			directRTT = pp.DirectRTTMs
+		}
 		peers[i] = VLANPeerInfo{
 			ClientID:     p.ClientID,
 			UID:          p.UID,
@@ -1271,6 +1558,10 @@ func (c *Client) VLANStatus() VLANStatus {
 			MTU:          p.MTU,
 			Frag:         p.Frag,
 			Jumbo:        p.Jumbo,
+			PathMode:     pathMode,
+			P2PState:     p2pState,
+			P2PMTU:       p2pMTU,
+			DirectRTTMs:  directRTT,
 			LastSeen:     p.LastSeen,
 			RTTMs:        rttMs,
 			ProbeLossPct: lossPct,

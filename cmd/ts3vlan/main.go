@@ -24,10 +24,13 @@ import (
 const usageText = `ts3vlan — experimental FEAT-029 channel VLAN runner (Phase 0–3)
 
 Usage:
-  ts3vlan probe  [flags]   Run Phase 0 black-box probe (plugincmd + VoiceWhisper NP=0)
-  ts3vlan on     [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -tun / -ctl)
+  ts3vlan probe     [flags]   Run Phase 0 black-box probe (plugincmd + VoiceWhisper NP=0)
+  ts3vlan nat-probe [flags]   Run FEAT-031 Phase 0 standalone NAT / UPnP / NAT-PMP / IPv6 probe
+  ts3vlan hw-probe  [flags]   Run FEAT-031/030 Phase 0 client_*_hardware=0 VoiceWhisper matrix probe
+  ts3vlan on        [flags]   Start persistent VLAN node (REPL + optional -voice / -expose / -fwd / -tun / -ctl)
   ts3vlan off    [flags]   Disable VLAN (and tear down TUN) on a running node (-ctl)
   ts3vlan status [flags]   Query status, peers, voice, relay, and TUN stats (-ctl)
+  ts3vlan retry  [flags]   Reset P2P backoff and retry direct connection (-ctl)
   ts3vlan ping   [flags]   Run WVL1 DataPing RTT check (via -ctl or standalone -addr/-env)
   ts3vlan bench  [flags]   Run DataPing 440B vs 1280B benchmark (via -ctl, standalone, or -pair)
   ts3vlan fwd    [flags]   Manage local TCP/UDP port forward (via -ctl or standalone -addr/-env)
@@ -69,12 +72,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return nil
 		case "probe":
 			args = args[1:]
+		case "nat-probe":
+			return runNATProbeCmd(ctx, args[1:], stdout, stderr)
+		case "hw-probe":
+			return runHWProbeCmd(ctx, args[1:], stdout, stderr)
 		case "on":
 			return runNodeCmd(ctx, args[1:], stdout, stderr)
 		case "off":
 			return runOffCmd(ctx, args[1:], stdout, stderr)
 		case "status":
 			return runStatusCmd(ctx, args[1:], stdout, stderr)
+		case "retry":
+			return runRetryCmd(ctx, args[1:], stdout, stderr)
 		case "ping":
 			return runPingCmd(ctx, args[1:], stdout, stderr)
 		case "bench":

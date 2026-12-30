@@ -222,6 +222,7 @@ type PairKeys struct {
 	Epoch     uint32
 	TXPurpose byte
 	RXPurpose byte
+	shared    [GroupKeySize]byte
 	txRaw     [GroupKeySize]byte
 	rxRaw     [GroupKeySize]byte
 	TX        cipher.AEAD
@@ -269,6 +270,7 @@ func DerivePairKeys(kp *EphemeralKeyPair, peerPub []byte, cid protocol.ChannelId
 	defer zeroBytes(hiToLo)
 
 	pk := &PairKeys{Epoch: epoch}
+	copy(pk.shared[:], shared)
 	if iAmLo {
 		copy(pk.txRaw[:], loToHi)
 		copy(pk.rxRaw[:], hiToLo)
@@ -306,10 +308,49 @@ func (p *PairKeys) Zero() {
 	if p == nil {
 		return
 	}
+	clear(p.shared[:])
 	clear(p.txRaw[:])
 	clear(p.rxRaw[:])
 	p.TX = nil
 	p.RX = nil
+}
+
+// DeriveP2PProbeKeys derives directional HMAC-SHA256 keys for WVP1 packets from this pair's X25519 shared secret.
+func (p *PairKeys) DeriveP2PProbeKeys(cid protocol.ChannelId, myUID, peerUID protocol.Uid, psid string) (txKey, rxKey [GroupKeySize]byte, err error) {
+	if p == nil || p.TX == nil || myUID == "" || peerUID == "" || myUID == peerUID || psid == "" {
+		return txKey, rxKey, errors.New("vlan: invalid inputs for P2P probe key derivation")
+	}
+	var loUID, hiUID protocol.Uid
+	iAmLo := CompareUIDPriority(myUID, peerUID) < 0
+	if iAmLo {
+		loUID, hiUID = myUID, peerUID
+	} else {
+		loUID, hiUID = peerUID, myUID
+	}
+	var salt [12]byte
+	binary.BigEndian.PutUint64(salt[0:8], uint64(cid))
+	binary.BigEndian.PutUint32(salt[8:12], p.Epoch)
+
+	base := "wespeak-p2p-v1|probe-mac|" + fmt.Sprintf("%d", cid) + "|" + string(loUID) + "|" + string(hiUID) + "|" + psid + "|"
+	loToHi, err := hkdf.Key(sha256.New, p.shared[:], salt[:], base+"lo2hi", GroupKeySize)
+	if err != nil {
+		return txKey, rxKey, err
+	}
+	defer zeroBytes(loToHi)
+	hiToLo, err := hkdf.Key(sha256.New, p.shared[:], salt[:], base+"hi2lo", GroupKeySize)
+	if err != nil {
+		return txKey, rxKey, err
+	}
+	defer zeroBytes(hiToLo)
+
+	if iAmLo {
+		copy(txKey[:], loToHi)
+		copy(rxKey[:], hiToLo)
+	} else {
+		copy(txKey[:], hiToLo)
+		copy(rxKey[:], loToHi)
+	}
+	return txKey, rxKey, nil
 }
 
 func groupWrapAAD(cid protocol.ChannelId, epoch uint32, senderUID, receiverUID protocol.Uid) []byte {
@@ -407,13 +448,34 @@ func (g *GroupKeyState) Zero() {
 	g.AEAD = nil
 }
 
-// ReplayWindow implements a 64-bit sliding anti-replay window with separate Check and Commit phases
+// ReplayWindow implements a 256-bit sliding anti-replay window with separate Check and Commit phases
 // so unauthenticated packets can never advance window state before AES-GCM verification succeeds.
+// The 256-bit span absorbs out-of-order bursts when switching between Whisper and P2P paths.
 type ReplayWindow struct {
 	mu          sync.Mutex
 	initialized bool
 	maxSeq      uint32
-	bitmap      uint64
+	bitmap      [4]uint64
+}
+
+func (w *ReplayWindow) shiftLeftLocked(shift uint32) {
+	if shift >= 256 {
+		w.bitmap = [4]uint64{}
+		return
+	}
+	wordShift := int(shift / 64)
+	bitShift := shift % 64
+	for i := 3; i >= 0; i-- {
+		var v uint64
+		src := i - wordShift
+		if src >= 0 {
+			v = w.bitmap[src] << bitShift
+			if bitShift > 0 && src-1 >= 0 {
+				v |= w.bitmap[src-1] >> (64 - bitShift)
+			}
+		}
+		w.bitmap[i] = v
+	}
 }
 
 // Check reports whether seq would be accepted without mutating the window.
@@ -430,10 +492,10 @@ func (w *ReplayWindow) Check(seq uint32) bool {
 		return true
 	}
 	diff := w.maxSeq - seq
-	if diff >= 64 {
+	if diff >= 256 {
 		return false
 	}
-	return (w.bitmap & (uint64(1) << diff)) == 0
+	return (w.bitmap[diff/64] & (uint64(1) << (diff % 64))) == 0
 }
 
 // Commit marks seq as seen (call only after AEAD verification succeeds).
@@ -447,28 +509,25 @@ func (w *ReplayWindow) Commit(seq uint32) bool {
 	if !w.initialized {
 		w.initialized = true
 		w.maxSeq = seq
-		w.bitmap = 1
+		w.bitmap = [4]uint64{1, 0, 0, 0}
 		return true
 	}
 	if seq > w.maxSeq {
-		shift := seq - w.maxSeq
-		if shift >= 64 {
-			w.bitmap = 1
-		} else {
-			w.bitmap = (w.bitmap << shift) | 1
-		}
+		w.shiftLeftLocked(seq - w.maxSeq)
+		w.bitmap[0] |= 1
 		w.maxSeq = seq
 		return true
 	}
 	diff := w.maxSeq - seq
-	if diff >= 64 {
+	if diff >= 256 {
 		return false
 	}
-	bit := uint64(1) << diff
-	if (w.bitmap & bit) != 0 {
+	word := diff / 64
+	bit := uint64(1) << (diff % 64)
+	if (w.bitmap[word] & bit) != 0 {
 		return false
 	}
-	w.bitmap |= bit
+	w.bitmap[word] |= bit
 	return true
 }
 
@@ -477,6 +536,6 @@ func (w *ReplayWindow) Reset() {
 	w.mu.Lock()
 	w.initialized = false
 	w.maxSeq = 0
-	w.bitmap = 0
+	w.bitmap = [4]uint64{}
 	w.mu.Unlock()
 }
