@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"ts3client/client"
+	"ts3client/protocol"
 	"ts3client/storage"
 )
 
@@ -63,6 +65,11 @@ type VLANUpdateConfigReq struct {
 	WintunPath              string `json:"wintunPath,omitempty"`
 	WintunSHA256            string `json:"wintunSha256,omitempty"`
 	AllowUnsignedWintun     bool   `json:"allowUnsignedWintun"`
+	P2PAcceptedPrivacyRisk  bool   `json:"p2pAcceptedPrivacyRisk"`
+	P2PEnabled              bool   `json:"p2pEnabled"`
+	P2PEnableSTUN           *bool  `json:"p2pEnableStun,omitempty"`
+	P2PEnableUPnP           *bool  `json:"p2pEnableUpnp,omitempty"`
+	P2PCustomSTUNServers    string `json:"p2pCustomStunServers,omitempty"`
 }
 
 type VLANConfigResp struct {
@@ -73,6 +80,11 @@ type VLANConfigResp struct {
 	WintunPath              string `json:"wintunPath,omitempty"`
 	WintunSHA256            string `json:"wintunSha256,omitempty"`
 	AllowUnsignedWintun     bool   `json:"allowUnsignedWintun"`
+	P2PAcceptedPrivacyRisk  bool   `json:"p2pAcceptedPrivacyRisk"`
+	P2PEnabled              bool   `json:"p2pEnabled"`
+	P2PEnableSTUN           bool   `json:"p2pEnableStun"`
+	P2PEnableUPnP           bool   `json:"p2pEnableUpnp"`
+	P2PCustomSTUNServers    string `json:"p2pCustomStunServers,omitempty"`
 	FixedMTU                int    `json:"fixedMtu"`
 	FixedPPS                int    `json:"fixedPps"`
 	FixedBytesPerSec        int    `json:"fixedBytesPerSec"`
@@ -101,6 +113,11 @@ type VLANRekeyReq struct {
 	SessionID string `json:"sessionId,omitempty"`
 }
 
+type VLANRetryP2PReq struct {
+	SessionID string `json:"sessionId,omitempty"`
+	ClientID  uint16 `json:"clientId,omitempty"`
+}
+
 type VLANStartTUNReq struct {
 	SessionID string `json:"sessionId,omitempty"`
 }
@@ -110,18 +127,24 @@ type VLANStopTUNReq struct {
 }
 
 type VLANPeerDTO struct {
-	ClientID     uint16    `json:"clientId"`
-	UID          string    `json:"uid"`
-	VIP          string    `json:"vip"`
-	Established  bool      `json:"established"`
-	Epoch        uint32    `json:"epoch"`
-	HasGroupKey  bool      `json:"hasGroupKey"`
-	MTU          int       `json:"mtu"`
-	Frag         bool      `json:"frag"`
-	Jumbo        bool      `json:"jumbo"`
-	LastSeen     time.Time `json:"lastSeen"`
-	RTTMs        float64   `json:"rttMs,omitempty"`
-	ProbeLossPct float64   `json:"probeLossPct,omitempty"`
+	ClientID       uint16    `json:"clientId"`
+	UID            string    `json:"uid"`
+	VIP            string    `json:"vip"`
+	Established    bool      `json:"established"`
+	Epoch          uint32    `json:"epoch"`
+	HasGroupKey    bool      `json:"hasGroupKey"`
+	MTU            int       `json:"mtu"`
+	Frag           bool      `json:"frag"`
+	Jumbo          bool      `json:"jumbo"`
+	PathMode       string    `json:"pathMode,omitempty"`
+	P2PState       string    `json:"p2pState,omitempty"`
+	P2PMTU         int       `json:"p2pMtu,omitempty"`
+	DirectRTTMs    int64     `json:"directRttMs,omitempty"`
+	BackoffLocked  bool      `json:"backoffLocked,omitempty"`
+	FallbackReason string    `json:"fallbackReason,omitempty"`
+	LastSeen       time.Time `json:"lastSeen"`
+	RTTMs          float64   `json:"rttMs,omitempty"`
+	ProbeLossPct   float64   `json:"probeLossPct,omitempty"`
 }
 
 type VLANTUNStatusDTO struct {
@@ -162,6 +185,7 @@ type VLANStatusResp struct {
 	CurrentChannelName   string           `json:"currentChannelName,omitempty"`
 	CurrentChannelIsVLAN bool             `json:"currentChannelIsVlan"`
 	Enabled              bool             `json:"enabled"`
+	P2PEnabled           bool             `json:"p2pEnabled"`
 	InputMuteLocalOnly   bool             `json:"inputMuteLocalOnly,omitempty"`
 	OutputMuteLocalOnly  bool             `json:"outputMuteLocalOnly,omitempty"`
 	AllowJumbo           bool             `json:"allowJumbo"`
@@ -227,18 +251,57 @@ func buildClientVLANConfig(s storage.VLANSettings) client.VLANConfig {
 		allowJumbo = true
 		bps = float64(client.VLANOptimalJumboBPS)
 	}
-	return client.VLANConfig{
-		Enabled:            false,
-		MaxNodes:           client.VLANMaxNodes,
-		MTU:                client.VLANOptimalMTU,
-		AllowFrag:          allowFrag,
-		AllowJumbo:         allowJumbo,
-		GlobalPPS:          client.VLANOptimalPPS,
-		GlobalBytesPerSec:  bps,
-		PerPeerPPS:         client.VLANOptimalPPS,
-		PerPeerBytesPerSec: bps,
-		YieldToVoice:       false,
+	enableSTUN := s.P2PEnableSTUN
+	enableUPnP := s.P2PEnableUPnP
+	var customSTUN []string
+	if parsed, err := parseVLANCustomSTUNServers(s.P2PCustomSTUNServers); err == nil {
+		customSTUN = parsed
 	}
+	return client.VLANConfig{
+		Enabled:              false,
+		MaxNodes:             client.VLANMaxNodes,
+		MTU:                  client.VLANOptimalMTU,
+		AllowFrag:            allowFrag,
+		AllowJumbo:           allowJumbo,
+		P2P:                  s.P2PAcceptedPrivacyRisk && s.P2PEnabled,
+		P2PEnableSTUN:        &enableSTUN,
+		P2PEnableUPnP:        &enableUPnP,
+		P2PCustomSTUNServers: customSTUN,
+		GlobalPPS:            client.VLANOptimalPPS,
+		GlobalBytesPerSec:    bps,
+		PerPeerPPS:           client.VLANOptimalPPS,
+		PerPeerBytesPerSec:   bps,
+		YieldToVoice:         false,
+	}
+}
+
+func parseVLANCustomSTUNServers(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(tok)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return nil, invalidArg("invalid custom probe server %q (want host:port)", tok)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, invalidArg("invalid port in custom probe server %q", tok)
+		}
+		norm := net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port))
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out, nil
 }
 
 func parseVLANBroadcastPorts(raw string) ([]uint16, error) {
@@ -364,6 +427,11 @@ func (s *VLANService) configRespFromSettings(v storage.VLANSettings) VLANConfigR
 		WintunPath:              v.WintunPath,
 		WintunSHA256:            v.WintunSHA256,
 		AllowUnsignedWintun:     v.AllowUnsignedWintun,
+		P2PAcceptedPrivacyRisk:  v.P2PAcceptedPrivacyRisk,
+		P2PEnabled:              v.P2PEnabled,
+		P2PEnableSTUN:           v.P2PEnableSTUN,
+		P2PEnableUPnP:           v.P2PEnableUPnP,
+		P2PCustomSTUNServers:    v.P2PCustomSTUNServers,
 		FixedMTU:                client.VLANOptimalMTU,
 		FixedPPS:                client.VLANOptimalPPS,
 		FixedBytesPerSec:        bps,
@@ -403,8 +471,28 @@ func (s *VLANService) UpdateConfig(ctx context.Context, req VLANUpdateConfigReq)
 	if err != nil {
 		return VLANConfigResp{}, err
 	}
+	stunServers, err := parseVLANCustomSTUNServers(req.P2PCustomSTUNServers)
+	if err != nil {
+		return VLANConfigResp{}, err
+	}
 	if req.AutoEnableOnVLANChannel && !req.AcceptedRisk {
 		return VLANConfigResp{}, invalidArg("must accept experimental VLAN risk notice before enabling auto mode")
+	}
+	if req.P2PEnabled && !req.P2PAcceptedPrivacyRisk {
+		return VLANConfigResp{}, invalidArg("must accept P2P privacy risk notice before enabling direct connection")
+	}
+
+	cur, err := s.loadVLANSettings()
+	if err != nil {
+		return VLANConfigResp{}, err
+	}
+	enableSTUN := cur.P2PEnableSTUN
+	if req.P2PEnableSTUN != nil {
+		enableSTUN = *req.P2PEnableSTUN
+	}
+	enableUPnP := cur.P2PEnableUPnP
+	if req.P2PEnableUPnP != nil {
+		enableUPnP = *req.P2PEnableUPnP
 	}
 
 	next := storage.VLANSettings{
@@ -415,6 +503,11 @@ func (s *VLANService) UpdateConfig(ctx context.Context, req VLANUpdateConfigReq)
 		WintunPath:              strings.TrimSpace(req.WintunPath),
 		WintunSHA256:            sha,
 		AllowUnsignedWintun:     req.AllowUnsignedWintun,
+		P2PAcceptedPrivacyRisk:  req.P2PAcceptedPrivacyRisk,
+		P2PEnabled:              req.P2PEnabled,
+		P2PEnableSTUN:           enableSTUN,
+		P2PEnableUPnP:           enableUPnP,
+		P2PCustomSTUNServers:    strings.Join(stunServers, ","),
 	}
 
 	if _, err := s.app.store.Settings.Update(func(st *storage.Settings) error {
@@ -507,6 +600,34 @@ func (s *VLANService) Rekey(ctx context.Context, req VLANRekeyReq) (VLANStatusRe
 		return VLANStatusResp{}, mapError(err)
 	}
 	s.setFeedback("已触发会话密钥轮换。", "")
+	snap := s.snapshotStatus(sess)
+	s.emitState(sess.id, snap)
+	return snap, nil
+}
+
+// RetryP2P clears direct-connection backoff locks and triggers a retry for ClientID (or all peers when 0).
+func (s *VLANService) RetryP2P(ctx context.Context, req VLANRetryP2PReq) (VLANStatusResp, error) {
+	if err := s.lockOp(ctx); err != nil {
+		return VLANStatusResp{}, err
+	}
+	defer s.unlockOp()
+
+	sess, err := s.app.requireSession(req.SessionID)
+	if err != nil {
+		return VLANStatusResp{}, err
+	}
+	if !sess.cli.VLANStatus().Enabled {
+		s.setFeedback("", friendlyVLANError(client.ErrVLANDisabled))
+		return VLANStatusResp{}, mapError(client.ErrVLANDisabled)
+	}
+	if !sess.cli.VLANP2PStatus().Enabled {
+		s.setFeedback("当前会话未开启点对点直连。", "")
+		snap := s.snapshotStatus(sess)
+		s.emitState(sess.id, snap)
+		return snap, nil
+	}
+	sess.cli.RetryVLANP2P(ctx, protocol.ClientId(req.ClientID))
+	s.setFeedback("已重新发起直连尝试。", "")
 	snap := s.snapshotStatus(sess)
 	s.emitState(sess.id, snap)
 	return snap, nil
@@ -767,6 +888,11 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 	resp.CurrentChannelIsVLAN = isVLANChannelName(chName)
 
 	st := sess.cli.VLANStatus()
+	p2pSt := sess.cli.VLANP2PStatus()
+	p2pByID := make(map[protocol.ClientId]client.VLANP2PPeerStatus, len(p2pSt.Peers))
+	for _, pp := range p2pSt.Peers {
+		p2pByID[pp.ClientID] = pp
+	}
 	peers := make([]VLANPeerDTO, len(st.Peers))
 	var establishedCount int
 	var rttSum, maxRTT, maxLoss float64
@@ -785,19 +911,47 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 				maxLoss = p.ProbeLossPct
 			}
 		}
+		pathMode := p.PathMode
+		p2pState := p.P2PState
+		p2pMTU := p.P2PMTU
+		directRTT := p.DirectRTTMs
+		var backoffLocked bool
+		var fallbackReason string
+		if pp, ok := p2pByID[p.ClientID]; ok {
+			if pathMode == "" {
+				pathMode = pp.PathMode
+			}
+			if p2pState == "" {
+				p2pState = pp.State
+			}
+			if p2pMTU == 0 {
+				p2pMTU = pp.MaxPayload
+			}
+			if directRTT == 0 {
+				directRTT = pp.DirectRTTMs
+			}
+			backoffLocked = pp.BackoffLocked
+			fallbackReason = pp.FallbackReason
+		}
 		peers[i] = VLANPeerDTO{
-			ClientID:     uint16(p.ClientID),
-			UID:          string(p.UID),
-			VIP:          p.VIP,
-			Established:  p.Established,
-			Epoch:        p.Epoch,
-			HasGroupKey:  p.HasGroupKey,
-			MTU:          p.MTU,
-			Frag:         p.Frag,
-			Jumbo:        p.Jumbo,
-			LastSeen:     p.LastSeen,
-			RTTMs:        p.RTTMs,
-			ProbeLossPct: p.ProbeLossPct,
+			ClientID:       uint16(p.ClientID),
+			UID:            string(p.UID),
+			VIP:            p.VIP,
+			Established:    p.Established,
+			Epoch:          p.Epoch,
+			HasGroupKey:    p.HasGroupKey,
+			MTU:            p.MTU,
+			Frag:           p.Frag,
+			Jumbo:          p.Jumbo,
+			PathMode:       pathMode,
+			P2PState:       p2pState,
+			P2PMTU:         p2pMTU,
+			DirectRTTMs:    directRTT,
+			BackoffLocked:  backoffLocked,
+			FallbackReason: fallbackReason,
+			LastSeen:       p.LastSeen,
+			RTTMs:          p.RTTMs,
+			ProbeLossPct:   p.ProbeLossPct,
 		}
 	}
 	sort.Slice(peers, func(i, j int) bool {
@@ -847,6 +1001,7 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 
 	tun := sess.cli.VLANTUNStatus()
 	resp.Enabled = st.Enabled
+	resp.P2PEnabled = p2pSt.Enabled
 	resp.InputMuteLocalOnly = sess.cli.VLANInputMuteKeptLocal()
 	resp.OutputMuteLocalOnly = sess.cli.VLANOutputMuteKeptLocal()
 	resp.OwnVIP = st.OwnVIP

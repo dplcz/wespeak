@@ -75,4 +75,36 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 	st.VLAN.RiskDialogOpen = true
 	st.Bump()
 	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
+
+	// 5. P2P privacy risk dialog + expanded advanced options + peer path badges
+	st.VLAN.RiskDialogOpen = false
+	st.VLAN.P2PRiskDialogOpen = true
+	st.VLAN.P2PAdvancedOpen = true
+	st.VLAN.Config.P2PEnabled = true
+	st.VLAN.Config.P2PEnableSTUN = true
+	st.VLAN.Config.P2PEnableUPnP = true
+	st.VLAN.Status.P2PEnabled = true
+	st.VLAN.Status.Peers = []service.VLANPeerDTO{
+		{ClientID: 2, UID: "peer2", VIP: "10.244.7.34", Established: true, Epoch: 2, PathMode: "p2p_lan", P2PState: "established", DirectRTTMs: 1, LastSeen: time.Now()},
+		{ClientID: 3, UID: "peer3", VIP: "10.244.7.35", Established: true, Epoch: 2, PathMode: "whisper", P2PState: "punching", LastSeen: time.Now()},
+		{ClientID: 4, UID: "peer4", VIP: "10.244.7.36", Established: true, Epoch: 2, PathMode: "whisper", P2PState: "fallback", BackoffLocked: true, LastSeen: time.Now()},
+	}
+	st.Bump()
+	tt := ui.NewTester(func() { AppView(st) }, 1200, 760)
+	defer tt.Close()
+	tt.Frame()
+	for _, want := range []string{"优先点对点直连（实验性）", "高级连接选项", "允许使用公网地址探测服务", "允许路由器自动端口映射", "自定义探测服务器地址", "局域网直连", "连接尝试中", "兼容转发"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected P2P settings text %q, got texts=%v", want, tt.Texts())
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
 }
