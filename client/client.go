@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,6 +66,7 @@ type Client struct {
 	identity         *crypto.Identity
 	sessionGen       uint64
 	connectLostCh    chan error // non-nil only while connectOnce is waiting for initial Book sync
+	migrating        bool
 	reconnecting     bool
 	voluntaryDisc    bool
 	closed           bool
@@ -272,6 +274,16 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 		},
 		OnDisconnect: func(err error) {
 			go c.handleTransportLost(gen, protocol.ReasonLostConnection, "", "", nil, err)
+		},
+		OnNetworkError: func(err error) {
+			c.mu.Lock()
+			canMigrate := c.cfg.Reconnect.isEnabled() && c.state == StateConnected && c.tr != nil
+			c.mu.Unlock()
+			if !canMigrate {
+				go c.handleTransportLost(gen, protocol.ReasonLostConnection, "", "", nil, err)
+				return
+			}
+			c.HandleNetworkChange()
 		},
 	}
 	if c.cfg.Voice.Enabled {
@@ -616,6 +628,24 @@ func (c *Client) activeTransport() (*transport.Client, error) {
 		return nil, ErrNotConnected
 	}
 	return c.tr, nil
+}
+
+// ActiveEndpoints returns the connected UDP transport's local and remote IPs.
+// Returns ok=false when closed, disconnected, or currently reconnecting.
+func (c *Client) ActiveEndpoints() (local, remote netip.Addr, ok bool) {
+	c.mu.Lock()
+	if c.closed || c.state != StateConnected || c.tr == nil {
+		c.mu.Unlock()
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	tr := c.tr
+	c.mu.Unlock()
+	local = tr.LocalIP()
+	remote = tr.RemoteIP()
+	if !remote.IsValid() {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	return local, remote, true
 }
 
 func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone *atomic.Bool, chanListDone, ownEnteredDone chan struct{}) {
