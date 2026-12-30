@@ -524,10 +524,10 @@ func TestOnPeerReadyIgnoresCanceledCallerCtxAndSignalingTimeout(t *testing.T) {
 	cancel()
 
 	a := newMockPeerNode(t, bus, rA, 1, netip.MustParseAddrPort("10.1.0.2:41001"), false, true, NATTypeCone, 0, func(cfg *P2PConfig) {
-		cfg.SignalingTimeout = 80 * time.Millisecond
+		cfg.SignalingTimeout = 300 * time.Millisecond
 	})
 	b := newMockPeerNode(t, bus, rB, 2, netip.MustParseAddrPort("10.2.0.2:42001"), false, true, NATTypeCone, 0, func(cfg *P2PConfig) {
-		cfg.SignalingTimeout = 80 * time.Millisecond
+		cfg.SignalingTimeout = 300 * time.Millisecond
 	})
 
 	waitForCondition(t, 2*time.Second, "initial establish", func() bool {

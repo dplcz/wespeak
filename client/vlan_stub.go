@@ -264,8 +264,11 @@ func (*Client) tryConsumeVLANWhisper([]byte, time.Time) bool               { ret
 func (*Client) isVLANEnabled() bool                                       { return false }
 func (*Client) VLANInputMuteKeptLocal() bool                              { return false }
 func (*Client) VLANOutputMuteKeptLocal() bool                             { return false }
+func (*Client) VLANInputHWKeptActive() bool                               { return false }
+func (*Client) VLANOutputHWKeptActive() bool                              { return false }
 func (*Client) setVLANServerMuteDeferred(bool)                            {}
 func (*Client) setVLANServerOutputMuteDeferred(bool)                      {}
+func (*Client) setVLANServerHWDeferred(bool, bool)                        {}
 func (*Client) handleVLANPluginCommand(*protocol.PluginCommand, time.Time) {}
 func (*Client) notifyVLANPeerLeft(protocol.ClientId)                       {}
 func (*Client) notifyVLANChannelChanged(protocol.ChannelId)                {}

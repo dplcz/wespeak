@@ -359,6 +359,8 @@ type mockPeerNode struct {
 	gotData  [][]byte
 	gotWVS1  [][]byte
 	speaking bool
+	cmdCh    chan func()
+	cmdStop  chan struct{}
 }
 
 func (n *mockPeerNode) OwnClientID() protocol.ClientId          { return n.id }
@@ -398,7 +400,7 @@ func (n *mockPeerNode) SendPluginCmd(ctx context.Context, name, data string, tar
 
 	for _, dst := range dsts {
 		d := dst
-		go func() {
+		fn := func() {
 			in := PluginCommandInput{
 				Name:       name,
 				Data:       data,
@@ -411,7 +413,13 @@ func (n *mockPeerNode) SendPluginCmd(ctx context.Context, name, data string, tar
 			} else {
 				d.mgr.HandlePluginCommand(context.Background(), in)
 			}
-		}()
+		}
+		// Preserve per-recipient FIFO ordering like TS3's reliable command channel
+		// so FEAT-029 hello_ack always runs before FEAT-031 p2p_offer.
+		select {
+		case d.cmdCh <- fn:
+		case <-d.cmdStop:
+		}
 	}
 	return nil
 }
@@ -431,11 +439,23 @@ func newMockPeerNode(t *testing.T, bus *mockTS3Bus, router *mockNATRouter, id pr
 		uid:    protocol.Uid(ts3crypto.UIDFromOmega(omega)),
 		ident:  ident,
 		cid:    protocol.ChannelId(10),
-		bus:    bus,
-		router: router,
-		nat:    natType,
-		delta:  delta,
+		bus:     bus,
+		router:  router,
+		nat:     natType,
+		delta:   delta,
+		cmdCh:   make(chan func(), 256),
+		cmdStop: make(chan struct{}),
 	}
+	go func() {
+		for {
+			select {
+			case <-n.cmdStop:
+				return
+			case fn := <-n.cmdCh:
+				fn()
+			}
+		}
+	}()
 	n.wdp = NewWhisperDataPlane(func(payload []byte, _ bool, _ bool) (uint16, error) {
 		n.bus.whispTx.Add(1)
 		// Parse target IDs directly from C2S NP=0 whisper header: VId(2)+Codec(1)+N(1)+M(1)+ClientId[M]+frame.
@@ -560,6 +580,7 @@ func newMockPeerNode(t *testing.T, bus *mockTS3Bus, router *mockNATRouter, id pr
 		t.Fatalf("vlan Enable: %v", err)
 	}
 	t.Cleanup(func() {
+		close(n.cmdStop)
 		_ = n.mgr.Disable(context.Background())
 		_ = n.p2p.Close()
 	})
