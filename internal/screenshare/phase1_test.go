@@ -482,6 +482,12 @@ func TestManagerZeroViewerGateWatchSwitchAndWindowClose(t *testing.T) {
 	if mgrA.Status().Sharing || mgrB.Status().Watching {
 		t.Fatalf("expected both share and watch stopped after window close (A=%v B=%v)", mgrA.Status().Sharing, mgrB.Status().Watching)
 	}
+	if stA := mgrA.Status(); stA.TXPackets == 0 || stA.TXBytes == 0 {
+		t.Fatalf("expected sharer WVS1 TX stats > 0, got %+v", stA)
+	}
+	if stB := mgrB.Status(); stB.RXPackets == 0 || stB.RXBytes == 0 {
+		t.Fatalf("expected viewer WVS1 RX stats > 0, got %+v", stB)
+	}
 }
 
 type fakeDirectTransport struct {
@@ -602,5 +608,245 @@ func TestHybridScreenTransportP2PAndFallback(t *testing.T) {
 	dt.onPath(2, 0, false)
 	if gotPath != PathWhisperStandard {
 		t.Fatalf("expected PathWhisperStandard, got %v", gotPath)
+	}
+}
+
+func TestFrameReassemblerCompletesAtTimeoutBoundary(t *testing.T) {
+	now := time.Now()
+	r := NewFrameReassembler(77, 200*time.Millisecond)
+
+	// Insert first fragment of an IDR at t=0, then complete it at t=210ms (just past timeout).
+	idrData := make([]byte, 800)
+	frags, err := FragmentFrame(77, 1, 10, true, true, 0, idrData, 400)
+	if err != nil || len(frags) != 2 {
+		t.Fatalf("FragmentFrame: len=%d err=%v", len(frags), err)
+	}
+	if _, ok, _ := r.Add(frags[0].Header, frags[0].Chunk, now); ok {
+		t.Fatalf("should be incomplete")
+	}
+	got, ok, needIDR := r.Add(frags[1].Header, frags[1].Chunk, now.Add(210*time.Millisecond))
+	if !ok || needIDR || got == nil || got.FrameSeq != 1 || len(got.Data) != 800 {
+		t.Fatalf("expected completing fragment to finish IDR despite timeout boundary, ok=%v needIDR=%v got=%v", ok, needIDR, got)
+	}
+
+	// Meanwhile, an unrelated stale frame MUST still expire when another frame arrives.
+	p2, _ := FragmentFrame(77, 2, 70, false, false, 0, make([]byte, 800), 400)
+	p3, _ := FragmentFrame(77, 3, 130, false, false, 0, make([]byte, 400), 400)
+	r.Add(p2[0].Header, p2[0].Chunk, now.Add(220*time.Millisecond))
+	_, ok, needIDR = r.Add(p3[0].Header, p3[0].Chunk, now.Add(450*time.Millisecond))
+	if ok || !needIDR || !r.Stats().AwaitingIDR {
+		t.Fatalf("expected stale unrelated frame 2 to expire, ok=%v needIDR=%v stats=%+v", ok, needIDR, r.Stats())
+	}
+}
+
+func TestManagerAwaitingIDRRetryAndWindowedStats(t *testing.T) {
+	idA, _ := ts3crypto.GenerateIdentity(0)
+	idB, _ := ts3crypto.GenerateIdentity(0)
+	uidAStr, _ := idA.UID()
+	uidBStr, _ := idB.UID()
+	uidA := protocol.Uid(uidAStr)
+	uidB := protocol.Uid(uidBStr)
+	var sharedKey [32]byte
+	for i := range sharedKey {
+		sharedKey[i] = byte(i + 19)
+	}
+
+	var mu sync.Mutex
+	var reqIDRs atomic.Int64
+	var statsMsgs []ControlMessage
+	var mgrB *Manager
+	cryptoA := &fakeCrypto{cid: 10, sid: "s1", epoch: 1, key: sharedKey, keys: map[protocol.ClientId]protocol.Uid{2: uidB}}
+	cryptoB := &fakeCrypto{cid: 10, sid: "s1", epoch: 1, key: sharedKey, keys: map[protocol.ClientId]protocol.Uid{1: uidA}}
+	cipherA := NewGroupSessionCipher(cryptoA)
+
+	hostB := &fakeHost{
+		id: idB, cid: 10, ownID: 2, ownUID: uidB,
+		peers: map[protocol.ClientId]protocol.Uid{1: uidA},
+		sendFn: func(_, data string, _ protocol.PluginTargetMode, _ *protocol.ClientId) {
+			msg, err := DecodeControlMessage(data)
+			if err != nil {
+				return
+			}
+			switch msg.Op {
+			case OpReqIDR:
+				reqIDRs.Add(1)
+			case OpViewerStats:
+				mu.Lock()
+				statsMsgs = append(statsMsgs, msg)
+				mu.Unlock()
+			}
+		},
+	}
+
+	var framesB atomic.Int64
+	mgrB = NewManager(Config{
+		Host: hostB, Crypto: cryptoB, Transport: &fakeTransport{},
+		Factory: CodecFactory{
+			NewDecoder: func(mode DecodeMode, _, _ int) (Decoder, error) {
+				return &fakeDecoder{mode: mode}, nil
+			},
+		},
+		OnFrame: func(YUVFrameEvent) { framesB.Add(1) },
+	})
+	defer mgrB.Close()
+
+	// Announce share from A.
+	startMsg := ControlMessage{
+		Op: OpShareStart, SID: "s1", StreamID: 555, Codec: CodecH264,
+		Preset: PresetLow, W: 1280, H: 720, FPS: 10, SrcKind: SrcKindDisplay, TS: time.Now().UnixMilli(),
+	}
+	omega, sig, err := SignControlMessage(idA, 10, uidA, startMsg)
+	if err != nil {
+		t.Fatalf("SignControlMessage: %v", err)
+	}
+	startMsg.Omega, startMsg.Sig = omega, sig
+	rawStart, _ := EncodeControlMessage(startMsg)
+	invA := protocol.ClientId(1)
+	mgrB.HandlePluginCommand(context.Background(), PluginName, rawStart, &invA, &uidA)
+
+	if err := mgrB.StartWatch(context.Background(), 1); err != nil {
+		t.Fatalf("StartWatch: %v", err)
+	}
+	sendFrag := func(fSeq uint32, isKey bool, idx, cnt uint8) {
+		pkt, _, err := cipherA.SealFragment(nil, WVS1Header{
+			StreamID: 555, FrameSeq: fSeq, TimestampMs: fSeq * 100,
+			FragIdx: idx, FragCnt: cnt, IsKeyFrame: isKey, HasParamSets: isKey,
+		}, []byte{0, 0, 0, 1, 0x65, 1, 2, 3, 4})
+		if err != nil {
+			t.Fatalf("SealFragment: %v", err)
+		}
+		mgrB.ConsumeWVS1Frame(1, pkt, time.Now())
+	}
+
+	// Complete initial IDR #1, then lose fragment 1 of IDR #2 (only fragment 0 arrives) -> awaitingIDR stays true.
+	sendFrag(1, true, 0, 1)
+	sendFrag(2, false, 0, 2) // incomplete P-frame
+	// Force loss via frame #4 gap after completing #3? Even simpler: send incomplete P-frame #2, wait past timeout on retry ticker.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) && reqIDRs.Load() < 2 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if reqIDRs.Load() < 2 {
+		t.Fatalf("expected active awaitingIDR retry to emit >=2 req_idr without incoming IDR, got %d", reqIDRs.Load())
+	}
+
+	// Deliver clean IDR #5 and 4 P-frames; confirm next viewer_stats window reports 0% loss (not cumulative lifetime loss).
+	sendFrag(5, true, 0, 1)
+	for seq := uint32(6); seq <= 9; seq++ {
+		sendFrag(seq, false, 0, 1)
+	}
+	// Wait for first stats interval (captures initial loss), then wait for second clean stats interval.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(statsMsgs)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(statsMsgs) < 2 {
+		t.Fatalf("expected >=2 viewer_stats messages, got %d", len(statsMsgs))
+	}
+	if statsMsgs[0].LossPct <= 0 {
+		t.Fatalf("expected first viewer_stats window to reflect initial loss, got %+v", statsMsgs[0])
+	}
+	if statsMsgs[1].LossPct != 0 {
+		t.Fatalf("expected second clean viewer_stats window to report 0%% loss (not cumulative), got %+v", statsMsgs[1])
+	}
+}
+
+type recordingEncoderFactory struct {
+	mu      sync.Mutex
+	configs []EncoderConfig
+}
+
+func (r *recordingEncoderFactory) newEncoder(cfg EncoderConfig) (Encoder, error) {
+	r.mu.Lock()
+	r.configs = append(r.configs, cfg)
+	r.mu.Unlock()
+	return &fakeEncoder{}, nil
+}
+
+func TestManagerShareEncoderCBRForWhisperAndVBRForP2P(t *testing.T) {
+	idA, _ := ts3crypto.GenerateIdentity(0)
+	idB, _ := ts3crypto.GenerateIdentity(0)
+	uidAStr, _ := idA.UID()
+	uidBStr, _ := idB.UID()
+	uidA, uidB := protocol.Uid(uidAStr), protocol.Uid(uidBStr)
+	var key [32]byte
+	key[0] = 9
+
+	rec := &recordingEncoderFactory{}
+	var capA *fakeCapturer
+	cryptoA := &fakeCrypto{cid: 10, sid: "s1", epoch: 1, key: key, keys: map[protocol.ClientId]protocol.Uid{2: uidB}}
+	hostA := &fakeHost{id: idA, cid: 10, ownID: 1, ownUID: uidA, peers: map[protocol.ClientId]protocol.Uid{2: uidB}}
+	dt := &fakeDirectTransport{ready: map[protocol.ClientId]int{}}
+	ht := NewHybridScreenTransport(NewWhisperScreenTransport(&fakeRawWhisper{}), dt)
+	defer ht.Close()
+
+	mgrA := NewManager(Config{
+		Host: hostA, Crypto: cryptoA, Transport: ht,
+		Factory: CodecFactory{
+			StartCap: func(context.Context, bool, uint64, int, bool) (Capturer, error) {
+				capA = &fakeCapturer{ch: make(chan CapturedFrame, 4)}
+				return capA, nil
+			},
+			NewEncoder: rec.newEncoder,
+		},
+	})
+	defer mgrA.Close()
+
+	if err := mgrA.StartShare(context.Background(), 1, false, PresetLow, false); err != nil {
+		t.Fatalf("StartShare: %v", err)
+	}
+	// Simulate viewer B joining on Whisper path.
+	watchMsg := ControlMessage{Op: OpWatchStart, SID: "s1", StreamID: mgrA.Status().ShareStreamID, TS: time.Now().UnixMilli()}
+	omega, sig, _ := SignControlMessage(idB, 10, uidB, watchMsg)
+	watchMsg.Omega, watchMsg.Sig = omega, sig
+	rawWatch, _ := EncodeControlMessage(watchMsg)
+	invB := protocol.ClientId(2)
+	mgrA.HandlePluginCommand(context.Background(), PluginName, rawWatch, &invB, &uidB)
+	capA.ch <- CapturedFrame{Image: image.NewRGBA(image.Rect(0, 0, 128, 72))}
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		rec.mu.Lock()
+		n := len(rec.configs)
+		rec.mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	rec.mu.Lock()
+	if len(rec.configs) == 0 || rec.configs[0].UsePeakVBR || rec.configs[0].BufferMs != 250 {
+		t.Fatalf("expected Whisper encoder to use CBR (UsePeakVBR=false, BufferMs=250), got %+v", rec.configs)
+	}
+	rec.mu.Unlock()
+
+	// Upgrade peer B to P2P direct -> encoder should recreate with UsePeakVBR=true, BufferMs=350.
+	dt.mu.Lock()
+	dt.ready[2] = 1200
+	cb := dt.onPath
+	dt.mu.Unlock()
+	cb(2, 1200, true)
+	capA.ch <- CapturedFrame{Image: image.NewRGBA(image.Rect(0, 0, 128, 72))}
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		rec.mu.Lock()
+		n := len(rec.configs)
+		rec.mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.configs) < 2 || !rec.configs[1].UsePeakVBR || rec.configs[1].BufferMs != 350 {
+		t.Fatalf("expected P2P encoder to use PeakVBR (UsePeakVBR=true, BufferMs=350), got %+v", rec.configs)
 	}
 }

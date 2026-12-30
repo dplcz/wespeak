@@ -583,6 +583,23 @@ func (pm *P2PManager) Stats() P2PStats {
 	return st
 }
 
+// TouchPeer refreshes an established peer's P2P liveness timestamp and resets fast probe
+// retries after authenticated media (e.g. decrypted WVS1) is received.
+func (pm *P2PManager) TouchPeer(peerID protocol.ClientId, at time.Time) {
+	if !pm.enabled.Load() || pm.closed.Load() || peerID == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = pm.nowFn()
+	}
+	pm.mu.Lock()
+	if p, ok := pm.peers[peerID]; ok && p.state == P2PStateEstablished && at.After(p.lastRecv) {
+		p.lastRecv = at
+		p.fastProbes = 0
+	}
+	pm.mu.Unlock()
+}
+
 // PeerDirectReady implements DirectTransport.
 func (pm *P2PManager) PeerDirectReady(target protocol.ClientId) (int, PathMode, bool) {
 	if !pm.enabled.Load() {

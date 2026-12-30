@@ -201,4 +201,29 @@ func TestVLANChannelStripAndPopoverHeadlessRender(t *testing.T) {
 		t.Fatalf("must not leak raw fallbackReason into UI, texts=%v", mixedPop.Texts())
 	}
 	assertCleanReactiveTest(t, mixedPop)
+
+	// 6. Screen-share WVS1 traffic is reflected in combined headline/strip speeds and breakdown rows.
+	st.VLAN.Status.TXPackets = 10
+	st.VLAN.Status.TXBytes = 5000
+	st.VLAN.Status.RXPackets = 4
+	st.VLAN.Status.RXBytes = 1200
+	st.VLAN.Status.TXBytesPerSec = 1024
+	st.VLAN.Status.RXBytesPerSec = 512
+	st.VLAN.Status.ScreenTXPackets = 250
+	st.VLAN.Status.ScreenTXBytes = 120000
+	st.VLAN.Status.ScreenRXPackets = 120
+	st.VLAN.Status.ScreenRXBytes = 64000
+	st.VLAN.Status.ScreenTXBytesPerSec = 102400
+	st.VLAN.Status.ScreenRXBytesPerSec = 51200
+	st.VLAN.DetailsOpen = true
+	st.Bump()
+	ssPop := ui.NewTester(func() { VLANStatusPopoverContent(st) }, 400, 760)
+	defer ssPop.Close()
+	ssPop.Frame()
+	for _, want := range []string{"屏幕共享速率", "屏幕共享累计", "260 包", "124 包", "151.5 KB/s"} {
+		if !ssPop.HasText(want) {
+			t.Fatalf("expected screen-share stats text %q in popover, texts=%v", want, ssPop.Texts())
+		}
+	}
+	assertCleanReactiveTest(t, ssPop)
 }

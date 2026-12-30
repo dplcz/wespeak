@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -89,13 +90,17 @@ type ScreenShareUIState struct {
 	// Isolated signal bumped on the UI thread when a fresh NV12 frame arrives.
 	FrameSeq *ui.Signal[uint64]
 
-	frameMu    sync.Mutex
-	slots      [3]screenNV12Slot
-	displayed  int
-	pending    int
-	writing    int
-	hasPending bool
-	unsubFrame func()
+	frameMu        sync.Mutex
+	slots          [3]screenNV12Slot
+	displayed      int
+	pending        int
+	writing        int
+	hasPending     bool
+	unsubFrame     func()
+	watchOpMu      sync.Mutex
+	watchOpRunning bool
+	watchOpQueue   []func()
+	watchOpSeq     atomic.Uint64
 }
 
 func (s *AppStore) initScreenShareSync() {
@@ -363,6 +368,33 @@ func (s *AppStore) SetScreenPreset(preset string) {
 	}()
 }
 
+func (s *AppStore) enqueueScreenWatchOp(fn func()) {
+	s.Screen.watchOpMu.Lock()
+	s.Screen.watchOpQueue = append(s.Screen.watchOpQueue, fn)
+	if s.Screen.watchOpRunning {
+		s.Screen.watchOpMu.Unlock()
+		return
+	}
+	s.Screen.watchOpRunning = true
+	s.Screen.watchOpMu.Unlock()
+
+	go func() {
+		for {
+			s.Screen.watchOpMu.Lock()
+			if len(s.Screen.watchOpQueue) == 0 {
+				s.Screen.watchOpRunning = false
+				s.Screen.watchOpMu.Unlock()
+				return
+			}
+			op := s.Screen.watchOpQueue[0]
+			s.Screen.watchOpQueue[0] = nil
+			s.Screen.watchOpQueue = s.Screen.watchOpQueue[1:]
+			s.Screen.watchOpMu.Unlock()
+			op()
+		}
+	}()
+}
+
 // StartScreenWatch subscribes to ownerID's shared screen.
 func (s *AppStore) StartScreenWatch(ownerID uint16) {
 	if s.App == nil || s.App.ScreenShare == nil {
@@ -370,12 +402,16 @@ func (s *AppStore) StartScreenWatch(ownerID uint16) {
 	}
 	sessID := s.ActiveSessionID
 	s.Screen.StageCollapsed = false
-	go func() {
+	seq := s.Screen.watchOpSeq.Add(1)
+	s.enqueueScreenWatchOp(func() {
 		resp, err := s.App.ScreenShare.StartWatch(context.Background(), service.ScreenStartWatchReq{
 			SessionID: sessID,
 			ClientID:  ownerID,
 		})
 		s.DispatchUI(func() {
+			if seq != s.Screen.watchOpSeq.Load() {
+				return
+			}
 			if err != nil {
 				s.PushErrorToast(err)
 				s.Bump()
@@ -385,7 +421,7 @@ func (s *AppStore) StartScreenWatch(ownerID uint16) {
 			s.syncScreenMemoryBudget()
 			s.Bump()
 		})
-	}()
+	})
 }
 
 // StopScreenWatch stops watching the active shared screen.
@@ -399,16 +435,20 @@ func (s *AppStore) StopScreenWatch() {
 	}
 	s.Screen.PopoutOpen = false
 	s.ClearScreenFrameBuffer()
-	go func() {
+	seq := s.Screen.watchOpSeq.Add(1)
+	s.enqueueScreenWatchOp(func() {
 		resp, err := s.App.ScreenShare.StopWatch(context.Background(), service.ScreenStopWatchReq{SessionID: sessID})
 		s.DispatchUI(func() {
+			if seq != s.Screen.watchOpSeq.Load() {
+				return
+			}
 			if err == nil {
 				s.Screen.Status = resp
 			}
 			s.syncScreenMemoryBudget()
 			s.Bump()
 		})
-	}()
+	})
 }
 
 // SetScreenDecodeMode hot-switches watching decode mode ("auto"/"hw"/"sw").

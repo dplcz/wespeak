@@ -477,7 +477,10 @@ func VLANChannelStrip(st *store.AppStore, p *theme.Palette) {
 					)
 					ui.Text(func() string {
 						st.Revision.Get()
-						return formatVLANRatePair(st.VLAN.Status.TXBytesPerSec, st.VLAN.Status.RXBytesPerSec)
+						return formatVLANRatePair(
+							st.VLAN.Status.TXBytesPerSec+st.VLAN.Status.ScreenTXBytesPerSec,
+							st.VLAN.Status.RXBytesPerSec+st.VLAN.Status.ScreenRXBytesPerSec,
+						)
 					}).Style(
 						s.FontSize(11.5),
 						s.FontFeatures("tnum"),
@@ -697,7 +700,8 @@ func VLANStatusPopoverContent(st *store.AppStore) {
 					})
 					netMetricBox(st, "实时流量", func() string {
 						st.Revision.Get()
-						return theme.FormatBandwidth(st.VLAN.Status.TXBytesPerSec + st.VLAN.Status.RXBytesPerSec)
+						vs := st.VLAN.Status
+						return theme.FormatBandwidth(vs.TXBytesPerSec + vs.RXBytesPerSec + vs.ScreenTXBytesPerSec + vs.ScreenRXBytesPerSec)
 					})
 				})
 
@@ -915,10 +919,14 @@ func VLANStatusPopoverContent(st *store.AppStore) {
 							}
 							kvRow(p, "本机地址", ownIP)
 							kvRow(p, "密钥纪元", fmt.Sprintf("%d", status.OwnEpoch))
-							kvRow(p, "上传速度", theme.FormatBandwidth(status.TXBytesPerSec))
-							kvRow(p, "下载速度", theme.FormatBandwidth(status.RXBytesPerSec))
-							kvRow(p, "累计发送", fmt.Sprintf("%d 包 · %s", status.TXPackets, theme.FormatBytes(status.TXBytes)))
-							kvRow(p, "累计接收", fmt.Sprintf("%d 包 · %s", status.RXPackets, theme.FormatBytes(status.RXBytes)))
+							kvRow(p, "上传速度", theme.FormatBandwidth(status.TXBytesPerSec+status.ScreenTXBytesPerSec))
+							kvRow(p, "下载速度", theme.FormatBandwidth(status.RXBytesPerSec+status.ScreenRXBytesPerSec))
+							kvRow(p, "累计发送", fmt.Sprintf("%d 包 · %s", status.TXPackets+status.ScreenTXPackets, theme.FormatBytes(status.TXBytes+status.ScreenTXBytes)))
+							kvRow(p, "累计接收", fmt.Sprintf("%d 包 · %s", status.RXPackets+status.ScreenRXPackets, theme.FormatBytes(status.RXBytes+status.ScreenRXBytes)))
+							if status.ScreenTXPackets > 0 || status.ScreenRXPackets > 0 || status.ScreenTXBytesPerSec > 0 || status.ScreenRXBytesPerSec > 0 {
+								kvRow(p, "屏幕共享速率", formatVLANRatePair(status.ScreenTXBytesPerSec, status.ScreenRXBytesPerSec))
+								kvRow(p, "屏幕共享累计", fmt.Sprintf("↑ %d 包 · %s  ↓ %d 包 · %s", status.ScreenTXPackets, theme.FormatBytes(status.ScreenTXBytes), status.ScreenRXPackets, theme.FormatBytes(status.ScreenRXBytes)))
+							}
 							kvRow(p, "异常丢弃", fmt.Sprintf("%d/s（累计 %d）", status.DroppedPerSec, status.DroppedTotal))
 							kvRow(p, "解密/重放/格式", fmt.Sprintf("%d / %d / %d", status.DecryptErrors, status.ReplayDrops, status.MalformedFrames))
 							kvRow(p, "分片超时/错误/限速", fmt.Sprintf("%d / %d / %d", status.FragTimeouts, status.FragErrors, status.DroppedRateLimit))

@@ -516,8 +516,18 @@ func (s *mfEncoderState) loop(reqCh <-chan encReq) {
 			return
 		case encReqBitrate:
 			if s.codecAPI != 0 && req.bitrate > 0 {
+				peakMul := 1.2
+				if s.cfg.UsePeakVBR {
+					peakMul = 1.35
+				}
+				maxBR := uint32(float64(req.bitrate) * peakMul)
 				err := codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonMeanBitRate, uint32(req.bitrate))
-				_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonMaxBitRate, uint32(float64(req.bitrate)*1.35))
+				_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonMaxBitRate, maxBR)
+				bufBytes := uint32(int64(maxBR) * int64(s.cfg.BufferMs) / 8000)
+				if bufBytes < 16384 {
+					bufBytes = 16384
+				}
+				_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonBufferSize, bufBytes)
 				req.resp <- encResp{err: err}
 			} else {
 				req.resp <- encResp{}
@@ -713,7 +723,9 @@ func (s *mfEncoderState) encodeFrame(frame *NV12Frame, forceIDR bool) (*EncodedP
 				}
 				if len(chunk) > 0 {
 					raw = append(raw, chunk...)
-					goto doneAsync
+					if fed {
+						goto doneAsync
+					}
 				}
 			}
 		}

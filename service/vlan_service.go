@@ -37,14 +37,18 @@ type VLANService struct {
 	lastError        string
 	tunAutoAttempted bool
 
-	lastProbeAt  time.Time
-	lastRateAt   time.Time
-	lastTXBytes  uint64
-	lastRXBytes  uint64
-	lastDropped  uint64
-	lastTXBPS    uint64
-	lastRXBPS    uint64
-	lastDropRate uint64
+	lastProbeAt       time.Time
+	lastRateAt        time.Time
+	lastTXBytes       uint64
+	lastRXBytes       uint64
+	lastDropped       uint64
+	lastTXBPS         uint64
+	lastRXBPS         uint64
+	lastDropRate      uint64
+	lastScreenTXBytes uint64
+	lastScreenRXBytes uint64
+	lastScreenTXBPS   uint64
+	lastScreenRXBPS   uint64
 }
 
 // --- Bindable DTOs (pure JSON structs, camelCase tags, zero internal types) ---
@@ -199,6 +203,12 @@ type VLANStatusResp struct {
 	RXBytes              uint64           `json:"rxBytes"`
 	TXBytesPerSec        uint64           `json:"txBytesPerSec"`
 	RXBytesPerSec        uint64           `json:"rxBytesPerSec"`
+	ScreenTXPackets      uint64           `json:"screenTxPackets,omitempty"`
+	ScreenTXBytes        uint64           `json:"screenTxBytes,omitempty"`
+	ScreenRXPackets      uint64           `json:"screenRxPackets,omitempty"`
+	ScreenRXBytes        uint64           `json:"screenRxBytes,omitempty"`
+	ScreenTXBytesPerSec  uint64           `json:"screenTxBytesPerSec,omitempty"`
+	ScreenRXBytesPerSec  uint64           `json:"screenRxBytesPerSec,omitempty"`
 	DroppedTotal         uint64           `json:"droppedTotal"`
 	DroppedPerSec        uint64           `json:"droppedPerSec"`
 	DecryptErrors        uint64           `json:"decryptErrors"`
@@ -697,6 +707,10 @@ func (s *VLANService) resetRateStateLocked() {
 	s.lastTXBPS = 0
 	s.lastRXBPS = 0
 	s.lastDropRate = 0
+	s.lastScreenTXBytes = 0
+	s.lastScreenRXBytes = 0
+	s.lastScreenTXBPS = 0
+	s.lastScreenRXBPS = 0
 }
 
 func (s *VLANService) onDisconnected(sessionID string) {
@@ -965,7 +979,8 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 		st.FragTimeouts + st.FragErrors + st.DroppedRateLimit + st.DroppedVoiceYield +
 		st.DroppedInvalidCtrl + st.DroppedCrossChannel + st.DroppedNodeLimit + st.SigErrors + st.CtrlRateDrops
 
-	var txBPS, rxBPS, dropRate uint64
+	screenSt := sess.cli.ScreenShareStatus()
+	var txBPS, rxBPS, dropRate, screenTXBPS, screenRXBPS uint64
 	now := time.Now()
 	s.mu.Lock()
 	if !st.Enabled {
@@ -976,20 +991,36 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 				s.lastTXBPS = uint64(float64(st.TXBytes-s.lastTXBytes) / dt)
 				s.lastRXBPS = uint64(float64(st.RXBytes-s.lastRXBytes) / dt)
 				s.lastDropRate = uint64(float64(droppedTotal-s.lastDropped) / dt)
+				if screenSt.TXBytes >= s.lastScreenTXBytes {
+					s.lastScreenTXBPS = uint64(float64(screenSt.TXBytes-s.lastScreenTXBytes) / dt)
+				} else {
+					s.lastScreenTXBPS = 0
+				}
+				if screenSt.RXBytes >= s.lastScreenRXBytes {
+					s.lastScreenRXBPS = uint64(float64(screenSt.RXBytes-s.lastScreenRXBytes) / dt)
+				} else {
+					s.lastScreenRXBPS = 0
+				}
 				s.lastRateAt = now
 				s.lastTXBytes = st.TXBytes
 				s.lastRXBytes = st.RXBytes
 				s.lastDropped = droppedTotal
+				s.lastScreenTXBytes = screenSt.TXBytes
+				s.lastScreenRXBytes = screenSt.RXBytes
 			}
 		} else {
 			s.lastRateAt = now
 			s.lastTXBytes = st.TXBytes
 			s.lastRXBytes = st.RXBytes
 			s.lastDropped = droppedTotal
+			s.lastScreenTXBytes = screenSt.TXBytes
+			s.lastScreenRXBytes = screenSt.RXBytes
 		}
 		txBPS = s.lastTXBPS
 		rxBPS = s.lastRXBPS
 		dropRate = s.lastDropRate
+		screenTXBPS = s.lastScreenTXBPS
+		screenRXBPS = s.lastScreenRXBPS
 	}
 	s.mu.Unlock()
 
@@ -1014,6 +1045,12 @@ func (s *VLANService) snapshotStatus(sess *activeSession) VLANStatusResp {
 	resp.RXBytes = st.RXBytes
 	resp.TXBytesPerSec = txBPS
 	resp.RXBytesPerSec = rxBPS
+	resp.ScreenTXPackets = screenSt.TXPackets
+	resp.ScreenTXBytes = screenSt.TXBytes
+	resp.ScreenRXPackets = screenSt.RXPackets
+	resp.ScreenRXBytes = screenSt.RXBytes
+	resp.ScreenTXBytesPerSec = screenTXBPS
+	resp.ScreenRXBytesPerSec = screenRXBPS
 	resp.DroppedTotal = droppedTotal
 	resp.DroppedPerSec = dropRate
 	resp.DecryptErrors = st.DecryptErrors

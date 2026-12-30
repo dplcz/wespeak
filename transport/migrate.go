@@ -52,7 +52,14 @@ func openUnconnectedUDP(remote netip.AddrPort) (*net.UDPConn, error) {
 	if remote.IsValid() && remote.Addr().Unmap().Is6() {
 		network = "udp6"
 	}
-	return net.ListenUDP(network, nil)
+	conn, err := net.ListenUDP(network, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Best-effort larger OS buffers to avoid Windows default 64 KiB SO_RCVBUF drops on Whisper bursts.
+	_ = conn.SetReadBuffer(2 << 20)
+	_ = conn.SetWriteBuffer(1 << 20)
+	return conn, nil
 }
 
 // probeRouteLocalIP asks the OS routing table which local source IP would be

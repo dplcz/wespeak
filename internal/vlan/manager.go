@@ -191,6 +191,7 @@ type peerState struct {
 	jumboWarned  bool
 	lastSeen     time.Time
 	lastPingSent time.Time
+	nextPingAt   time.Time
 
 	curPair       *PairKeys
 	prevPair      *PairKeys
@@ -286,6 +287,7 @@ type Manager struct {
 	nextGroupHookID uint64
 	lifecycle       PeerLifecycleHooks
 	peers           map[protocol.ClientId]*peerState
+	lastRehello     map[protocol.ClientId]time.Time
 	stats           Stats
 }
 
@@ -316,9 +318,10 @@ func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
 		nowFn:      time.Now,
 		onPayload:  cfg.OnPayload,
 		onDataPong: cfg.OnDataPong,
-		pongHooks:  make(map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)),
-		groupHooks: make(map[uint64]GroupCryptoHooks),
-		peers:      make(map[protocol.ClientId]*peerState),
+		pongHooks:   make(map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)),
+		groupHooks:  make(map[uint64]GroupCryptoHooks),
+		peers:       make(map[protocol.ClientId]*peerState),
+		lastRehello: make(map[protocol.ClientId]time.Time),
 	}
 }
 
@@ -375,6 +378,77 @@ func (m *Manager) IsPeerEstablished(peerID protocol.ClientId) (protocol.Uid, boo
 	}
 	m.mu.Unlock()
 	return uid, ok
+}
+
+// TouchPeer refreshes peerID's liveness timestamp after authenticated traffic (e.g. WVS1
+// or verified screen-share control) without modifying VLAN TX/RX traffic counters.
+func (m *Manager) TouchPeer(peerID protocol.ClientId, at time.Time) {
+	if !m.enabled.Load() || peerID == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = m.nowFn()
+	}
+	m.mu.Lock()
+	if p, ok := m.peers[peerID]; ok && p.curPair != nil && at.After(p.lastSeen) {
+		p.lastSeen = at
+	}
+	m.mu.Unlock()
+}
+
+const (
+	defaultPingRetryBackoff = 5 * time.Second
+	rehelloCooldown         = 8 * time.Second
+)
+
+func (m *Manager) pingRetryBackoff() time.Duration {
+	d := defaultPingRetryBackoff
+	if m.cfg.KeepaliveInterval > 0 && d > m.cfg.KeepaliveInterval/2 {
+		d = m.cfg.KeepaliveInterval / 2
+		if d < time.Millisecond {
+			d = time.Millisecond
+		}
+	}
+	return d
+}
+
+func (m *Manager) prepareRehelloLocked(peerID protocol.ClientId, now time.Time) (ControlMessage, bool) {
+	if !m.enabled.Load() || m.ownKP == nil || m.host == nil || peerID == 0 || peerID == m.host.OwnClientID() {
+		return ControlMessage{}, false
+	}
+	if p, exists := m.peers[peerID]; exists && p.curPair != nil {
+		return ControlMessage{}, false
+	}
+	if m.lastRehello == nil {
+		m.lastRehello = make(map[protocol.ClientId]time.Time)
+	}
+	if last, ok := m.lastRehello[peerID]; ok && now.Sub(last) < rehelloCooldown {
+		return ControlMessage{}, false
+	}
+	m.lastRehello[peerID] = now
+	return m.makeHelloLocked(), true
+}
+
+// MaybeRehandshakePeer sends a rate-limited unicast OpHello to an in-channel peer
+// that is missing or not yet established in the local VLAN peer table.
+func (m *Manager) MaybeRehandshakePeer(ctx context.Context, peerID protocol.ClientId) {
+	if !m.enabled.Load() || m.host == nil || peerID == 0 || peerID == m.host.OwnClientID() {
+		return
+	}
+	bookUID, inChan := m.host.PeerInCurrentChannel(peerID)
+	if !inChan || bookUID == "" || bookUID == m.host.OwnUID() {
+		return
+	}
+	m.mu.Lock()
+	hello, ok := m.prepareRehelloLocked(peerID, m.nowFn())
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	target := peerID
+	if err := m.sendControl(ctx, hello, protocol.PluginTargetModeClient, &target); err != nil {
+		m.logf("[vlan] re-handshake OpHello to peer %d failed: %v", peerID, err)
+	}
 }
 
 // EstablishedPeers returns a snapshot of currently established peer client IDs.
@@ -661,6 +735,7 @@ func (m *Manager) resetSessionLocked(cid protocol.ChannelId) error {
 		p.zero()
 		delete(m.peers, id)
 	}
+	clear(m.lastRehello)
 	m.limiter.ResetPeers()
 	m.p2pLimiter.ResetPeers()
 	if m.ownKP != nil {
@@ -703,6 +778,7 @@ func (m *Manager) clearAllLocked() {
 		p.zero()
 		delete(m.peers, id)
 	}
+	clear(m.lastRehello)
 	m.limiter.ResetPeers()
 	m.p2pLimiter.ResetPeers()
 	if m.ownKP != nil {
@@ -778,6 +854,7 @@ func (m *Manager) OnPeerLeft(clientID protocol.ClientId) {
 		gh        []GroupCryptoHooks
 	)
 	m.mu.Lock()
+	delete(m.lastRehello, clientID)
 	if p, ok := m.peers[clientID]; ok {
 		p.zero()
 		delete(m.peers, clientID)
@@ -1054,9 +1131,22 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 			ghLeft = m.snapshotGroupHooksLocked()
 		}
 	case OpPing:
-		// Control-plane keepalive; update lastSeen if already whitelisted.
-		if p, ok := m.peers[invID]; ok {
-			p.lastSeen = now
+		// Control-plane keepalive; refresh lastSeen if established, otherwise trigger
+		// a rate-limited unicast OpHello to recover from one-sided eviction.
+		if p, ok := m.peers[invID]; ok && p.curPair != nil {
+			if now.After(p.lastSeen) {
+				p.lastSeen = now
+			}
+		} else {
+			if p != nil && now.After(p.lastSeen) {
+				p.lastSeen = now
+			}
+			if hello, ok := m.prepareRehelloLocked(invID, now); ok {
+				targetID := invID
+				replies = append(replies, func() {
+					_ = m.sendControl(ctx, hello, protocol.PluginTargetModeClient, &targetID)
+				})
+			}
 		}
 	default:
 		m.stats.DroppedInvalidCtrl++
@@ -1281,6 +1371,7 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 		return replies
 	}
 	p.sentGroupEpoch = p.curPair.Epoch
+	delete(m.lastRehello, invID)
 	ownPub := m.ownKP.PublicBytes()
 	ack := ControlMessage{
 		Op:    OpHelloAck,
@@ -1355,6 +1446,7 @@ func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.Clien
 		}
 		return nil
 	}
+	delete(m.lastRehello, invID)
 
 	var replies []func()
 	if conflict := m.arbitrateVIPLocked(p, peerVIP); conflict != nil {
@@ -1602,6 +1694,7 @@ func (m *Manager) Maintain(ctx context.Context) error {
 	}
 	type pingJob struct {
 		target protocol.ClientId
+		sentAt time.Time
 		msg    ControlMessage
 	}
 
@@ -1611,6 +1704,7 @@ func (m *Manager) Maintain(ctx context.Context) error {
 		needRekey bool
 		onExpired func(protocol.ClientId)
 	)
+	retryBackoff := m.pingRetryBackoff()
 	m.mu.Lock()
 	if !m.enabled.Load() {
 		m.mu.Unlock()
@@ -1630,11 +1724,13 @@ func (m *Manager) Maintain(ctx context.Context) error {
 			m.logf("[vlan] evicted stale peer %d (lastSeen=%s)", id, now.Sub(p.lastSeen).Round(time.Second))
 			continue
 		}
-		if p.curPair != nil && m.cfg.KeepaliveInterval > 0 && (p.lastPingSent.IsZero() || now.Sub(p.lastPingSent) >= m.cfg.KeepaliveInterval) {
-			p.lastPingSent = now
+		if p.curPair != nil && m.cfg.KeepaliveInterval > 0 && (p.nextPingAt.IsZero() || !now.Before(p.nextPingAt)) {
+			// Reserve a short retry window while in flight; only advance lastPingSent on success.
+			p.nextPingAt = now.Add(retryBackoff)
 			m.pingSeq++
 			pings = append(pings, pingJob{
 				target: id,
+				sentAt: now,
 				msg: ControlMessage{
 					Op:  OpPing,
 					SID: m.sid,
@@ -1681,6 +1777,13 @@ func (m *Manager) Maintain(ctx context.Context) error {
 		}
 		m.mu.Lock()
 		m.stats.KeepalivesSent++
+		if p, ok := m.peers[tgt]; ok && p.curPair != nil && !j.sentAt.Before(p.lastPingSent) {
+			p.lastPingSent = j.sentAt
+			next := j.sentAt.Add(m.cfg.KeepaliveInterval)
+			if next.After(p.nextPingAt) {
+				p.nextPingAt = next
+			}
+		}
 		m.mu.Unlock()
 	}
 	if needRekey {
