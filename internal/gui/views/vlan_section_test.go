@@ -26,16 +26,21 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 
 	st := store.NewAppStore(app)
 	defer st.Shutdown()
+	st.Dispatch = func(func()) {}
 	st.Bootstrap()
 	st.Navigate(store.PageSettings)
 
 	// 1. Collapsed by default
-	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
+	t1 := ui.NewTester(func() { AppView(st) }, 1200, 760)
+	t1.Frame()
+	t1.Close()
 
 	// 2. Expanded, disconnected
 	st.VLAN.Expanded = true
 	st.Bump()
-	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
+	t2 := ui.NewTester(func() { AppView(st) }, 1200, 760)
+	t2.Frame()
+	t2.Close()
 
 	// 3. Expanded, active with peers, warnings, jumbo banner, embedded TUN info
 	st.RelaunchElevated = func() error { return nil }
@@ -69,12 +74,16 @@ func TestVLANSectionHeadlessRenderStates(t *testing.T) {
 		SHA256:            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		AuthenticodeValid: true,
 	}
-	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
+	t3 := ui.NewTester(func() { AppView(st) }, 1200, 760)
+	t3.Frame()
+	t3.Close()
 
 	// 4. Risk confirmation dialog open
 	st.VLAN.RiskDialogOpen = true
 	st.Bump()
-	ui.NewTester(func() { AppView(st) }, 1200, 760).Frame()
+	t4 := ui.NewTester(func() { AppView(st) }, 1200, 760)
+	t4.Frame()
+	t4.Close()
 
 	// 5. P2P privacy risk dialog + expanded advanced options + peer path badges
 	st.VLAN.RiskDialogOpen = false

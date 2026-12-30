@@ -113,6 +113,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 
 	// Phone portrait (390x844): PhoneMode active, mobile bottom nav shown, no desktop Ctrl+K badge.
 	phone := ui.NewTester(func() { AppView(st) }, 390, 844)
+	defer phone.Close()
 	phone.Frame()
 	if !st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=true CompactMode=true at 390px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -126,6 +127,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 
 	// Tablet (900x700): PhoneMode off, CompactMode on, existing desktop/tablet shell preserved.
 	tablet := ui.NewTester(func() { AppView(st) }, 900, 700)
+	defer tablet.Close()
 	tablet.Frame()
 	if st.PhoneMode || !st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=true at 900px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -136,6 +138,7 @@ func TestPhoneVsTabletBreakpoints(t *testing.T) {
 
 	// Desktop (1280x800): both compact and phone modes off.
 	desktop := ui.NewTester(func() { AppView(st) }, 1280, 800)
+	defer desktop.Close()
 	desktop.Frame()
 	if st.PhoneMode || st.CompactMode {
 		t.Fatalf("expected PhoneMode=false CompactMode=false at 1280px, got phone=%v compact=%v", st.PhoneMode, st.CompactMode)
@@ -153,6 +156,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newMobileTestStore(t, false)
 			tester := ui.NewTester(func() { AppView(st) }, float32(tc.w), float32(tc.h))
+			defer tester.Close()
 			tester.Frame()
 
 			maxW := float32(tc.w)
@@ -172,6 +176,7 @@ func TestPhoneWelcomeHubLayoutWithinBounds(t *testing.T) {
 func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 	st := newMobileTestStore(t, true)
 	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
+	defer tester.Close()
 	tester.Frame()
 
 	// Default connected tab on phone is Channel Tree with inline Join button and VoiceDock.
@@ -253,17 +258,41 @@ func TestPhoneConnectedWorkspaceChannelChatAndSheets(t *testing.T) {
 }
 
 func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
-	st := newMobileTestStore(t, false)
+	var dispatchMu sync.Mutex
+	var pendingDispatch []func()
+	st := newMobileTestStoreWithDispatch(t, false, func(fn func()) {
+		dispatchMu.Lock()
+		pendingDispatch = append(pendingDispatch, fn)
+		dispatchMu.Unlock()
+	})
+	drainDispatch := func() {
+		for {
+			dispatchMu.Lock()
+			if len(pendingDispatch) == 0 {
+				dispatchMu.Unlock()
+				return
+			}
+			batch := pendingDispatch
+			pendingDispatch = nil
+			dispatchMu.Unlock()
+			for _, fn := range batch {
+				fn()
+			}
+		}
+	}
 	tester := ui.NewTester(func() { AppView(st) }, 360, 780)
+	defer tester.Close()
 
 	// Bookmarks page
 	st.Navigate(store.PageBookmarks)
+	drainDispatch()
 	tester.Frame()
 	assertWithinWidth(t, tester, "服务器书签", 360)
 	assertWithinWidth(t, tester, "好友开黑房", 360)
 
 	// Identities list -> detail master/detail flow
 	st.Navigate(store.PageIdentities)
+	drainDispatch()
 	tester.Frame()
 	assertWithinWidth(t, tester, "身份管理", 360)
 	assertWithinWidth(t, tester, "默认账号", 360)
@@ -276,12 +305,14 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 
 	// Audio page (remembers return page)
 	st.Navigate(store.PageSettings)
+	drainDispatch()
 	tester.Frame()
 	assertWithinWidth(t, tester, "通用设置", 360)
 	assertWithinWidth(t, tester, "外观", 360)
 	assertWithinWidth(t, tester, "音频设置", 360)
 
 	st.Navigate(store.PageAudio)
+	drainDispatch()
 	tester.Frame()
 	if st.MobileAudioReturnPage != store.PageSettings {
 		t.Fatalf("expected MobileAudioReturnPage=PageSettings, got %q", st.MobileAudioReturnPage)
@@ -411,6 +442,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 	tester := ui.NewTester(func() {
 		AppView(st)
 	}, 360, 780)
+	defer tester.Close()
 	drainDispatch()
 	tester.Frame()
 
@@ -568,6 +600,7 @@ func TestIdentityExportUsesSaveDataDialog(t *testing.T) {
 	tester := ui.NewTester(func() {
 		AppView(st)
 	}, 390, 844)
+	defer tester.Close()
 	tester.Frame()
 	assertWithinWidth(t, tester, "导出 .ini", 390)
 
@@ -604,6 +637,7 @@ func TestSettingsDiagnosticsCardRendersWithinPhoneWidth(t *testing.T) {
 	st.ClearLogs = func() { cleared = true }
 
 	tester := ui.NewTester(func() { AppView(st) }, 360, 2200)
+	defer tester.Close()
 	tester.Frame()
 	assertWithinWidth(t, tester, "诊断日志", 360)
 	if err := tester.Click("诊断日志"); err != nil {
