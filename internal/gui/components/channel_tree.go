@@ -1225,9 +1225,9 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 			st.Revision.Get()
 			cl := liveCl()
 			var b strings.Builder
-			fmt.Fprintf(&b, "f:%v%v%v%v%v%v%v|ic:%d:%v|d:%v|",
+			fmt.Fprintf(&b, "f:%v%v%v%v%v%v%v|sh:%v|ic:%d:%v|d:%v|",
 				cl.IsRecording, cl.IsChannelCommander, cl.IsAway, cl.OutputMuted, cl.InputMuted,
-				cl.TalkPowerRequesting, st.HasCustomUserVolume(cl.UID),
+				cl.TalkPowerRequesting, st.HasCustomUserVolume(cl.UID), st.IsClientSharing(cl.ID),
 				cl.IconID, st.IconBitmap(cl.IconID) != nil, st.PaletteTokens().Dark)
 			for _, g := range sess.ClientServerGroups(cl) {
 				fmt.Fprintf(&b, "s:%d:%s:%d:%v;", g.ID, g.Name, g.IconID, st.IconBitmap(g.IconID) != nil)
@@ -1241,6 +1241,9 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 			cl := liveCl()
 			curP := st.PaletteTokens()
 			clientFlags(curP, cl, false)
+			if st.IsClientSharing(cl.ID) {
+				ui.Text("共享中").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(curP.Accent), style.Padding(1, 5), style.Radius(999), style.Background(curP.AccentSoft), style.SingleLine(true), style.NoShrink(true))
+			}
 			if cl.IsAway {
 				ui.Icon(theme.IconAway).Style(style.Width(12), style.Height(12), style.TextColor(curP.Away)).Tooltip("离开")
 			}
@@ -1365,11 +1368,19 @@ func renderClientContextMenu(st *store.AppStore, p *theme.Palette, sess *store.S
 			return
 		}
 
-		renderContextMenuItems(st, curP, cm, []MenuAction{
+		actions := []MenuAction{
 			{Label: "发送私聊消息", OnSelect: func() { st.OpenPrivateChat(cl) }},
 			{Label: "戳一戳", OnSelect: func() { st.OpenPokeModal(cl) }},
 			{Label: "设为悄悄话对象", OnSelect: func() { st.QuickSetWhisperClient(cl) }},
-		})
+		}
+		if st.IsClientSharing(cl.ID) {
+			targetID := cl.ID
+			actions = append(actions, MenuAction{
+				Label:    "观看屏幕",
+				OnSelect: func() { st.StartScreenWatch(targetID) },
+			})
+		}
+		renderContextMenuItems(st, curP, cm, actions)
 
 		ui.Divider()
 

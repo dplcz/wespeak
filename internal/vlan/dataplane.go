@@ -39,6 +39,12 @@ type PathAwareDataPlane interface {
 	IsDirect(targets []protocol.ClientId) bool
 }
 
+// JumboAwareDataPlane is an optional extension implemented by WhisperDataPlane (and HybridDataPlane)
+// so higher layers can query whether experimental >500B VoiceWhisper(NP=0) frames are enabled.
+type JumboAwareDataPlane interface {
+	IsJumbo() bool
+}
+
 // WhisperDataPlane implements DataPlane over TS3 VoiceWhisper(NP=0).
 // Per Phase 0 empirical findings, only CodecOpusVoice(4) and CodecOpusMusic(5) are accepted
 // by ts3server; all other Codec values are 100% dropped.
@@ -55,6 +61,11 @@ func (w *WhisperDataPlane) SetJumbo(enabled bool) {
 	if w != nil {
 		w.jumbo.Store(enabled)
 	}
+}
+
+// IsJumbo reports whether opt-in experimental >500B VoiceWhisper(NP=0) frames are enabled.
+func (w *WhisperDataPlane) IsJumbo() bool {
+	return w != nil && w.jumbo.Load()
 }
 
 // NewWhisperDataPlane constructs a DataPlane backed by a TS3 raw whisper sender.

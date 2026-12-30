@@ -35,6 +35,7 @@ func Modals(st *store.AppStore) {
 	whisperModal(st)
 	identityCreateModal(st)
 	identityQRModal(st)
+	screenShareModal(st)
 	deleteConfirmAlert(st)
 }
 

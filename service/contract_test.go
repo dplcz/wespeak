@@ -109,6 +109,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		&AudioDeviceService{},
 		&BluetoothAudioService{},
 		&VLANService{},
+		&ScreenShareService{},
 		&UpdateService{},
 	}
 
@@ -189,6 +190,7 @@ func TestMyGoBindingContractAndZeroInternalTypeLeak(t *testing.T) {
 		VoiceDeviceEvent{},
 		BluetoothAudioStateChangedEvent{},
 		VLANStateChangedEvent{},
+		ScreenShareStateChangedEvent{},
 		IdentityMiningProgressEvent{},
 		UpdateProgressEvent{},
 	}

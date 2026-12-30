@@ -320,6 +320,7 @@ func VLANChannelStrip(st *store.AppStore, p *theme.Palette) {
 						st.Bump()
 					})
 				}
+				screenShareStripButton(st)
 				ui.Button("前往设置").Style(s.Height(24)).OnClick(func() {
 					st.OpenVLANSettings()
 					st.Bump()
@@ -555,6 +556,7 @@ func VLANChannelStrip(st *store.AppStore, p *theme.Palette) {
 				ui.Popover(detailBtn, popoverOpen, func(panel ui.Element) {
 					VLANStatusPopoverContent(st)
 				})
+				screenShareStripButton(st)
 				ui.Button("设置").Style(s.Height(24)).OnClick(func() {
 					st.OpenVLANSettings()
 					st.Bump()

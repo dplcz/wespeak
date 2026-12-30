@@ -157,3 +157,18 @@ func (h *HybridDataPlane) Close() error {
 	}
 	return err
 }
+
+// IsJumbo reports whether the underlying Whisper fallback has experimental jumbo frames enabled.
+func (h *HybridDataPlane) IsJumbo() bool {
+	w, _ := h.deps()
+	return w != nil && w.IsJumbo()
+}
+
+// WhisperDataPlane returns the underlying WhisperDataPlane for raw non-WVL1 frames (e.g. WVS1).
+func (h *HybridDataPlane) WhisperDataPlane() DataPlane {
+	w, _ := h.deps()
+	if w == nil {
+		return nil
+	}
+	return w
+}

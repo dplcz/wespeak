@@ -121,6 +121,9 @@ func ChatStage(st *store.AppStore) {
 		// In-channel experimental VLAN reminder & live quality monitoring strip
 		VLANChannelStrip(st, p)
 
+		// Collapsible FEAT-030 screen-share stage / remote share notification strip
+		ScreenShareStage(st)
+
 		// Chat tab bar + independent Activity Feed toggle
 		chatTabBar(st, p, sess)
 

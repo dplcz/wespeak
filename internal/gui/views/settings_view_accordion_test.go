@@ -25,6 +25,7 @@ func TestSettingsViewAccordionDefaultsAndLiveSummaries(t *testing.T) {
 
 	st := store.NewAppStore(app)
 	defer st.Shutdown()
+	st.Dispatch = func(func()) {}
 	st.Bootstrap()
 	st.Prefs.MinimizeToTray = true
 	st.Prefs.EnableSoundEffects = true
@@ -40,6 +41,7 @@ func TestSettingsViewAccordionDefaultsAndLiveSummaries(t *testing.T) {
 		c.SetTheme(st.PaletteTokens().UI)
 		SettingsView(st)
 	}, 1024, 1000)
+	defer view.Close()
 	view.Frame()
 
 	// Top-level cards remain visible on entry.
@@ -105,12 +107,14 @@ func TestSettingsViewNestedHotkeysAndNavigationReset(t *testing.T) {
 
 	st := store.NewAppStore(app)
 	defer st.Shutdown()
+	st.Dispatch = func(func()) {}
 	st.Bootstrap()
 	st.ActivePage = store.PageSettings
 
 	view := ui.NewTester(func() {
 		AppView(st)
 	}, 1200, 1200)
+	defer view.Close()
 	view.Frame()
 
 	// Expand shortcuts -> hold keys visible, global toggle sub-group still collapsed.

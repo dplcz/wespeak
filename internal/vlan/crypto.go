@@ -366,6 +366,26 @@ func groupWrapAAD(cid protocol.ChannelId, epoch uint32, senderUID, receiverUID p
 	return out
 }
 
+// DeriveGroupSubkey derives a 32-byte domain-separated subkey from a 32-byte group key using HKDF-SHA256.
+// salt = uint64_be(channelID) || uint32_be(epoch), info = infoPrefix + "|" + string(senderUID).
+func DeriveGroupSubkey(ikm [GroupKeySize]byte, cid protocol.ChannelId, epoch uint32, senderUID protocol.Uid, infoPrefix string) ([GroupKeySize]byte, error) {
+	var out [GroupKeySize]byte
+	if senderUID == "" || infoPrefix == "" {
+		return out, errors.New("vlan: invalid inputs for group subkey derivation")
+	}
+	var salt [12]byte
+	binary.BigEndian.PutUint64(salt[0:8], uint64(cid))
+	binary.BigEndian.PutUint32(salt[8:12], epoch)
+	info := infoPrefix + "|" + string(senderUID)
+	derived, err := hkdf.Key(sha256.New, ikm[:], salt[:], info, GroupKeySize)
+	if err != nil {
+		return out, err
+	}
+	copy(out[:], derived)
+	clear(derived)
+	return out, nil
+}
+
 // SealGroupKey encrypts a sender's 32-byte group key using pairwise TX key with domain-separated nonce purpose 0x04.
 func SealGroupKey(pk *PairKeys, groupKey [GroupKeySize]byte, cid protocol.ChannelId, senderUID, receiverUID protocol.Uid, wrapSeq uint32) ([]byte, error) {
 	if pk == nil || pk.TX == nil {

@@ -1182,6 +1182,23 @@ func (c *Client) ConfigureVLAN(cfg VLANConfig) error {
 	c.vlan.hdp = nil
 	c.vlan.warnings = nil
 	c.vlan.peerRTT = nil
+	oldScreen := c.screen.mgr
+	oldScreenUnsub := c.screen.unsubVLAN
+	oldScreenMagic := c.screen.unsubMagic
+	c.screen.mgr = nil
+	c.screen.vlanMgr = nil
+	c.screen.directDT = nil
+	c.screen.unsubVLAN = nil
+	c.screen.unsubMagic = nil
+	if oldScreenMagic != nil {
+		oldScreenMagic()
+	}
+	if oldScreenUnsub != nil {
+		oldScreenUnsub()
+	}
+	if oldScreen != nil {
+		go oldScreen.Close()
+	}
 	return nil
 }
 

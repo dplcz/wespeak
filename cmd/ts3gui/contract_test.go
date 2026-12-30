@@ -159,6 +159,52 @@ func TestMobileDoesNotImportVLANPackage(t *testing.T) {
 	}
 }
 
+// TestMobileDoesNotImportScreenSharePackage ensures Android and iOS matched production files
+// never import internal/screenshare or github.com/egoist/mygo/plugins/screencapture.
+func TestMobileDoesNotImportScreenSharePackage(t *testing.T) {
+	fset := token.NewFileSet()
+	roots := []string{"../ts3android", "../../internal/gui", "../../service", "../../client", "../../transport"}
+	for _, targetOS := range []string{"android", "ios"} {
+		ctx := build.Default
+		ctx.GOOS = targetOS
+		ctx.GOARCH = "arm64"
+		ctx.CgoEnabled = false
+
+		for _, root := range roots {
+			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+					return nil
+				}
+				match, err := ctx.MatchFile(filepath.Dir(path), d.Name())
+				if err != nil {
+					return err
+				}
+				if !match {
+					return nil
+				}
+				f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+				if err != nil {
+					t.Fatalf("parse %s: %v", path, err)
+				}
+				for _, imp := range f.Imports {
+					impPath := strings.Trim(imp.Path.Value, `"`)
+					if impPath == "ts3client/internal/screenshare" || strings.HasPrefix(impPath, "ts3client/internal/screenshare/") ||
+						impPath == "github.com/egoist/mygo/plugins/screencapture" || strings.HasPrefix(impPath, "github.com/egoist/mygo/plugins/screencapture/") {
+						t.Errorf("%s matches %s/arm64 build but imports %q", path, targetOS, impPath)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // TestNoTechnicalJargonInUserFacingUI scans string literals in components/ and views/ to prevent
 // internal protocol/DSP jargon or redundant implementation copy from leaking into user-facing widgets.
 func TestNoTechnicalJargonInUserFacingUI(t *testing.T) {
@@ -178,6 +224,17 @@ func TestNoTechnicalJargonInUserFacingUI(t *testing.T) {
 		"STUN",
 		"WVP1",
 		"WVS1",
+		"WVL1",
+		"H.264",
+		"Annex-B",
+		"MFT",
+		"NV12",
+		"I420",
+		"D3D11",
+		"DXVA2",
+		"GOP",
+		"IDR",
+		"MTU",
 		"Symmetric NAT",
 		"NAT-PMP",
 		"UPnP",

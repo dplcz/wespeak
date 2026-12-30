@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"ts3client/internal/gui/components"
 	"ts3client/internal/gui/desktop"
 	"ts3client/internal/gui/sounds"
 	"ts3client/internal/gui/store"
@@ -64,6 +65,7 @@ func main() {
 
 	var (
 		win         *mygo.Window
+		popoutWin   *mygo.Window
 		tray        *desktop.TrayController
 		shortcuts   *desktop.ShortcutController
 		netMon      *desktop.NetworkMonitor
@@ -100,6 +102,13 @@ func main() {
 			st.RelaunchElevated = nil
 			st.RelaunchAfterUpdate = nil
 			st.QuitAfterUpdate = nil
+			st.OnScreenActiveChanged = nil
+			st.OpenScreenPopout = nil
+			st.CloseScreenPopout = nil
+			if popoutWin != nil && !popoutWin.IsDestroyed() {
+				popoutWin.Destroy()
+				popoutWin = nil
+			}
 			saveWindowSize()
 			st.Shutdown()
 			bridge.Stop()
@@ -382,6 +391,64 @@ func main() {
 			return exec.Command(exePath, args...).Start()
 		}
 		st.QuitAfterUpdate = beginGracefulQuit
+
+		hasGOGCEnv := os.Getenv("GOGC") != ""
+		hasMemLimitEnv := os.Getenv("GOMEMLIMIT") != ""
+		st.OnScreenActiveChanged = func(active bool) {
+			if active {
+				if !hasGOGCEnv {
+					debug.SetGCPercent(75)
+				}
+				if !hasMemLimitEnv {
+					debug.SetMemoryLimit(256 << 20)
+				}
+			} else {
+				if !hasGOGCEnv {
+					debug.SetGCPercent(35)
+				}
+				if !hasMemLimitEnv {
+					debug.SetMemoryLimit(24 << 20)
+				}
+			}
+		}
+		st.OpenScreenPopout = func() {
+			if popoutWin != nil && !popoutWin.IsDestroyed() {
+				popoutWin.Show()
+				popoutWin.Focus()
+				return
+			}
+			pw := mygo.NewWindow(mygo.WindowOptions{
+				Title:     "屏幕共享 - WeSpeak",
+				Width:     960,
+				Height:    580,
+				MinWidth:  480,
+				MinHeight: 320,
+				Content: ui.View(func() {
+					components.ScreenPopoutView(st)
+				}),
+			})
+			_ = pw.SetIcon(desktop.AppIconPNG())
+			pw.OnClosed(func() {
+				if popoutWin == pw {
+					popoutWin = nil
+				}
+				st.DispatchUI(func() {
+					if st.Screen.PopoutOpen {
+						st.Screen.PopoutOpen = false
+						st.Bump()
+					}
+				})
+			})
+			popoutWin = pw
+			pw.Show()
+		}
+		st.CloseScreenPopout = func() {
+			if popoutWin != nil && !popoutWin.IsDestroyed() {
+				pw := popoutWin
+				popoutWin = nil
+				pw.Destroy()
+			}
+		}
 
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if readyToExit {

@@ -33,6 +33,7 @@ const (
 	EventVoiceDevice                = "ts3:voice:device"
 	EventBluetoothAudioStateChanged = "ts3:bluetooth_audio:state_changed"
 	EventVLANStateChanged           = "ts3:vlan:state_changed"
+	EventScreenShareStateChanged    = "ts3:screen:state_changed"
 	EventIdentityMiningProgress     = "ts3:identity:mining_progress"
 	EventUpdateProgress             = "ts3:update:progress"
 )
@@ -325,6 +326,11 @@ func (b *eventBus) subscribe(bufSize int) (<-chan Event, func()) {
 		})
 	}
 	return ch, unsub
+}
+
+// ScreenShareStateChangedEvent notifies UI layers whenever share/watch state changes.
+type ScreenShareStateChangedEvent struct {
+	Status ScreenStatusResp `json:"status"`
 }
 
 func isVolatileEvent(name string) bool {

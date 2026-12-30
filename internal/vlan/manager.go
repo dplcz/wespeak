@@ -233,8 +233,26 @@ func (p *peerState) zero() {
 
 // PeerLifecycleHooks notifies an attached P2PManager of peer establishment, removal, and session reset.
 type PeerLifecycleHooks struct {
-	OnPeerReady   func(peerID protocol.ClientId)
-	OnPeerRemoved func(peerID protocol.ClientId)
+	OnPeerReady    func(peerID protocol.ClientId)
+	OnPeerRemoved  func(peerID protocol.ClientId)
+	OnSessionReset func()
+}
+
+// GroupKeyHandle carries an HKDF-derived subkey (never the raw ownGroupTX key)
+// bound to a specific channel, epoch, and sender UID.
+type GroupKeyHandle struct {
+	ChannelID protocol.ChannelId
+	SenderUID protocol.Uid
+	Epoch     uint32
+	Key       [GroupKeySize]byte
+}
+
+// GroupCryptoHooks notifies an attached consumer (e.g. FEAT-030 screen sharing) of
+// peer admission, peer removal, key rotation, and session resets.
+type GroupCryptoHooks struct {
+	OnPeerReady    func(peerID protocol.ClientId, uid protocol.Uid)
+	OnPeerLeft     func(peerID protocol.ClientId)
+	OnRekey        func(epoch uint32)
 	OnSessionReset func()
 }
 
@@ -250,23 +268,25 @@ type Manager struct {
 
 	enabled atomic.Bool
 
-	mu             sync.Mutex
-	channelID      protocol.ChannelId
-	sid            string
-	ownKP          *EphemeralKeyPair
-	ownVIP         netip.Addr
-	ownEpoch       uint32
-	ownGroupTX     *GroupKeyState
-	epochStartedAt time.Time
-	msgIDSeq       uint16
-	pingSeq        uint32
-	onPayload      func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)
-	onDataPong     func(from protocol.ClientId, seq uint32, rtt time.Duration)
-	pongHooks      map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)
-	nextHookID     uint64
-	lifecycle      PeerLifecycleHooks
-	peers          map[protocol.ClientId]*peerState
-	stats          Stats
+	mu              sync.Mutex
+	channelID       protocol.ChannelId
+	sid             string
+	ownKP           *EphemeralKeyPair
+	ownVIP          netip.Addr
+	ownEpoch        uint32
+	ownGroupTX      *GroupKeyState
+	epochStartedAt  time.Time
+	msgIDSeq        uint16
+	pingSeq         uint32
+	onPayload       func(from protocol.ClientId, fromVIP netip.Addr, pType PayloadType, payload []byte)
+	onDataPong      func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	pongHooks       map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)
+	nextHookID      uint64
+	groupHooks      map[uint64]GroupCryptoHooks
+	nextGroupHookID uint64
+	lifecycle       PeerLifecycleHooks
+	peers           map[protocol.ClientId]*peerState
+	stats           Stats
 }
 
 // NewManager creates a disabled VLAN Manager ready to be enabled via Enable(ctx).
@@ -297,8 +317,231 @@ func NewManager(cfg Config, host Host, dp DataPlane) *Manager {
 		onPayload:  cfg.OnPayload,
 		onDataPong: cfg.OnDataPong,
 		pongHooks:  make(map[uint64]func(from protocol.ClientId, seq uint32, rtt time.Duration)),
+		groupHooks: make(map[uint64]GroupCryptoHooks),
 		peers:      make(map[protocol.ClientId]*peerState),
 	}
+}
+
+// AddGroupCryptoListener registers read-only lifecycle callbacks for consumers deriving
+// domain-separated group subkeys (e.g. screenshare). Call the returned func to unregister.
+func (m *Manager) AddGroupCryptoListener(hooks GroupCryptoHooks) func() {
+	m.mu.Lock()
+	m.nextGroupHookID++
+	id := m.nextGroupHookID
+	m.groupHooks[id] = hooks
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.groupHooks, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) snapshotGroupHooksLocked() []GroupCryptoHooks {
+	if len(m.groupHooks) == 0 {
+		return nil
+	}
+	out := make([]GroupCryptoHooks, 0, len(m.groupHooks))
+	for _, h := range m.groupHooks {
+		out = append(out, h)
+	}
+	return out
+}
+
+// SessionContext returns the active channel ID and VLAN session ID when enabled.
+func (m *Manager) SessionContext() (cid protocol.ChannelId, sid string, ok bool) {
+	if !m.enabled.Load() {
+		return 0, "", false
+	}
+	m.mu.Lock()
+	cid, sid = m.channelID, m.sid
+	ok = m.enabled.Load() && cid != 0 && sid != ""
+	m.mu.Unlock()
+	return cid, sid, ok
+}
+
+// IsPeerEstablished reports whether peerID is in the active channel whitelist with an established pair session.
+func (m *Manager) IsPeerEstablished(peerID protocol.ClientId) (protocol.Uid, bool) {
+	if !m.enabled.Load() {
+		return "", false
+	}
+	m.mu.Lock()
+	p, ok := m.peers[peerID]
+	var uid protocol.Uid
+	if ok && p.curPair != nil {
+		uid = p.uid
+	} else {
+		ok = false
+	}
+	m.mu.Unlock()
+	return uid, ok
+}
+
+// EstablishedPeers returns a snapshot of currently established peer client IDs.
+func (m *Manager) EstablishedPeers() []protocol.ClientId {
+	if !m.enabled.Load() {
+		return nil
+	}
+	m.mu.Lock()
+	out := make([]protocol.ClientId, 0, len(m.peers))
+	for id, p := range m.peers {
+		if p.curPair != nil {
+			out = append(out, id)
+		}
+	}
+	m.mu.Unlock()
+	return out
+}
+
+// IsJumboEnabled reports whether the active Whisper transport has experimental jumbo (>500B) enabled.
+func (m *Manager) IsJumboEnabled() bool {
+	if ja, ok := m.getDataPlane().(JumboAwareDataPlane); ok {
+		return ja.IsJumbo()
+	}
+	return false
+}
+
+// DeriveOwnGroupSubkey derives a read-only HKDF-SHA256 subkey from ownGroupTX without exposing raw key bytes.
+func (m *Manager) DeriveOwnGroupSubkey(infoPrefix string) (GroupKeyHandle, bool) {
+	if !m.enabled.Load() || m.host == nil {
+		return GroupKeyHandle{}, false
+	}
+	m.mu.Lock()
+	if !m.enabled.Load() || m.ownGroupTX == nil || m.channelID == 0 {
+		m.mu.Unlock()
+		return GroupKeyHandle{}, false
+	}
+	raw := m.ownGroupTX.raw
+	epoch := m.ownGroupTX.Epoch
+	cid := m.channelID
+	uid := m.host.OwnUID()
+	m.mu.Unlock()
+
+	sub, err := DeriveGroupSubkey(raw, cid, epoch, uid, infoPrefix)
+	clear(raw[:])
+	if err != nil {
+		return GroupKeyHandle{}, false
+	}
+	return GroupKeyHandle{
+		ChannelID: cid,
+		SenderUID: uid,
+		Epoch:     epoch,
+		Key:       sub,
+	}, true
+}
+
+// DerivePeerGroupSubkey derives a read-only HKDF-SHA256 subkey for peer from's active or grace-period group RX key.
+func (m *Manager) DerivePeerGroupSubkey(from protocol.ClientId, keyID uint8, infoPrefix string) (GroupKeyHandle, bool) {
+	if !m.enabled.Load() {
+		return GroupKeyHandle{}, false
+	}
+	now := m.nowFn()
+	m.mu.Lock()
+	p, ok := m.peers[from]
+	if !ok {
+		m.mu.Unlock()
+		return GroupKeyHandle{}, false
+	}
+	m.pruneExpiredGraceLocked(p, now)
+	var raw [GroupKeySize]byte
+	var epoch uint32
+	found := false
+	if p.curGroupRX != nil && uint8(p.curGroupRX.Epoch&0xFF) == keyID {
+		raw, epoch, found = p.curGroupRX.raw, p.curGroupRX.Epoch, true
+	} else if p.prevGroupRX != nil && !now.After(p.prevGroupRXUntil) && uint8(p.prevGroupRX.Epoch&0xFF) == keyID {
+		raw, epoch, found = p.prevGroupRX.raw, p.prevGroupRX.Epoch, true
+	}
+	cid := m.channelID
+	uid := p.uid
+	m.mu.Unlock()
+	if !found {
+		return GroupKeyHandle{}, false
+	}
+
+	sub, err := DeriveGroupSubkey(raw, cid, epoch, uid, infoPrefix)
+	clear(raw[:])
+	if err != nil {
+		return GroupKeyHandle{}, false
+	}
+	return GroupKeyHandle{
+		ChannelID: cid,
+		SenderUID: uid,
+		Epoch:     epoch,
+		Key:       sub,
+	}, true
+}
+
+func (m *Manager) whisperDataPlane() DataPlane {
+	dp := m.getDataPlane()
+	if dp == nil {
+		return nil
+	}
+	if h, ok := dp.(*HybridDataPlane); ok {
+		return h.WhisperDataPlane()
+	}
+	return dp
+}
+
+// MaxWhisperRawPayload returns the active WhisperDataPlane single-frame payload limit for targets
+// (filtering targets down to currently established whitelist members). Returns 0 when empty.
+func (m *Manager) MaxWhisperRawPayload(targets []protocol.ClientId) int {
+	if !m.enabled.Load() || len(targets) == 0 {
+		return 0
+	}
+	valid := m.filterEstablishedTargets(targets)
+	if len(valid) == 0 {
+		return 0
+	}
+	dp := m.whisperDataPlane()
+	if dp == nil {
+		return 0
+	}
+	return dp.MaxPayload(valid)
+}
+
+func (m *Manager) filterEstablishedTargets(targets []protocol.ClientId) []protocol.ClientId {
+	if len(targets) == 0 {
+		return nil
+	}
+	seen := make(map[protocol.ClientId]struct{}, len(targets))
+	m.mu.Lock()
+	out := make([]protocol.ClientId, 0, len(targets))
+	for _, id := range targets {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		if p, ok := m.peers[id]; ok && p.curPair != nil {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	m.mu.Unlock()
+	return out
+}
+
+// SendRawToTargets transmits an already-encrypted non-WVL1 frame (e.g. WVS1) strictly over
+// WhisperDataPlane to the subset of targets in the current-channel established whitelist.
+// Returns nil without sending any packet when no valid targets remain.
+func (m *Manager) SendRawToTargets(targets []protocol.ClientId, frame []byte) error {
+	if !m.enabled.Load() {
+		return ErrDisabled
+	}
+	valid := m.filterEstablishedTargets(targets)
+	if len(valid) == 0 {
+		return nil
+	}
+	dp := m.whisperDataPlane()
+	if dp == nil {
+		return ErrDisabled
+	}
+	if len(frame) < MinFrameSize {
+		return fmt.Errorf("%w: frame %dB < min %dB", ErrInvalidFrame, len(frame), MinFrameSize)
+	}
+	maxData := dp.MaxPayload(valid)
+	if maxData == 0 || len(frame) > maxData {
+		return fmt.Errorf("%w: frame %dB > max %dB for %d targets", ErrPayloadTooLarge, len(frame), maxData, len(valid))
+	}
+	return dp.Send(valid, frame)
 }
 
 // SetPeerLifecycleHooks attaches optional callbacks for P2PManager integration.
@@ -504,10 +747,16 @@ func (m *Manager) Disable(ctx context.Context) error {
 	wasEnabled := m.enabled.Swap(false)
 	sid := m.sid
 	onReset := m.lifecycle.OnSessionReset
+	gh := m.snapshotGroupHooksLocked()
 	m.clearAllLocked()
 	m.mu.Unlock()
 	if onReset != nil {
 		onReset()
+	}
+	for _, h := range gh {
+		if h.OnSessionReset != nil {
+			h.OnSessionReset()
+		}
 	}
 
 	if !wasEnabled || m.host == nil || sid == "" {
@@ -524,7 +773,10 @@ func (m *Manager) Enabled() bool {
 
 // OnPeerLeft immediately wipes the peer's whitelist entry, keys, replay state, and fragment buffer.
 func (m *Manager) OnPeerLeft(clientID protocol.ClientId) {
-	var onRemoved func(protocol.ClientId)
+	var (
+		onRemoved func(protocol.ClientId)
+		gh        []GroupCryptoHooks
+	)
 	m.mu.Lock()
 	if p, ok := m.peers[clientID]; ok {
 		p.zero()
@@ -532,10 +784,16 @@ func (m *Manager) OnPeerLeft(clientID protocol.ClientId) {
 		m.limiter.RemovePeer(clientID)
 		m.p2pLimiter.RemovePeer(clientID)
 		onRemoved = m.lifecycle.OnPeerRemoved
+		gh = m.snapshotGroupHooksLocked()
 	}
 	m.mu.Unlock()
 	if onRemoved != nil {
 		onRemoved(clientID)
+	}
+	for _, h := range gh {
+		if h.OnPeerLeft != nil {
+			h.OnPeerLeft(clientID)
+		}
 	}
 }
 
@@ -549,10 +807,16 @@ func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.Chann
 	}
 	if newCID == 0 {
 		onReset := m.lifecycle.OnSessionReset
+		gh := m.snapshotGroupHooksLocked()
 		m.clearAllLocked()
 		m.mu.Unlock()
 		if onReset != nil {
 			onReset()
+		}
+		for _, h := range gh {
+			if h.OnSessionReset != nil {
+				h.OnSessionReset()
+			}
 		}
 		return nil
 	}
@@ -561,6 +825,7 @@ func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.Chann
 		return nil
 	}
 	onReset := m.lifecycle.OnSessionReset
+	gh := m.snapshotGroupHooksLocked()
 	if err := m.resetSessionLocked(newCID); err != nil {
 		m.enabled.Store(false)
 		m.clearAllLocked()
@@ -568,12 +833,22 @@ func (m *Manager) OnOwnChannelChanged(ctx context.Context, newCID protocol.Chann
 		if onReset != nil {
 			onReset()
 		}
+		for _, h := range gh {
+			if h.OnSessionReset != nil {
+				h.OnSessionReset()
+			}
+		}
 		return err
 	}
 	hello := m.makeHelloLocked()
 	m.mu.Unlock()
 	if onReset != nil {
 		onReset()
+	}
+	for _, h := range gh {
+		if h.OnSessionReset != nil {
+			h.OnSessionReset()
+		}
 	}
 
 	return m.sendControl(ctx, hello, protocol.PluginTargetModeCurrentChannel, nil)
@@ -584,10 +859,16 @@ func (m *Manager) OnDisconnected() {
 	m.mu.Lock()
 	m.enabled.Store(false)
 	onReset := m.lifecycle.OnSessionReset
+	gh := m.snapshotGroupHooksLocked()
 	m.clearAllLocked()
 	m.mu.Unlock()
 	if onReset != nil {
 		onReset()
+	}
+	for _, h := range gh {
+		if h.OnSessionReset != nil {
+			h.OnSessionReset()
+		}
 	}
 }
 
@@ -745,6 +1026,8 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 		replies    []func()
 		vipChanged bool
 		newOwnVIP  netip.Addr
+		leftID     protocol.ClientId
+		ghLeft     []GroupCryptoHooks
 	)
 	m.mu.Lock()
 	if !m.enabled.Load() || m.ownKP == nil || m.ownGroupTX == nil {
@@ -766,6 +1049,9 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 			p.zero()
 			delete(m.peers, invID)
 			m.limiter.RemovePeer(invID)
+			m.p2pLimiter.RemovePeer(invID)
+			leftID = invID
+			ghLeft = m.snapshotGroupHooksLocked()
 		}
 	case OpPing:
 		// Control-plane keepalive; update lastSeen if already whitelisted.
@@ -782,6 +1068,13 @@ func (m *Manager) HandlePluginCommand(ctx context.Context, in PluginCommandInput
 	onVIPChanged := m.cfg.OnOwnVIPChanged
 	m.mu.Unlock()
 
+	if leftID != 0 {
+		for _, h := range ghLeft {
+			if h.OnPeerLeft != nil {
+				h.OnPeerLeft(leftID)
+			}
+		}
+	}
 	if vipChanged && onVIPChanged != nil {
 		onVIPChanged(newOwnVIP)
 	}
@@ -1002,11 +1295,18 @@ func (m *Manager) handleHelloLocked(ctx context.Context, invID protocol.ClientId
 	}
 	m.signControlLocked(&ack)
 	targetID := invID
+	targetUID := invUID
 	onReady := m.lifecycle.OnPeerReady
+	ghReady := m.snapshotGroupHooksLocked()
 	replies = append(replies, func() {
 		_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
 		if onReady != nil {
 			onReady(targetID)
+		}
+		for _, h := range ghReady {
+			if h.OnPeerReady != nil {
+				h.OnPeerReady(targetID, targetUID)
+			}
 		}
 	})
 	return replies
@@ -1081,18 +1381,38 @@ func (m *Manager) handleHelloAckLocked(ctx context.Context, invID protocol.Clien
 			}
 			m.signControlLocked(&ack)
 			targetID := invID
+			targetUID := invUID
 			onReady := m.lifecycle.OnPeerReady
+			ghReady := m.snapshotGroupHooksLocked()
 			replies = append(replies, func() {
 				_ = m.sendControl(ctx, ack, protocol.PluginTargetModeClient, &targetID)
 				if onReady != nil {
 					onReady(targetID)
 				}
+				for _, h := range ghReady {
+					if h.OnPeerReady != nil {
+						h.OnPeerReady(targetID, targetUID)
+					}
+				}
 			})
 		}
-	} else if m.lifecycle.OnPeerReady != nil {
+	} else {
 		targetID := invID
+		targetUID := invUID
 		onReady := m.lifecycle.OnPeerReady
-		replies = append(replies, func() { onReady(targetID) })
+		ghReady := m.snapshotGroupHooksLocked()
+		if onReady != nil || len(ghReady) > 0 {
+			replies = append(replies, func() {
+				if onReady != nil {
+					onReady(targetID)
+				}
+				for _, h := range ghReady {
+					if h.OnPeerReady != nil {
+						h.OnPeerReady(targetID, targetUID)
+					}
+				}
+			})
+		}
 	}
 	return replies
 }
@@ -1229,7 +1549,14 @@ func (m *Manager) RekeyAll(ctx context.Context) error {
 			msg:    msg,
 		})
 	}
+	ghRekey := m.snapshotGroupHooksLocked()
 	m.mu.Unlock()
+
+	for _, h := range ghRekey {
+		if h.OnRekey != nil {
+			h.OnRekey(nextEpoch)
+		}
+	}
 
 	var firstErr error
 	for _, j := range jobs {
@@ -1320,11 +1647,21 @@ func (m *Manager) Maintain(ctx context.Context) error {
 	}
 	needRekey = m.needsRekeyLocked(now)
 	onRemoved := m.lifecycle.OnPeerRemoved
+	ghExp := m.snapshotGroupHooksLocked()
 	m.mu.Unlock()
 
 	if onRemoved != nil {
 		for _, id := range expired {
 			onRemoved(id)
+		}
+	}
+	if len(ghExp) > 0 {
+		for _, id := range expired {
+			for _, h := range ghExp {
+				if h.OnPeerLeft != nil {
+					h.OnPeerLeft(id)
+				}
+			}
 		}
 	}
 	if onExpired != nil {
@@ -1677,7 +2014,23 @@ func (m *Manager) SendBroadcast(pType PayloadType, payload []byte) error {
 	if len(targets) == 0 {
 		return nil
 	}
+	return m.sendGroupToTargets(targets, pType, payload)
+}
 
+// SendToTargets encrypts payload once using ownGroupTX and transmits strictly to the subset of
+// targets present in the current-channel established whitelist. Returns nil when no valid targets remain.
+func (m *Manager) SendToTargets(targets []protocol.ClientId, pType PayloadType, payload []byte) error {
+	if !m.enabled.Load() {
+		return ErrDisabled
+	}
+	valid := m.filterEstablishedTargets(targets)
+	if len(valid) == 0 {
+		return nil
+	}
+	return m.sendGroupToTargets(valid, pType, payload)
+}
+
+func (m *Manager) sendGroupToTargets(targets []protocol.ClientId, pType PayloadType, payload []byte) error {
 	direct := m.isDirectTargets(targets)
 	if !direct && m.cfg.YieldToVoice && m.host != nil && m.host.IsLocalSpeaking() {
 		m.mu.Lock()
