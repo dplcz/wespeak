@@ -3,6 +3,7 @@
 package screenshare
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -73,6 +74,10 @@ func TestWindowsMFEndToEndHWAndSW(t *testing.T) {
 	for _, mode := range []DecodeMode{DecodeModeSoftware, DecodeModeHardware} {
 		dec, err := NewMFDecoder(mode, 1280, 720)
 		if err != nil {
+			if mode == DecodeModeHardware && errors.Is(err, ErrHardwareUnavailable) {
+				t.Logf("skipping HW D3D11VA decode check on no-GPU environment: %v", err)
+				continue
+			}
 			t.Fatalf("NewMFDecoder(%s): %v", mode, err)
 		}
 		var decDurs []time.Duration
