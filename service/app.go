@@ -72,6 +72,7 @@ type App struct {
 	AudioDevice    *AudioDeviceService
 	BluetoothAudio *BluetoothAudioService
 	VLAN           *VLANService
+	ScreenShare    *ScreenShareService
 	Update         *UpdateService
 
 	opts  AppOptions
@@ -184,6 +185,7 @@ func NewApp(opts AppOptions) (*App, error) {
 	app.AudioDevice = &AudioDeviceService{app: app}
 	app.BluetoothAudio = newBluetoothAudioService(app, opts.BluetoothAudioBackend)
 	app.VLAN = newVLANService(app)
+	app.ScreenShare = newScreenShareService(app)
 	app.Update = newUpdateService(app)
 	app.soundPlayer = newSoundPlayer(app)
 	return app, nil
@@ -251,6 +253,9 @@ func (a *App) Close() error {
 	}
 	if a.VLAN != nil {
 		a.VLAN.close()
+	}
+	if a.ScreenShare != nil {
+		a.ScreenShare.close()
 	}
 	a.stopMicTest()
 	if a.soundPlayer != nil {
@@ -506,6 +511,9 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 			At:        at,
 			Payload:   ChannelTreeSnapshotEvent{Snapshot: snap},
 		})
+		if a.ScreenShare != nil {
+			a.ScreenShare.attachClient(sess)
+		}
 		if a.VLAN != nil {
 			var cid uint64
 			if me, ok := b.OwnClient(); ok {
@@ -515,6 +523,9 @@ func (a *App) forwardClientEvent(sess *activeSession, ev client.Event) {
 		}
 
 	case client.DisconnectedEvent:
+		if a.ScreenShare != nil {
+			a.ScreenShare.onDisconnected(sess.id)
+		}
 		if a.VLAN != nil {
 			a.VLAN.onDisconnected(sess.id)
 		}

@@ -249,7 +249,8 @@ func (b *EventBridge) loop(evCh <-chan service.Event, stopCh <-chan struct{}, do
 				service.EventClientTalkingChanged,
 				service.EventUpdateProgress,
 				service.EventBluetoothAudioStateChanged,
-				service.EventVLANStateChanged:
+				service.EventVLANStateChanged,
+				service.EventScreenShareStateChanged:
 				if timer != nil {
 					timer.Stop()
 					timer = nil
@@ -881,6 +882,13 @@ func (s *AppStore) ApplyEvent(ev service.Event) {
 			return
 		}
 		s.ApplyVLANEvent(p)
+
+	case service.EventScreenShareStateChanged:
+		p, ok := ev.Payload.(service.ScreenShareStateChangedEvent)
+		if !ok {
+			return
+		}
+		s.ApplyScreenShareEvent(p)
 	}
 }
 

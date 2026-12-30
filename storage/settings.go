@@ -103,6 +103,15 @@ type VLANSettings struct {
 	P2PCustomSTUNServers    string `json:"p2p_custom_stun_servers,omitempty"`
 }
 
+// ScreenShareSettings stores minimal persisted preferences for FEAT-030 screen sharing.
+type ScreenShareSettings struct {
+	DefaultPreset  string `json:"default_preset,omitempty"`
+	DecodeMode     string `json:"decode_mode,omitempty"`
+	HideCursor     bool   `json:"hide_cursor,omitempty"`
+	OpenH264Path   string `json:"openh264_path,omitempty"`
+	OpenH264SHA256 string `json:"openh264_sha256,omitempty"`
+}
+
 // Settings holds persisted application-wide preferences.
 type Settings struct {
 	SchemaVersion           int                    `json:"schema_version"`
@@ -111,6 +120,7 @@ type Settings struct {
 	Logging                 LoggingSettings        `json:"logging"`
 	BluetoothAudio          BluetoothAudioSettings `json:"bluetooth_audio"`
 	VLAN                    VLANSettings           `json:"vlan"`
+	ScreenShare             ScreenShareSettings    `json:"screen_share"`
 	DefaultMinSecurityLevel int                    `json:"default_min_security_level"`
 }
 
@@ -155,6 +165,10 @@ func DefaultSettings() Settings {
 		VLAN: VLANSettings{
 			P2PEnableSTUN: true,
 			P2PEnableUPnP: true,
+		},
+		ScreenShare: ScreenShareSettings{
+			DefaultPreset: "medium",
+			DecodeMode:    "auto",
 		},
 		DefaultMinSecurityLevel: DefaultMinSecurityLevel,
 	}
@@ -302,6 +316,27 @@ func (s *Settings) Validate() error {
 			}
 		}
 	}
+
+	s.ScreenShare.DefaultPreset = strings.ToLower(strings.TrimSpace(s.ScreenShare.DefaultPreset))
+	switch s.ScreenShare.DefaultPreset {
+	case "", "low", "medium", "high":
+		if s.ScreenShare.DefaultPreset == "" {
+			s.ScreenShare.DefaultPreset = "medium"
+		}
+	default:
+		return fmt.Errorf("%w: unsupported screen_share.default_preset %q (want low|medium|high)", ErrInvalidArgument, s.ScreenShare.DefaultPreset)
+	}
+	s.ScreenShare.DecodeMode = strings.ToLower(strings.TrimSpace(s.ScreenShare.DecodeMode))
+	switch s.ScreenShare.DecodeMode {
+	case "", "auto", "hw", "sw":
+		if s.ScreenShare.DecodeMode == "" {
+			s.ScreenShare.DecodeMode = "auto"
+		}
+	default:
+		return fmt.Errorf("%w: unsupported screen_share.decode_mode %q (want auto|hw|sw)", ErrInvalidArgument, s.ScreenShare.DecodeMode)
+	}
+	s.ScreenShare.OpenH264Path = strings.TrimSpace(s.ScreenShare.OpenH264Path)
+	s.ScreenShare.OpenH264SHA256 = strings.TrimSpace(s.ScreenShare.OpenH264SHA256)
 
 	if s.DefaultMinSecurityLevel < 0 || s.DefaultMinSecurityLevel > 64 {
 		return fmt.Errorf("%w: default_min_security_level %d out of range [0, 64]", ErrInvalidArgument, s.DefaultMinSecurityLevel)

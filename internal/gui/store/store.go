@@ -616,6 +616,9 @@ type AppStore struct {
 	VLAN           VLANUIState
 	vlanPollCancel context.CancelFunc
 
+	// Desktop-only FEAT-030 screen sharing UI state & triple-buffered YUV frame pool
+	Screen ScreenShareUIState
+
 	// Isolated 20Hz audio level slot (written lock-free by EventBridge).
 	// AudioLevelSeq notifies only audio meter repaint effects without bumping Revision.
 	audioLevel    atomic.Pointer[service.AudioLevelDTO]
@@ -701,6 +704,9 @@ type AppStore struct {
 	RelaunchElevated         func() error
 	RelaunchAfterUpdate      func(exePath string) error
 	QuitAfterUpdate          func()
+	OnScreenActiveChanged    func(active bool)
+	OpenScreenPopout         func()
+	CloseScreenPopout        func()
 
 	msgSeq               atomic.Uint64
 	actSeq               atomic.Uint64
@@ -772,6 +778,7 @@ func NewAppStore(app *service.App) *AppStore {
 	s.Palette.EmptyText = "没有找到匹配项"
 	s.initBluetoothAudioSync()
 	s.initVLANSync()
+	s.initScreenShareSync()
 	return s
 }
 

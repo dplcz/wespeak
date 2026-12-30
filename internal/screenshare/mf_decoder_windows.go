@@ -338,6 +338,13 @@ func (s *mfDecoderState) readOutputGeometry(mt uintptr) {
 	if s.defStride == 0 {
 		s.defStride = s.codedW
 	}
+	if s.codedW > MaxAllowedWidth || s.codedH > MaxAllowedHeight || s.visW > MaxAllowedWidth || s.visH > MaxAllowedHeight {
+		s.info.CodedWidth = s.codedW
+		s.info.CodedHeight = s.codedH
+		s.info.VisibleWidth = s.visW
+		s.info.VisibleHeight = s.visH
+		return
+	}
 	s.info.CodedWidth = s.codedW
 	s.info.CodedHeight = s.codedH
 	s.info.CropX = s.cropX

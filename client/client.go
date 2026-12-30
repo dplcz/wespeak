@@ -104,7 +104,8 @@ type Client struct {
 	pendingOffline    *offlineRead                                // protected by mu
 	rawWhisperHandler func(pkt transport.IncomingVoicePacket) bool // protected by mu
 	pluginGate        pluginCmdGate
-	vlan              vlanState // protected by mu; zero-sized stub on mobile
+	vlan              vlanState   // protected by mu; zero-sized stub on mobile
+	screen            screenState // protected by mu; zero-sized stub on mobile
 
 	stopCh         chan struct{}
 	reconnectNowCh chan struct{}
@@ -270,7 +271,7 @@ func (c *Client) connectOnce(ctx context.Context, isReconnect bool) error {
 			c.handleVoicePacket(gen, pkt)
 		},
 		IsNonVoiceWhisper: func(s2cPayload []byte) bool {
-			return c.isVLANWhisper(s2cPayload)
+			return c.isVLANWhisper(s2cPayload) || c.isScreenWhisper(s2cPayload)
 		},
 		OnDisconnect: func(err error) {
 			go c.handleTransportLost(gen, protocol.ReasonLostConnection, "", "", nil, err)
@@ -1061,6 +1062,7 @@ func (c *Client) handleCommand(gen uint64, cmd *command.Command, initialListDone
 
 		case *protocol.PluginCommand:
 			c.handleVLANPluginCommand(m, time.Now())
+			c.handleScreenPluginCommand(m, time.Now())
 			c.bus.publish(PluginCommandEvent{
 				BaseEvent:   nowBase(),
 				Name:        m.Name,

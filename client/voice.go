@@ -240,6 +240,9 @@ func (c *Client) handleVoicePacket(gen uint64, pkt transport.IncomingVoicePacket
 		if c.tryConsumeVLANWhisper(pkt.Payload, pkt.ReceivedAt) {
 			return
 		}
+		if c.tryConsumeScreenWhisper(pkt.Payload, pkt.ReceivedAt) {
+			return
+		}
 		if rawFn != nil && rawFn(pkt) {
 			return
 		}

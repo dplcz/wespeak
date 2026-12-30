@@ -464,8 +464,18 @@ func (s *mfEncoderState) configure() error {
 	if s.codecAPI != 0 {
 		_ = codecAPISetBool(s.codecAPI, &codecAPIAVLowLatencyMode, true)
 		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncMPVDefaultBPictures, 0)
+		rcMode := uint32(eAVEncRateControlCBR)
+		if s.cfg.UsePeakVBR {
+			rcMode = eAVEncRateControlPeakConstrainedVBR
+		}
+		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonRateControlMode, rcMode)
 		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonMeanBitRate, uint32(s.cfg.BitrateBps))
 		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonMaxBitRate, uint32(s.cfg.MaxBitrateBps))
+		bufBytes := uint32(int64(s.cfg.MaxBitrateBps) * int64(s.cfg.BufferMs) / 8000)
+		if bufBytes < 16384 {
+			bufBytes = 16384
+		}
+		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncCommonBufferSize, bufBytes)
 		_ = codecAPISetUI4(s.codecAPI, &codecAPIAVEncMPVGOPSize, uint32(s.cfg.GOPFrames))
 	}
 

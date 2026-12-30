@@ -30,6 +30,7 @@ func NewMFDecoder(DecodeMode, int, int) (*MFDecoder, error) { return nil, ErrPla
 
 func (*MFDecoder) Info() DecoderBackendInfo                         { return DecoderBackendInfo{} }
 func (*MFDecoder) Decode([]byte, int64) ([]*DecodedFrame, error)    { return nil, ErrPlatformUnsupported }
+func (*MFDecoder) Drain() ([]*DecodedFrame, error)                  { return nil, nil }
 func (*MFDecoder) Close() error                                     { return nil }
 
 // CaptureResult summarizes a timed screencapture run.
@@ -51,3 +52,18 @@ func (*GPUEngineSampler) Sample() (encodePct, decodePct float64, ok bool) {
 	return 0, 0, false
 }
 func (*GPUEngineSampler) Close() {}
+
+// ListCaptureSources returns ErrPlatformUnsupported outside Windows amd64/arm64.
+func ListCaptureSources(context.Context) ([]CaptureSource, error) {
+	return nil, ErrPlatformUnsupported
+}
+
+// StartLiveCapture returns ErrPlatformUnsupported outside Windows amd64/arm64.
+func StartLiveCapture(context.Context, bool, uint64, int, bool) (Capturer, error) {
+	return nil, ErrPlatformUnsupported
+}
+
+// VerifyOpenH264DLL returns ErrPlatformUnsupported outside Windows amd64/arm64.
+func VerifyOpenH264DLL(string, string) error {
+	return ErrPlatformUnsupported
+}

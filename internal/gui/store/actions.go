@@ -3301,6 +3301,7 @@ func (s *AppStore) stopStatsPolling() {
 func (s *AppStore) Shutdown() {
 	s.stopStatsPolling()
 	s.stopVLANPolling()
+	s.StopScreenFrameSub()
 	s.clearHostMessageModalImages()
 	for _, sess := range s.Sessions {
 		sess.clearHostMedia()
