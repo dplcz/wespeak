@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"ts3client/internal/gui/store"
+	"ts3client/internal/gui/theme"
 	"ts3client/service"
 )
 
@@ -17,16 +18,7 @@ func MicMeter(st *store.AppStore) {
 	}
 
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		bar := ui.Box().Style(
-			s.Height(28),
-			s.Width(s.Percent(100)),
-			s.Radius(8),
-			s.BorderWidth(1),
-			s.BorderColor(func() s.Color {
-				st.Revision.Get()
-				return st.PaletteTokens().Border
-			}),
-		)
+		bar := ui.Box().Style(s.Height(22), s.Width(s.Percent(100)))
 		bar.Draw(func(painter *ui.Painter, r ui.Rect) {
 			p := st.PaletteTokens()
 			lvl := st.AudioLevel()
@@ -34,10 +26,10 @@ func MicMeter(st *store.AppStore) {
 			live := isLive()
 
 			// Background track
-			painter.Fill(r, p.MeterTrack, 7)
+			painter.Fill(r, p.MeterTrack, 4)
 
-			padX := float32(6)
-			padY := float32(6)
+			padX := float32(4)
+			padY := float32(4)
 			inner := ui.Rect{
 				X: r.X + padX,
 				Y: r.Y + padY,
@@ -51,7 +43,7 @@ func MicMeter(st *store.AppStore) {
 			// Subtle scale ticks
 			for i := 1; i < 10; i++ {
 				tx := inner.X + inner.W*float32(i)/10.0
-				painter.Line(tx, inner.Y+2, tx, inner.Y+inner.H-2, 1, p.BorderSubtle.Alpha(0.7))
+				painter.Line(tx, inner.Y+2, tx, inner.Y+inner.H-2, 1, p.MeterNoise.Alpha(0.3))
 			}
 
 			// Estimated background sound band
@@ -73,26 +65,18 @@ func MicMeter(st *store.AppStore) {
 			if live {
 				rmsRatio := float32(dbToRatio(lvl.RMSDB))
 				if rmsRatio > 0.005 {
-					fromCol := p.Accent
-					toCol := p.Encrypted
+					color := p.Accent
 					if lvl.Whispering {
-						fromCol = p.Whisper
-						toCol = p.Away
+						color = p.Whisper
 					} else if lvl.Active {
-						fromCol = p.Talking
-						toCol = p.MeterPeak
+						color = p.Talking
 					}
-					barW := max(float32(4), inner.W*rmsRatio)
-					painter.FillGradient(ui.Rect{
+					painter.Fill(ui.Rect{
 						X: inner.X,
 						Y: inner.Y,
-						W: barW,
+						W: max(float32(4), inner.W*rmsRatio),
 						H: inner.H,
-					}, ui.LinearGradient{
-						From:  fromCol,
-						To:    toCol,
-						Angle: 90,
-					}, 5)
+					}, color, 3)
 				}
 
 				// Peak hold marker
@@ -156,10 +140,8 @@ func MicMeter(st *store.AppStore) {
 				}
 				return "安静待机"
 			}).Style(
-				s.FontSize(11.5),
+				s.FontSize(theme.SizeMeta),
 				s.FontWeight(s.Semibold),
-				s.Padding(2, 8),
-				s.Radius(999),
 				s.TextColor(func() s.Color {
 					st.AudioLevelSeq.Get()
 					st.Revision.Get()
@@ -172,15 +154,6 @@ func MicMeter(st *store.AppStore) {
 					}
 					return p.TextSecondary
 				}),
-				s.Background(func() s.Color {
-					st.AudioLevelSeq.Get()
-					st.Revision.Get()
-					p := st.PaletteTokens()
-					if isLive() && st.AudioLevel().Active {
-						return p.TalkingSoft
-					}
-					return p.Elevated
-				}),
 			)
 
 			ui.Show(func() bool {
@@ -190,17 +163,10 @@ func MicMeter(st *store.AppStore) {
 				return isLive() && lvl.Active && lvl.SpeechProb >= 0.55
 			}, func() {
 				ui.Text("人声清晰").Style(
-					s.FontSize(11.5),
-					s.Padding(2, 8),
-					s.Radius(999),
-					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Encrypted }),
-					s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().EncryptedSoft }),
+					s.FontSize(theme.SizeMeta),
+					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Talking }),
 				)
 			})
-			ui.Text("防爆音已开启").Style(
-				s.FontSize(11),
-				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
-			)
 		})
 	})
 }
@@ -208,6 +174,6 @@ func MicMeter(st *store.AppStore) {
 func legendDotFn(dotCol func() s.Color, label string, textCol func() s.Color) {
 	ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(dotCol))
-		ui.Text(label).Style(s.FontSize(11.5), s.TextColor(textCol))
+		ui.Text(label).Style(s.FontSize(theme.SizeMeta), s.TextColor(textCol))
 	})
 }

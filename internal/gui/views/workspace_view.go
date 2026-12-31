@@ -280,142 +280,116 @@ func renderMobileWorkspacePill(st *store.AppStore, key string, icon *ui.SVG, lab
 	}
 }
 
+// Keep the saved servers in the same column as the channel tree that
+// replaces them. The form has independent scrolling for advanced options.
 func welcomeHubView(st *store.AppStore) {
-	favs := ui.NewMemoFunc(func() []service.BookmarkDTO {
-		return topBookmarks(st, 4)
-	}, nil)
-
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Base }),
-	).Children(func() {
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(28, 36), s.Gap(22)).Children(func() {
-			// Hero intro
-			ui.Column().Style(s.Gap(4)).Children(func() {
-				ui.Text("开始语音频道通话").Style(s.FontSize(24), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-				ui.Text("输入服务器地址快速进入，或从常用书签一键连接").Style(s.FontSize(13.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
-			})
-
-			// 2-column responsive layout: Quick Connect card + Favorite Bookmarks 2x2 grid
-			ui.Row().Style(s.Gap(20), s.Align(s.Start), s.Wrap(true)).Children(func() {
-				// Left: Quick Connect card
-				ui.Column().Style(
-					s.Basis(380), s.Grow(1), s.MaxWidth(460), s.Padding(20), s.Gap(14), s.Radius(14),
-					bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-					s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
-				).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Icon(theme.IconBrand).Style(s.Width(18), s.Height(18), fgColor(st, func(p *theme.Palette) s.Color { return p.Accent }))
-						ui.Text("快速直连").Style(s.FontSize(16), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-					})
-					components.QuickConnectFormBody(st)
-				})
-
-				// Right: Favorite Bookmarks 2x2 grid
-				ui.Column().Style(s.Basis(380), s.Grow(1), s.Gap(12)).Children(func() {
-					ui.Row().Style(s.Align(s.Center)).Children(func() {
-						ui.Text("常用书签").Style(s.FontSize(16), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.Grow(1))
-						ui.Button("管理书签").Style(s.Height(28)).OnClick(func() {
-							st.Navigate(store.PageBookmarks)
-						})
-					})
-
-					ui.Show(func() bool { return len(favs.Get()) == 0 }, func() {
-						ui.Column().Style(
-							s.Height(220), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Radius(14),
-							bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-							s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
-						).Children(func() {
-							ui.Icon(theme.IconBookmark).Style(s.Width(30), s.Height(30), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
-							ui.Text("暂无常用书签").Style(s.FontSize(14), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-							ui.Text("添加常去的语音服务器，下次一步直达").Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
-							ui.Button("新建书签").OnClick(func() {
-								st.OpenNewBookmarkModal()
-								st.Bump()
-							})
-						})
-					}, func() {
-						ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(12)).Children(func() {
-							ui.For(favs, func(bm service.BookmarkDTO) string { return bm.ID }, func(bm service.BookmarkDTO) {
-								card := ui.Column().Key("fav-"+bm.ID).Style(
-									s.Padding(14), s.Gap(8), s.Radius(12),
-									bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-									s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent.Alpha(0.6))),
-								)
-								card.OnClick(func() {
-									st.ConnectBookmark(bm.ID)
-								})
-								card.Children(func() {
-									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-										ui.Box().Style(
-											s.Width(28), s.Height(28), s.Radius(7),
-											bgColor(st, func(p *theme.Palette) s.Color { return p.AccentSoft }),
-											s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-										).Children(func() {
-											ui.Icon(theme.IconServer).Style(s.Width(14), s.Height(14), fgColor(st, func(p *theme.Palette) s.Color { return p.Accent }))
-										})
-										ui.Text(revStr(st, func() string { return liveBookmark(st, bm).Name })).Style(
-											s.FontSize(14), s.FontWeight(s.Bold),
-											fgColor(st, func(p *theme.Palette) s.Color { return p.Text }),
-											s.Grow(1), s.SingleLine(true),
-										)
-									})
-									ui.Text(revStr(st, func() string { return liveBookmark(st, bm).Address })).Style(
-										s.FontSize(12),
-										fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-										s.SingleLine(true),
-									)
-									ui.Show(revBool(st, func() bool { return liveBookmark(st, bm).Nickname != "" }), func() {
-										ui.Text(revStr(st, func() string { return "昵称：" + liveBookmark(st, bm).Nickname })).Style(
-											s.FontSize(11.5),
-											fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }),
-											s.SingleLine(true),
-										)
-									})
-									ui.Row().Style(s.Justify(s.End)).Children(func() {
-										ui.Text("一键连接 →").Style(s.FontSize(12), s.FontWeight(600), fgColor(st, func(p *theme.Palette) s.Color { return p.Accent }))
-									})
-								})
-							})
-						})
-					})
-				})
-			})
-		})
-
-		// Bottom Microphone Ready Status Bar
-		micLabel := revStr(st, func() string {
-			micName := "系统默认麦克风"
-			for _, d := range st.CaptureDevices {
-				if (st.Settings.Audio.InputDevice == "" && d.IsDefault) || d.ID == st.Settings.Audio.InputDevice {
-					micName = theme.DeviceDisplayName(d.Name, d.IsDefault)
-					break
-				}
-			}
-			return "麦克风就绪：" + micName
-		})
-		ui.Row().Style(
-			s.Height(44), s.NoShrink(true), s.Padding(0, 24), s.Gap(10), s.Align(s.Center),
-			bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-			bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
-			s.BorderWidth(1, 0, 0, 0),
+	size := ui.Current().Size()
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		connectionLibrary(st)
+		ui.ScrollView().Style(
+			s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				sz := size.Get()
+				top := min(float32(172), max(float32(24), (sz.Height-540)*0.4))
+				side := min(float32(48), max(float32(18), (sz.Width-660)*0.12))
+				return s.Padding(top, side, 28, side)
+			}),
 		).Children(func() {
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), bgColor(st, func(p *theme.Palette) s.Color { return p.Talking }), s.NoShrink(true))
-			ui.Icon(theme.IconMic).Style(s.Width(14), s.Height(14), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.NoShrink(true))
-			ui.Text(micLabel).Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.SingleLine(true))
-			ui.Text("·").Style(fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
-			ui.Text(revStr(st, func() string { return theme.CaptureModeLabel(st.Voice.CaptureMode, st.Voice.VADMode) })).Style(
-				s.FontSize(12.5),
-				fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-				s.SingleLine(true),
-			)
-			ui.Spacer()
-			ui.Button("试麦与音频设置 →").Style(s.Height(28)).OnClick(func() {
-				st.Navigate(store.PageAudio)
+			ui.Column().Style(s.Width(s.Percent(100)), s.MaxWidth(472), s.Gap(22)).Children(func() {
+				ui.Text("连接服务器").Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold))
+				components.QuickConnectFormBody(st)
+				ui.Divider()
+				connectionAudio(st)
 			})
 		})
+	})
+}
+
+func connectionLibrary(st *store.AppStore) {
+	query := ui.NewSignal("")
+	items := ui.NewMemoFunc(func() []service.BookmarkDTO {
+		st.Revision.Get()
+		return filterBookmarks(st.Bookmarks, query.Get())
+	}, nil)
+	empty := revBool(st, func() bool { return len(st.Bookmarks) == 0 })
+	size := ui.Current().Size()
+	ui.Column().Style(
+		s.Width(func() s.Length { return s.Px(min(float32(320), max(float32(212), size.Get().Width*0.25))) }),
+		s.NoShrink(true), s.MinHeight(0), s.Padding(0, 12),
+		bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
+		bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }), s.BorderWidth(0, 1, 0, 0),
+	).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Height(56), s.Padding(0, 2, 0, 8), s.NoShrink(true)).Children(func() {
+			ui.Text("常用书签").Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.Grow(1))
+			ui.Show(func() bool { return !empty() }, func() {
+				ui.ButtonBase().Label("新建书签").Tooltip("新建书签").Style(
+					s.Width(30), s.Height(30), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), theme.ControlFeedback,
+				).OnClick(func() { newBookmark(st) }).Children(func() {
+					ui.Icon(theme.IconPlus).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.TextMuted))
+				})
+			})
+		})
+		ui.Show(empty, func() {
+			ui.Column().Style(s.Padding(12, 8), s.Gap(12), s.Align(s.Start)).Children(func() {
+				ui.Text("将常用服务器存为书签，下次点击即可连接。").Style(
+					s.FontSize(theme.SizeBody), s.LineHeight(1.5), s.TextColor(s.Palette.TextMuted), s.MaxWidth(240),
+				)
+				ui.Button("新建书签").OnClick(func() { newBookmark(st) })
+			})
+		}, func() {
+			ui.SearchField(query).Placeholder("查找书签").Style(s.Width(s.Fill), s.Height(34), s.Margin(0, 0, 10, 0))
+			ui.Show(func() bool { return len(items.Get()) == 0 }, func() {
+				ui.Text("没有匹配的书签").Style(s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
+			})
+			ui.List(items, func(b service.BookmarkDTO) string { return b.ID }, func(b service.BookmarkDTO, _ ui.ListRow) {
+				ui.ButtonBase().Label("连接 "+b.Name).Style(
+					s.Width(s.Fill), s.Height(60), s.Align(s.Center), s.Padding(0, 10), s.Gap(12),
+					s.Radius(7), theme.ControlFeedback,
+				).OnClick(func() { st.ConnectBookmark(b.ID); st.Bump() }).Children(func() {
+					ui.Icon(theme.IconServer).Style(s.Width(19), s.Height(19), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+						ui.Text(b.Name).Style(s.SingleLine(true), s.FontWeight(s.Semibold), s.FontSize(theme.SizeBody)).TooltipTruncated()
+						ui.Text(b.Address).Style(s.SingleLine(true), s.FontSize(theme.SizeMeta), s.TextColor(s.Palette.TextMuted)).TooltipTruncated()
+					})
+					ui.Icon(theme.IconChevronR).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				})
+			}).RowStyle(s.Of(s.Padding(0))).RowHeight(60).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+			ui.Divider()
+			ui.ButtonBase().Style(
+				s.Height(40), s.Margin(8, 0), s.Padding(0, 10), s.Gap(10), s.Radius(6),
+				s.NoShrink(true), s.Align(s.Center), theme.ControlFeedback,
+			).OnClick(func() { st.Navigate(store.PageBookmarks) }).Children(func() {
+				ui.Icon(theme.IconBookmark).Style(s.Width(17), s.Height(17))
+				ui.Text("管理书签").Style(s.FontSize(theme.SizeBody))
+			})
+		})
+	})
+}
+
+// Device names describe the selected routing, not whether a microphone is open.
+func connectionAudio(st *store.AppStore) {
+	micName := revStr(st, func() string {
+		id := st.Settings.Audio.InputDevice
+		for _, d := range st.CaptureDevices {
+			if id == d.ID || (id == "" && d.IsDefault) {
+				return theme.DeviceDisplayName(d.Name, d.IsDefault)
+			}
+		}
+		if id != "" {
+			return "找不到所选麦克风"
+		}
+		return "系统默认麦克风"
+	})
+	ui.ButtonBase().Label("试麦与音频设置").Style(
+		s.Align(s.Center), s.Gap(12), s.Padding(10, 8), s.Radius(7), theme.ControlFeedback,
+	).OnClick(func() { st.Navigate(store.PageAudio) }).Children(func() {
+		ui.Icon(theme.IconMic).Style(s.Width(20), s.Height(20), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Text(micName).Style(s.FontSize(theme.SizeBody), s.SingleLine(true)).TooltipTruncated()
+			ui.Text(revStr(st, func() string { return theme.CaptureModeLabel(st.Voice.CaptureMode, st.Voice.VADMode) })).Style(s.FontSize(theme.SizeMeta), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).TooltipTruncated()
+		})
+		ui.Text("试麦与音频设置").Style(s.FontSize(theme.SizeMeta), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+		ui.Icon(theme.IconChevronR).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(s.Palette.Accent))
 	})
 }
 

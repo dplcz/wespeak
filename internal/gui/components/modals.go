@@ -47,8 +47,8 @@ func quickConnectModal(st *store.AppStore) {
 	ui.Dialog(open, func(panel ui.Element) {
 		modalBody(st, 420, 14, func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				ui.Text("快速连接服务器").Style(s.FontSize(17), s.FontWeight(s.Bold), s.Grow(1))
-				ui.ButtonBase().Style(
+				ui.Text("快速连接服务器").Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold), s.Grow(1))
+				ui.ButtonBase().Label("关闭快速连接").Style(
 					s.Width(28),
 					s.Height(28),
 					s.Radius(6),
@@ -76,12 +76,7 @@ func quickConnectModal(st *store.AppStore) {
 // QuickConnectFormBody renders the shared quick-connect form used both on Welcome page and QuickConnect modal.
 func QuickConnectFormBody(st *store.AppStore) {
 	f := &st.QuickConnect
-	addrRev := ui.NewSignal[uint64](0)
-
-	address := overlaySync(st, func() string { return f.Address }, func(v string) {
-		f.Address = v
-		addrRev.Set(addrRev.Peek() + 1)
-	})
+	address := overlaySync(st, func() string { return f.Address }, func(v string) { f.Address = v })
 	nickname := overlaySync(st, func() string { return f.Nickname }, func(v string) { f.Nickname = v })
 	advOpen := overlaySyncBool(st, func() bool { return f.AdvancedOpen }, func(v bool) { f.AdvancedOpen = v })
 	srvPass := overlaySync(st, func() string { return f.ServerPassword }, func(v string) { f.ServerPassword = v })
@@ -96,12 +91,12 @@ func QuickConnectFormBody(st *store.AppStore) {
 		st.Bump()
 	}
 
-	ui.Column().Style(s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Gap(16)).Children(func() {
 		overlayLabeledField(st, "服务器地址", func() {
-			ui.TextInput(address).Placeholder("例如 voice.example.com 或 地址:端口").OnSubmit(submit).Style(s.Width(s.Percent(100)))
+			ui.TextInput(address).Placeholder("域名或 IP 地址，可包含端口").OnSubmit(submit).Style(s.Width(s.Percent(100)), s.Height(40))
 		})
 		overlayLabeledField(st, "显示昵称", func() {
-			ui.TextInput(nickname).Placeholder("输入你在频道中的昵称").OnSubmit(submit).Style(s.Width(s.Percent(100)))
+			ui.TextInput(nickname).Placeholder("输入你在频道中的昵称").OnSubmit(submit).Style(s.Width(s.Percent(100)), s.Height(40))
 		})
 
 		ui.Show(func() bool {
@@ -139,7 +134,7 @@ func QuickConnectFormBody(st *store.AppStore) {
 						names = append(names, identityLabel(id))
 					}
 					return names
-				}).Style(s.Width(s.Percent(100)))
+				}).Style(s.Width(s.Percent(100)), s.Height(40))
 			})
 		})
 
@@ -175,13 +170,13 @@ func QuickConnectFormBody(st *store.AppStore) {
 					st.Revision.Get()
 					return f.Error
 				}).Style(
-					s.FontSize(12.5),
+					s.FontSize(theme.SizeBody),
 					s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.Danger })),
 				)
 			})
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(0)).Children(func() {
 			ui.PrimaryButton(func() string {
 				st.Revision.Get()
 				if st.Session().Connecting {
@@ -190,9 +185,11 @@ func QuickConnectFormBody(st *store.AppStore) {
 				return "立即连接"
 			}).Disabled(func() bool {
 				st.Revision.Get()
-				addrRev.Get()
-				return st.Session().Connecting || strings.TrimSpace(f.Address) == ""
-			}).Style(s.Grow(1), s.Height(38)).OnClick(submit)
+				return st.Session().Connecting || strings.TrimSpace(address.Get()) == ""
+			}).Style(
+				s.Grow(1), s.Height(42),
+				s.Disabled(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text)),
+			).OnClick(submit)
 		})
 	})
 }
@@ -2041,9 +2038,9 @@ func labeledField(p *theme.Palette, label string, field func()) {
 }
 
 func overlayLabeledField(st *store.AppStore, label string, field func()) {
-	ui.Column().Style(s.Gap(4)).Children(func() {
+	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Text(label).Style(
-			s.FontSize(12.5),
+			s.FontSize(theme.SizeBody), s.FontWeight(s.Medium),
 			s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary })),
 		)
 		field()

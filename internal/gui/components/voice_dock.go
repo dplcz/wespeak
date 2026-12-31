@@ -22,7 +22,10 @@ type voiceAvatarKey struct {
 	dark       bool
 }
 
-// VoiceDock renders the 72px sticky bottom personal voice control bar in the left workspace pane.
+// The desktop composer shares this height so the two work surfaces align.
+const voiceDockHeight = 108
+
+// VoiceDock keeps personal voice controls visible at the bottom of the channel tree.
 func VoiceDock(st *store.AppStore) {
 	quickOpen := ui.NewSignal(st.QuickAudioPopoverOpen)
 	ui.Watch(func() bool {
@@ -64,8 +67,9 @@ func VoiceDock(st *store.AppStore) {
 
 	ui.Column().Style(
 		s.NoShrink(true),
-		s.Padding(8, 10, 10, 10),
-		s.Gap(7),
+		s.MinHeight(voiceDockHeight), s.Justify(s.Center),
+		s.Padding(8, 10),
+		s.Gap(6),
 		s.Background(func() s.Color {
 			st.Revision.Get()
 			return st.PaletteTokens().Elevated
@@ -110,32 +114,32 @@ func VoiceDock(st *store.AppStore) {
 					dark:       p.Dark,
 				}
 			}, func(k voiceAvatarKey) {
-				AvatarBadge(st.PaletteTokens(), k.uid, k.bmp, k.name, 30, k.talking, k.whispering)
+				AvatarBadge(st.PaletteTokens(), k.uid, k.bmp, k.name, 32, k.talking, k.whispering)
 			})
 			ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(func() string {
 					_, _, nick, _, _, _, _, _, _ := dockState()
 					return nick
 				}).Style(
-					s.FontSize(13),
-					s.FontWeight(s.Bold),
+					s.FontSize(theme.SizeBody),
+					s.FontWeight(s.Semibold),
 					s.TextColor(func() s.Color {
 						st.Revision.Get()
 						return st.PaletteTokens().Text
 					}),
 					s.SingleLine(true),
-				)
+				).TooltipTruncated()
 				ui.Text(func() string {
 					_, _, _, statusText, _, _, _, _, _ := dockState()
 					return statusText
 				}).Style(
-					s.FontSize(11),
+					s.FontSize(theme.SizeMeta),
 					s.TextColor(func() s.Color {
 						st.Revision.Get()
 						return st.PaletteTokens().TextMuted
 					}),
 					s.SingleLine(true),
-				)
+				).TooltipTruncated()
 			})
 		})
 
@@ -178,11 +182,11 @@ func VoiceDock(st *store.AppStore) {
 		})
 
 		// Bottom row: 4 primary voice controls (闭麦 / 全静音 / 离开 / 悄悄话+快捷音频)
-		btnH := float32(26)
+		btnH := float32(32)
 		if st.PhoneMode {
 			btnH = 34
 		}
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 			dockToggleBtn(st, "mic", btnH,
 				func() *ui.SVG {
 					_, _, _, _, _, _, muted, _, _ := dockState()
@@ -244,8 +248,7 @@ func VoiceDock(st *store.AppStore) {
 			}
 			qBtn := ui.ButtonBase().Key("quick-audio").Style(
 				s.Height(btnH),
-				s.Padding(0, 8),
-				s.Gap(4),
+				s.Width(btnH), s.NoShrink(true),
 				s.Radius(6),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -259,7 +262,7 @@ func VoiceDock(st *store.AppStore) {
 					if qHover.Get() {
 						return p.Hover
 					}
-					return p.Surface
+					return p.Elevated
 				}),
 			).Tooltip("快捷音频与悄悄话").Label("快捷音频").OnHover(qHover.Set).OnClick(func() {
 				next := !quickOpen.Peek()
@@ -268,8 +271,7 @@ func VoiceDock(st *store.AppStore) {
 				st.Bump()
 			})
 			qBtn.Children(func() {
-				ui.Icon(theme.IconSliders).Style(s.Width(13), s.Height(13), s.TextColor(qFG))
-				ui.Icon(theme.IconChevronU).Style(s.Width(10), s.Height(10), s.TextColor(qFG))
+				ui.Icon(theme.IconSliders).Style(s.Width(16), s.Height(16), s.TextColor(qFG))
 			})
 			quickAudioPopover(st, qBtn, quickOpen)
 		})
@@ -303,7 +305,7 @@ func dockToggleBtn(
 		s.Height(height),
 		s.Grow(1),
 		s.Basis(0),
-		s.Padding(0, 6),
+		s.Padding(0, 2),
 		s.Gap(4),
 		s.Radius(6),
 		s.Align(s.Center),
@@ -319,7 +321,7 @@ func dockToggleBtn(
 			if hover.Get() {
 				return p.Hover
 			}
-			return p.Surface
+			return p.Elevated
 		}),
 	).Tooltip(labelFn).Label(labelFn).OnHover(hover.Set).OnClick(func() {
 		if onClick != nil {
@@ -327,8 +329,8 @@ func dockToggleBtn(
 		}
 	})
 	btn.Children(func() {
-		ui.Icon(iconFn).Style(s.Width(13), s.Height(13), s.TextColor(fgFn), s.NoShrink(true))
-		ui.Text(labelFn).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fgFn), s.SingleLine(true))
+		ui.Icon(iconFn).Style(s.Width(15), s.Height(15), s.TextColor(fgFn), s.NoShrink(true))
+		ui.Text(labelFn).Style(s.FontSize(theme.SizeMeta), s.FontWeight(500), s.TextColor(fgFn), s.SingleLine(true))
 	})
 }
 
@@ -388,15 +390,15 @@ func QuickAudioContent(st *store.AppStore, p *theme.Palette) {
 	}
 
 	ui.Column().Style(s.Gap(12)).Children(func() {
-		ui.Text("快捷音频控制").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(textColor))
+		ui.Text("快捷音频控制").Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.TextColor(textColor))
 
 		// Master volume slider
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Row().Children(func() {
-				ui.Text("整体播放音量").Style(s.FontSize(12.5), s.TextColor(secColor), s.Grow(1))
+				ui.Text("整体播放音量").Style(s.FontSize(theme.SizeBody), s.TextColor(secColor), s.Grow(1))
 				ui.Text(func() string {
 					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
-				}).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(textColor))
+				}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(textColor))
 			})
 			ui.Slider(vol, 0, 2.0).Style(s.Width(s.Percent(100))).OnChange(func() {
 				st.SetMasterVolume(vol.Peek())
@@ -406,7 +408,7 @@ func QuickAudioContent(st *store.AppStore, p *theme.Palette) {
 
 		// Quick smart noise suppression selector
 		ui.Column().Style(s.Gap(6)).Children(func() {
-			ui.Text("智能降噪").Style(s.FontSize(12.5), s.TextColor(secColor))
+			ui.Text("智能降噪").Style(s.FontSize(theme.SizeBody), s.TextColor(secColor))
 			ui.Segmented(tierIdx, "关闭", "轻度", "标准", "强力").FillEqually().OnChange(func() {
 				idx := tierIdx.Peek()
 				if idx >= 0 && idx < len(tiers) {
@@ -419,7 +421,7 @@ func QuickAudioContent(st *store.AppStore, p *theme.Palette) {
 		// Quick whisper action (desktop-only; triggered by hold hotkey)
 		if runtime.GOOS != "android" {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("悄悄话").Style(s.FontSize(12.5), s.TextColor(secColor), s.Grow(1))
+				ui.Text("悄悄话").Style(s.FontSize(theme.SizeBody), s.TextColor(secColor), s.Grow(1))
 				ui.Show(func() bool {
 					st.Revision.Get()
 					return st.Voice.WhisperTarget != nil

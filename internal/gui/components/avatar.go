@@ -35,20 +35,20 @@ func AvatarBadge(p *theme.Palette, uid string, bitmap *ui.Bitmap, name string, s
 		attrs = append(attrs,
 			style.BorderWidth(2),
 			style.BorderColor(p.Whisper),
-			style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 8, Spread: 0, Color: p.Whisper.Alpha(0.45)}),
 		)
 	case talking:
 		attrs = append(attrs,
 			style.BorderWidth(2),
 			style.BorderColor(p.Talking),
-			style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 8, Spread: 0, Color: p.Talking.Alpha(0.45)}),
 		)
 	}
 	outer := ui.Box().Style(attrs...)
 
-	fontSize := size * 0.44
-	if fontSize < 10 {
-		fontSize = 10
+	fontSize := float32(theme.SizeMeta)
+	if size >= 44 {
+		fontSize = theme.SizeTitle
+	} else if size >= 30 {
+		fontSize = theme.SizeBody
 	}
 	outer.Children(func() {
 		if bitmap != nil {
@@ -87,7 +87,7 @@ func profileAvatar(st *store.AppStore, p *theme.Palette) {
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
 				switch {
 				case st.AvatarUploading():
-					ui.Text("正在上传头像…").Style(style.FontSize(13), style.TextColor(curP.TextSecondary))
+					ui.Text("正在上传头像…").Style(style.FontSize(theme.SizeBody), style.TextColor(curP.TextSecondary))
 				case d.Preview != nil:
 					ui.Row().Style(style.Gap(6)).Children(func() {
 						ui.PrimaryButton("确认上传").Style(style.Height(30)).OnClick(func() {
@@ -99,7 +99,7 @@ func profileAvatar(st *store.AppStore, p *theme.Palette) {
 							st.Bump()
 						})
 					})
-					ui.Text("上传后立即在当前服务器生效").Style(style.FontSize(12), style.TextColor(curP.TextMuted))
+					ui.Text("上传后立即在当前服务器生效").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 				default:
 					ui.Row().Children(func() {
 						ui.Button("选择头像").Disabled(d.Choosing).Style(style.Height(30)).OnClick(func() {
@@ -107,12 +107,12 @@ func profileAvatar(st *store.AppStore, p *theme.Palette) {
 							st.Bump()
 						})
 					})
-					ui.Text("PNG、JPEG 或 GIF，最大 8 MB").Style(style.FontSize(12), style.TextColor(curP.TextMuted))
+					ui.Text("PNG、JPEG 或 GIF，最大 8 MB").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 				}
 			})
 		})
 		if d.Error != "" {
-			ui.Text(d.Error).Style(style.FontSize(12.5), style.TextColor(curP.Danger))
+			ui.Text(d.Error).Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.Danger))
 		}
 	})
 }

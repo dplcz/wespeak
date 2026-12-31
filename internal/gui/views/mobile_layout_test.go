@@ -372,9 +372,11 @@ func TestPhoneSecondaryPagesAndModalsWithinBounds(t *testing.T) {
 	st.Bump()
 }
 
-func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
+// Both desktop and phone tests drive the same local TS3 connection on the UI thread.
+func newLoopbackWorkspace(t *testing.T) (*store.AppStore, string, func(), func(string, func() bool)) {
+	t.Helper()
 	srv := ts3mock.Start(t)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	app, err := service.NewApp(service.AppOptions{
 		ConfigDir:              t.TempDir(),
@@ -416,7 +418,7 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 
 	bridge := store.NewEventBridge(st)
 	bridge.Start()
-	defer bridge.Stop()
+	t.Cleanup(bridge.Stop)
 
 	waitUntil := func(desc string, cond func() bool) {
 		t.Helper()
@@ -431,7 +433,13 @@ func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
 		t.Fatalf("timed out waiting for: %s", desc)
 	}
 
-	st.QuickConnect.Address = srv.Addr()
+	return st, srv.Addr(), drainDispatch, waitUntil
+}
+
+func TestPhoneHeaderDisconnectSwitchesToReconnect(t *testing.T) {
+	st, address, drainDispatch, waitUntil := newLoopbackWorkspace(t)
+
+	st.QuickConnect.Address = address
 	st.QuickConnect.Nickname = "PhoneUser"
 	st.QuickConnect.AutoReconnect = false
 	st.ConnectQuick()

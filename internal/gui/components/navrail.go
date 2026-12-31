@@ -18,156 +18,59 @@ var topNavItems = []navItem{
 	{page: store.PageWorkspace, label: "通话", icon: theme.IconVoice},
 	{page: store.PageBookmarks, label: "书签", icon: theme.IconBookmark},
 	{page: store.PageIdentities, label: "身份", icon: theme.IconIdentity},
-	{page: store.PageAudio, label: "音频设置", icon: theme.IconSliders},
+	{page: store.PageAudio, label: "音频", icon: theme.IconSliders},
 }
 
-// NavRail renders the 56px L1 primary icon navigation rail.
+// NavRail keeps destinations legible even without hover or a mouse.
 func NavRail(st *store.AppStore) {
 	ui.Column().Style(
-		s.Width(56),
-		s.NoShrink(true),
-		s.Padding(10, 0, 10, 0),
-		s.Gap(6),
+		s.Width(76), s.NoShrink(true), s.Padding(12, 8), s.Gap(6),
 		s.Align(s.Center),
-		s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Rail }),
-		s.BorderColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().BorderSubtle }),
-		s.BorderWidth(0, 1, 0, 0),
+		s.Background(overlayColor(st, func(p *theme.Palette) s.Color { return p.Rail })),
 	).Children(func() {
 		for _, item := range topNavItems {
-			renderNavButton(st, item, item.page == store.PageWorkspace)
+			renderNavButton(st, item)
 		}
 		ui.Spacer()
-		renderNavButton(st, navItem{
-			page:  store.PageSettings,
-			label: "设置",
-			icon:  theme.IconSettings,
-		}, false)
+		renderNavButton(st, navItem{store.PageSettings, "设置", theme.IconSettings})
 	})
 }
 
-func renderNavButton(st *store.AppStore, item navItem, isWorkspace bool) {
-	isActive := func() bool {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
+func renderNavButton(st *store.AppStore, item navItem) {
+	active := func() bool {
+		st.Revision.Get()
 		return st.ActivePage == item.page
 	}
-	hoverBG := s.LightDark(theme.ForDark(false).Hover, theme.ForDark(true).Hover)
-	hoverFG := s.LightDark(theme.ForDark(false).Text, theme.ForDark(true).Text)
-
-	ui.Box().Key(string(item.page)).Style(s.Width(42), s.Height(42), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		ui.ButtonBase().Style(
-			s.Width(40),
-			s.Height(40),
-			s.Radius(10),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(hoverBG), s.TextColor(hoverFG)),
-			s.Dynamic(func() s.Attr {
-				if st.Revision != nil {
-					st.Revision.Get()
-				}
-				p := st.PaletteTokens()
-				if isActive() {
-					return s.Background(p.AccentSoft)
-				}
-				return s.Background(s.Transparent)
-			}),
-		).Tooltip(item.label).Label(item.label).Children(func() {
-			ui.Icon(item.icon).Style(s.Width(19), s.Height(19), s.TextColor(func() s.Color {
-				if st.Revision != nil {
-					st.Revision.Get()
-				}
-				p := st.PaletteTokens()
-				if isActive() {
-					return p.Accent
-				}
-				return p.TextMuted
-			}))
-		}).OnClick(func() {
-			st.Navigate(item.page)
-		})
-
-		// Active left indicator pill
-		ui.Show(isActive, func() {
+	ui.ButtonBase().Key("nav-"+string(item.page)).Label(item.label).Style(
+		s.Direction(s.Vertical), s.Width(58), s.Height(58), s.Radius(10), s.Gap(4),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.TextColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary })),
+		theme.ControlFeedback,
+		s.When(active, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)),
+	).OnClick(func() { st.Navigate(item.page) }).Children(func() {
+		ui.Icon(item.icon).Style(s.Width(21), s.Height(21))
+		ui.Text(item.label).Style(s.FontSize(theme.SizeMeta), s.FontWeight(s.Medium), s.SingleLine(true))
+		if item.page != store.PageWorkspace {
+			return
+		}
+		// The dock reports voice status in the workspace. Elsewhere, keep
+		// connection status separate from the unread indicator.
+		ui.Show(func() bool { return !active() && st.IsConnected() }, func() {
 			ui.Box().Style(
-				s.Position(s.Absolute),
-				s.Left(-7),
-				s.Top(10),
-				s.Width(3),
-				s.Height(20),
-				s.Radius(2),
-				s.Background(func() s.Color {
-					if st.Revision != nil {
-						st.Revision.Get()
+				s.Position(s.Absolute), s.Right(6), s.Bottom(7), s.Width(8), s.Height(8), s.Radius(4),
+				s.Background(overlayColor(st, func(p *theme.Palette) s.Color {
+					if st.Voice.InputMuted || st.Voice.OutputMuted {
+						return p.Danger
 					}
-					return st.PaletteTokens().Accent
-				}),
+					return p.Talking
+				})),
 			)
 		})
-
-		if isWorkspace {
-			ui.Show(func() bool {
-				if st.Revision != nil {
-					st.Revision.Get()
-				}
-				return st.IsConnected()
-			}, func() {
-				ui.Box().Style(
-					s.Position(s.Absolute),
-					s.Right(3),
-					s.Bottom(3),
-					s.Width(8),
-					s.Height(8),
-					s.Radius(4),
-					s.Background(func() s.Color {
-						if st.Revision != nil {
-							st.Revision.Get()
-						}
-						p := st.PaletteTokens()
-						if st.Voice.OutputMuted || st.Voice.InputMuted {
-							return p.Danger
-						}
-						return p.Talking
-					}),
-					s.BorderWidth(1.5),
-					s.BorderColor(func() s.Color {
-						if st.Revision != nil {
-							st.Revision.Get()
-						}
-						return st.PaletteTokens().Rail
-					}),
-				)
-			})
-			ui.Show(func() bool {
-				if st.Revision != nil {
-					st.Revision.Get()
-				}
-				return st.TotalUnreadMessages() > 0 && !isActive()
-			}, func() {
-				ui.Box().Style(
-					s.Position(s.Absolute),
-					s.Right(3),
-					s.Top(3),
-					s.Width(8),
-					s.Height(8),
-					s.Radius(4),
-					s.Background(func() s.Color {
-						if st.Revision != nil {
-							st.Revision.Get()
-						}
-						return st.PaletteTokens().Danger
-					}),
-					s.BorderWidth(1.5),
-					s.BorderColor(func() s.Color {
-						if st.Revision != nil {
-							st.Revision.Get()
-						}
-						return st.PaletteTokens().Rail
-					}),
-				)
-			})
-		}
+		ui.Show(func() bool { return !active() && st.TotalUnreadMessages() > 0 }, func() {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Right(6), s.Top(7), s.Width(8), s.Height(8), s.Radius(4),
+				s.Background(s.Palette.Danger),
+			)
+		})
 	})
 }

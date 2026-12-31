@@ -17,7 +17,7 @@ import (
 
 // SettingsView renders the L2 General Settings page using the same pattern as AudioView:
 // always-visible core controls (appearance and quick entry to audio settings) followed by
-// collapsible secondary sections with live summaries, status badges, and multi-level details.
+// collapsible secondary sections with live summaries and multi-level details.
 func SettingsView(st *store.AppStore) {
 	c := ui.Current()
 	// Per-view expand/collapse state; all sections start collapsed on entry and reset on re-entry.
@@ -29,47 +29,12 @@ func SettingsView(st *store.AppStore) {
 	logsOpen := ui.NewSignal(false)
 	updateOpen := ui.NewSignal(false)
 
-	padY := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 14
-		}
-		return 16
-	}
-	padX := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 14
-		}
-		return 24
-	}
-	gap := float32(12)
+	preferenceScroll(st, "settings-view-root").Children(func() {
+		preferenceContent().Children(func() {
+			preferenceHeading(st, "通用设置", nil)
 
-	// Key root scroll and accordion containers so element-local state never collides
-	// with positional widget IDs on other pages when navigating via AppView.
-	ui.ScrollView().Key("settings-view-root").Style(
-		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
-		bgColor(st, func(p *theme.Palette) style.Color { return p.Base }),
-		style.PaddingY(padY), style.PaddingX(padX), style.Gap(gap),
-	).Children(func() {
-		ui.Column().Style(style.MaxWidth(820), style.Width(style.Percent(100)), style.Gap(gap)).Children(func() {
-			ui.Show(revBool(st, func() bool { return !st.PhoneMode }), func() {
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					ui.Text("通用设置").Style(style.FontSize(22), style.FontWeight(style.Bold), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-					desc := "自定义外观、托盘行为、消息提醒与常用快捷键"
-					if runtime.GOOS == "android" {
-						desc = "自定义外观、提示音、消息提醒与版本更新"
-					}
-					ui.Text(desc).Style(style.FontSize(13), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
-				})
-			})
-
-			// Top-level 1: Appearance card
-			audioTopCard(st, "外观", func() {
+			// Top-level 1: Appearance
+			preferenceRow(st, theme.IconEye, "外观", func() {
 				modes := []theme.Mode{theme.ModeSystem, theme.ModeDark, theme.ModeLight}
 				modeIndex := func(m theme.Mode) int {
 					for i, item := range modes {
@@ -95,32 +60,32 @@ func SettingsView(st *store.AppStore) {
 				ui.Show(revBool(st, func() bool { return st.PhoneMode }), func() {
 					ui.Column().Style(style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Gap(2)).Children(func() {
-							ui.Text("界面主题").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-							ui.Text("支持深色、浅色或自动跟随系统深浅色切换").Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+							ui.Text("界面主题").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+							ui.Text("选择固定主题，或让主题随系统切换。").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 						})
-						ui.Segmented(modeSig, "跟随系统", "深色", "浅色").FillEqually().Style(style.Width(style.Percent(100))).OnChange(applyMode)
+						ui.Segmented(modeSig, "跟随系统", "深色", "浅色").FillEqually().Style(preferenceSegments).Label("界面主题").OnChange(applyMode)
 					})
 				}, func() {
 					ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 						ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text("界面主题").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-							ui.Text("支持深色、浅色或自动跟随系统深浅色切换").Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+							ui.Text("界面主题").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+							ui.Text("选择固定主题，或让主题随系统切换。").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 						})
-						ui.Segmented(modeSig, "跟随系统", "深色", "浅色").FillEqually().Style(style.Width(276)).OnChange(applyMode)
+						ui.Segmented(modeSig, "跟随系统", "深色", "浅色").FillEqually().Style(preferenceSegments, style.Width(276)).Label("界面主题").OnChange(applyMode)
 					})
 				})
 			})
 
-			// Top-level 2: Audio settings entry card
-			audioTopCard(st, "音频设置", func() {
-				audioDesc := "配置输入输出设备、语音检测、降噪强度、本地试麦与手机蓝牙音频"
+			// Top-level 2: Audio settings entry
+			preferenceRow(st, theme.IconHeadphone, "音频设置", func() {
+				audioDesc := "选择设备、试麦或调整开麦方式。"
 				if runtime.GOOS == "android" {
 					audioDesc = "配置开麦方式、智能降噪与本地试麦"
 				}
 				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 					ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text("麦克风、扬声器与降噪").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-						ui.Text(audioDesc).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+						ui.Text("麦克风、扬声器与降噪").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+						ui.Text(audioDesc).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 					})
 					ui.Button(revStr(st, func() string {
 						if st.PhoneMode {
@@ -135,21 +100,14 @@ func SettingsView(st *store.AppStore) {
 
 			// Secondary collapsible sections (all collapsed by default on entry)
 			acc := ui.AccordionBase()
-			acc.Root.Key("settings-accordion").Style(style.Gap(gap), style.Width(style.Percent(100))).Children(func() {
+			acc.Root.Key("settings-accordion").Style(style.Gap(0), style.Width(style.Percent(100))).Children(func() {
 				// Section 1: Window & notifications (or sound & notifications on Android)
 				notifyTitle := "窗口与提醒"
 				if runtime.GOOS == "android" {
 					notifyTitle = "提示音与通知"
 				}
-				audioCollapsibleCard(acc, st, notifyTitle,
-					func() string {
-						sum, _, _, _ := windowNotifySummary(st, pal(st))
-						return sum
-					},
-					func() (string, style.Color, style.Color) {
-						_, b, col, bg := windowNotifySummary(st, pal(st))
-						return b, col, bg
-					},
+				preferenceDisclosure(acc, st, theme.IconPanel, notifyTitle,
+					windowNotifySummary,
 					notifyOpen,
 					func() {
 						if runtime.GOOS != "android" {
@@ -171,7 +129,7 @@ func SettingsView(st *store.AppStore) {
 							volSig := ui.NewSignal(st.Prefs.SoundEffectsVolume)
 							syncSignal(st, volSig, func() float64 { return st.Prefs.SoundEffectsVolume })
 							ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Padding(2, 0, 2, 0)).Children(func() {
-								ui.Text("提示音量").Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }), style.Width(56), style.NoShrink(true))
+								ui.Text("提示音量").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }), style.Width(56), style.NoShrink(true))
 								ui.Slider(volSig, 0, 1.5).Style(style.Grow(1), style.MinWidth(0)).OnChange(func() {
 									st.Prefs.SoundEffectsVolume = volSig.Peek()
 									st.SavePrefs()
@@ -179,7 +137,7 @@ func SettingsView(st *store.AppStore) {
 								})
 								ui.Text(func() string {
 									return fmt.Sprintf("%.0f%%", math.Round(volSig.Get()*100))
-								}).Style(style.FontSize(12), style.FontWeight(style.Bold), style.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }), style.Width(40), style.NoShrink(true))
+								}).Style(style.FontSize(theme.SizeMeta), style.FontWeight(style.Bold), style.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }), style.Width(40), style.NoShrink(true))
 								ui.Button("试听").Style(style.Height(26)).OnClick(func() {
 									st.PlayCueAlways(sounds.CueConnected)
 								})
@@ -203,15 +161,8 @@ func SettingsView(st *store.AppStore) {
 				)
 
 				// Section 2: Chat settings
-				audioCollapsibleCard(acc, st, "聊天",
-					func() string {
-						sum, _, _, _ := chatSettingsSummary(st, pal(st))
-						return sum
-					},
-					func() (string, style.Color, style.Color) {
-						_, b, col, bg := chatSettingsSummary(st, pal(st))
-						return b, col, bg
-					},
+				preferenceDisclosure(acc, st, theme.IconChat, "聊天",
+					chatSettingsSummary,
 					chatOpen,
 					func() {
 						limitSig := ui.NewSignal(float64(st.Prefs.ChatHistoryLimit))
@@ -231,23 +182,23 @@ func SettingsView(st *store.AppStore) {
 						ui.Show(revBool(st, func() bool { return st.PhoneMode }), func() {
 							ui.Column().Style(style.Gap(10)).Children(func() {
 								ui.Column().Style(style.Gap(2)).Children(func() {
-									ui.Text("历史消息切换条数").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-									ui.Text(desc).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+									ui.Text("历史消息切换条数").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+									ui.Text(desc).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 								})
 								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 									ui.NumberInput(limitSig, 0, store.MaxChatHistoryLimit, 1).Label("历史消息切换条数").Style(style.Width(120)).OnChange(applyLimit)
-									ui.Text("条").Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
+									ui.Text("条").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
 								})
 							})
 						}, func() {
 							ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 								ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-									ui.Text("历史消息切换条数").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-									ui.Text(desc).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+									ui.Text("历史消息切换条数").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+									ui.Text(desc).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 								})
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 									ui.NumberInput(limitSig, 0, store.MaxChatHistoryLimit, 1).Label("历史消息切换条数").Style(style.Width(104)).OnChange(applyLimit)
-									ui.Text("条").Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
+									ui.Text("条").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
 								})
 							})
 						})
@@ -256,18 +207,11 @@ func SettingsView(st *store.AppStore) {
 
 				// Section 3: Shortcuts (desktop-only, with nested Level-2 group for global toggle keys)
 				if runtime.GOOS != "android" {
-					audioCollapsibleCard(acc, st, "快捷键",
-						func() string {
-							sum, _, _, _ := hotkeysSummary(st, pal(st))
-							return sum
-						},
-						func() (string, style.Color, style.Color) {
-							_, b, col, bg := hotkeysSummary(st, pal(st))
-							return b, col, bg
-						},
+					preferenceDisclosure(acc, st, theme.IconKey, "快捷键",
+						hotkeysSummary,
 						hotkeysOpen,
 						func() {
-							ui.Text(revStr(st, func() string { return holdKeyHint(st, true) })).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+							ui.Text(revStr(st, func() string { return holdKeyHint(st, true) })).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 							hotkeyRow(st, "ptt", "按键说话（按住）", func() string { return st.Settings.Hotkeys.PushToTalk }, true)
 							ui.Divider()
 							hotkeyRow(st, "whisper", "发送悄悄话（按住）", func() string { return st.Settings.Hotkeys.Whisper }, true)
@@ -278,10 +222,10 @@ func SettingsView(st *store.AppStore) {
 								}
 								return globalHotkeysSummary(st)
 							}, globalHKOpen, func() {
-								ui.Text("全局快捷键支持组合键或单键（Enter、\\、F1–F12），Esc 取消。").
-									Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
-								ui.Text("单键绑定可能与其他应用按键冲突。").
-									Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+								ui.Text("支持组合键或单独使用 Enter、反斜杠（\\）、F1 至 F12。按 Esc 取消。").
+									Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+								ui.Text("绑定单键后，其他应用可能无法正常使用该键。").
+									Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 								hotkeyRow(st, "mute", "切换闭麦（全局）", func() string { return st.Settings.Hotkeys.ToggleInputMute }, false)
 								ui.Divider()
 								hotkeyRow(st, "deafen", "切换全静音（全局）", func() string { return st.Settings.Hotkeys.ToggleOutputMute }, false)
@@ -295,15 +239,8 @@ func SettingsView(st *store.AppStore) {
 				}
 
 				// Section 4: Data & reset
-				audioCollapsibleCard(acc, st, "数据与重置",
-					func() string {
-						sum, _, _, _ := dataResetSummary(st, pal(st))
-						return sum
-					},
-					func() (string, style.Color, style.Color) {
-						_, b, col, bg := dataResetSummary(st, pal(st))
-						return b, col, bg
-					},
+				preferenceDisclosure(acc, st, theme.IconFolder, "数据与重置",
+					dataResetSummary,
 					dataOpen,
 					func() {
 						if runtime.GOOS != "android" {
@@ -311,8 +248,8 @@ func SettingsView(st *store.AppStore) {
 							ui.Column().Style(style.Gap(6)).Children(func() {
 								ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 									ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-										ui.Text("本地配置与身份目录").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-										ui.Text(revStr(st, func() string { return st.App.ConfigDir() })).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }), style.SingleLine(true)).Selectable()
+										ui.Text("本地配置与身份目录").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+										ui.Text(revStr(st, func() string { return st.App.ConfigDir() })).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }), style.SingleLine(true)).Selectable()
 									})
 									ui.Show(canManageDir, func() {
 										ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -345,26 +282,26 @@ func SettingsView(st *store.AppStore) {
 									ui.Show(revBool(st, func() bool { return st.ConfiguredLaunchDir != "" }), func() {
 										ui.Text(revStr(st, func() string {
 											return "启动参数：" + store.LaunchArgsForDir(st.ConfiguredLaunchDir)
-										})).Style(style.FontSize(11.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted })).Selectable()
+										})).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted })).Selectable()
 									}, func() {
 										ui.Text("更改目录后会自动迁移配置，并在后续启动时生效。").
-											Style(style.FontSize(11.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+											Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 									})
 								}, func() {
 									ui.Text("配置、书签与身份均保存在应用私有目录中。").
-										Style(style.FontSize(11.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+										Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 								})
 							})
 							ui.Divider()
 						}
 						ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 							ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-								ui.Text("恢复默认设置").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+								ui.Text("恢复默认设置").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
 								resetDesc := "重置音频参数、界面外观与快捷键，不会删除你的身份与书签"
 								if runtime.GOOS == "android" {
 									resetDesc = "重置音频参数与界面外观，不会删除你的身份与书签"
 								}
-								ui.Text(resetDesc).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+								ui.Text(resetDesc).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 							})
 							ui.Button("恢复默认").Style(style.Height(32)).OnClick(func() {
 								resetMsg := "将重置音频设置、外观偏好与快捷键配置，已保存的身份与书签不受影响。"
@@ -389,20 +326,13 @@ func SettingsView(st *store.AppStore) {
 
 				// Section 5: Diagnostics log (Android)
 				ui.Show(revBool(st, func() bool { return st.ExportLogs != nil || st.ClearLogs != nil }), func() {
-					audioCollapsibleCard(acc, st, "诊断日志",
-						func() string {
-							sum, _, _, _ := diagnosticsSummary(st, pal(st))
-							return sum
-						},
-						func() (string, style.Color, style.Color) {
-							_, b, col, bg := diagnosticsSummary(st, pal(st))
-							return b, col, bg
-						},
+					preferenceDisclosure(acc, st, theme.IconActivity, "诊断日志",
+						diagnosticsSummary,
 						logsOpen,
 						func() {
 							ui.Column().Style(style.Gap(8)).Children(func() {
 								ui.Text("自动记录警告、错误与异常崩溃信息，方便导出排查闪退问题。").
-									Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+									Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 								ui.Show(revBool(st, func() bool {
 									return st.LogStatus != nil && st.LogStatus() != ""
 								}), func() {
@@ -411,11 +341,11 @@ func SettingsView(st *store.AppStore) {
 											return ""
 										}
 										return st.LogStatus()
-									})).Style(style.FontSize(12.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
+									})).Style(style.FontSize(theme.SizeMeta), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
 								})
 								ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 									ui.Show(revBool(st, func() bool { return st.ExportLogs != nil }), func() {
-										ui.PrimaryButton("导出日志 (.log)").Style(style.Height(32)).OnClick(func() {
+										ui.Button("导出日志 (.log)").Style(style.Height(32)).OnClick(func() {
 											if st.ExportLogs != nil {
 												st.ExportLogs()
 											}
@@ -441,14 +371,9 @@ func SettingsView(st *store.AppStore) {
 				mirrorDirty := revBool(st, func() bool {
 					return strings.TrimSpace(st.UpdateMirrorInput) != strings.TrimSpace(st.Prefs.UpdateMirrorPrefix)
 				})
-				audioCollapsibleCard(acc, st, "版本与更新",
-					func() string {
-						sum, _, _, _ := versionUpdateSummary(st, pal(st), mirrorDirty())
-						return sum
-					},
-					func() (string, style.Color, style.Color) {
-						_, b, col, bg := versionUpdateSummary(st, pal(st), mirrorDirty())
-						return b, col, bg
+				preferenceDisclosure(acc, st, theme.IconRefresh, "版本与更新",
+					func(st *store.AppStore, p *theme.Palette) (string, string, style.Color, style.Color) {
+						return versionUpdateSummary(st, p, mirrorDirty())
 					},
 					updateOpen,
 					func() {
@@ -470,9 +395,9 @@ func SettingsView(st *store.AppStore) {
 
 						ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 							ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-								ui.Text("WeSpeak 版本").Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+								ui.Text("WeSpeak 版本").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
 								ui.Text(revStr(st, func() string { return "当前版本：" + displayAppVersion(st) })).
-									Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+									Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 							})
 							ui.Button(revStr(st, func() string {
 								if st.Update.Phase == store.UpdatePhaseChecking {
@@ -489,7 +414,7 @@ func SettingsView(st *store.AppStore) {
 
 						ui.Column().Style(style.Gap(6)).Children(func() {
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								ui.Text("下载加速地址（可选）").Style(style.FontSize(13), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }), style.Grow(1), style.MinWidth(0))
+								ui.Text("下载加速地址（可选）").Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }), style.Grow(1), style.MinWidth(0))
 								ui.DynamicOn(func() unsavedIndicatorKey {
 									if st.Revision != nil {
 										st.Revision.Get()
@@ -540,7 +465,7 @@ func SettingsView(st *store.AppStore) {
 								})
 							})
 							ui.Text("网络访问受限时可填写镜像加速前缀；未填写时将自动识别系统代理。").
-								Style(style.FontSize(11.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+								Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 						})
 
 						renderUpdateStatusSection(st)
@@ -593,9 +518,9 @@ func windowNotifySummary(st *store.AppStore, p *theme.Palette) (summary, badge s
 func chatSettingsSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG style.Color) {
 	n := st.Prefs.ChatHistoryLimit
 	if n <= 0 {
-		return "输入框上下方向键切换最近已发消息已关闭", "已关闭", p.TextMuted, p.Elevated
+		return "用上下方向键切换最近发送的消息", "已关闭", p.TextMuted, p.Elevated
 	}
-	return fmt.Sprintf("输入框历史消息回溯上限 %d 条", n), fmt.Sprintf("%d 条", n), p.Accent, p.AccentSoft
+	return "用上下方向键切换最近发送的消息", fmt.Sprintf("%d 条", n), p.Accent, p.AccentSoft
 }
 
 func countSetStrings(vals ...string) int {
@@ -623,7 +548,7 @@ func hotkeysSummary(st *store.AppStore, p *theme.Palette) (summary, badge string
 	if total > 0 {
 		return strings.Join(parts, " · "), fmt.Sprintf("已设 %d 项", total), p.Accent, p.AccentSoft
 	}
-	return "尚未设置快捷键", "未设置", p.TextMuted, p.Elevated
+	return "按键说话、悄悄话和全局快捷键", "未设置", p.TextMuted, p.Elevated
 }
 
 func globalHotkeysSummary(st *store.AppStore) string {
@@ -636,14 +561,11 @@ func dataResetSummary(st *store.AppStore, p *theme.Palette) (summary, badge stri
 	if runtime.GOOS == "android" {
 		return "配置、书签与身份保存在应用私有目录", "默认目录", p.TextMuted, p.Elevated
 	}
-	dir := strings.TrimSpace(st.App.ConfigDir())
-	if dir == "" {
-		dir = "默认目录"
-	}
+	const desc = "更改配置目录与重置应用偏好"
 	if st.ConfiguredLaunchDir != "" {
-		return dir, "自定义目录", p.Accent, p.AccentSoft
+		return desc, "自定义目录", p.Accent, p.AccentSoft
 	}
-	return dir, "默认目录", p.TextMuted, p.Elevated
+	return desc, "默认目录", p.TextMuted, p.Elevated
 }
 
 func diagnosticsSummary(st *store.AppStore, p *theme.Palette) (summary, badge string, badgeCol, badgeBG style.Color) {
@@ -685,6 +607,7 @@ func versionUpdateSummary(st *store.AppStore, p *theme.Palette, mirrorDirty bool
 		if mirrorDirty {
 			return strings.Join(parts, " · "), "未保存", p.Whisper, p.WhisperSoft
 		}
+		parts[0] = "检查更新与设置下载加速"
 		return strings.Join(parts, " · "), curVer, p.TextMuted, p.Elevated
 	}
 }
@@ -706,45 +629,38 @@ func renderUpdateStatusSection(st *store.AppStore) {
 		case store.UpdatePhaseChecking:
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 				ui.Spinner()
-				ui.Text("正在连接更新源并校验版本信息…").Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
+				ui.Text("正在连接更新源并校验版本信息…").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
 			})
 
 		case store.UpdatePhaseUpToDate:
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(revStr(st, func() string {
 					return "当前已是最新版本（" + st.Update.LatestVersion + "）"
-				})).Style(style.FontSize(12.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Talking }))
+				})).Style(style.FontSize(theme.SizeMeta), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Talking }))
 			})
 
 		case store.UpdatePhaseAvailable:
 			ui.Column().Style(style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(revStr(st, func() string { return "发现新版本 " + st.Update.LatestVersion })).
-						Style(style.FontSize(13.5), style.FontWeight(style.Bold), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+						Style(style.FontSize(theme.SizeBody), style.FontWeight(style.Bold), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
 					ui.Show(revBool(st, func() bool { return st.Update.AssetSize > 0 }), func() {
 						ui.Text(revStr(st, func() string { return formatFileSizeMB(st.Update.AssetSize) })).Style(
-							style.FontSize(11.5),
+							style.FontSize(theme.SizeMeta),
 							fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }),
-							style.Padding(2, 8), style.Radius(999),
-							bgColor(st, func(p *theme.Palette) style.Color { return p.Elevated }),
 						)
 					})
 					ui.Show(revBool(st, func() bool { return st.Update.UsedMirror }), func() {
 						ui.Text("已通过加速源获取").Style(
-							style.FontSize(11),
+							style.FontSize(theme.SizeMeta),
 							fgColor(st, func(p *theme.Palette) style.Color { return p.Accent }),
-							style.Padding(2, 8), style.Radius(999),
-							bgColor(st, func(p *theme.Palette) style.Color { return p.AccentSoft }),
 						)
 					})
 				})
 				ui.Show(revBool(st, func() bool { return strings.TrimSpace(st.Update.Notes) != "" }), func() {
 					ui.Text(revStr(st, func() string { return strings.TrimSpace(st.Update.Notes) })).Style(
-						style.FontSize(12),
+						style.FontSize(theme.SizeMeta),
 						fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }),
-						style.Padding(10, 12), style.Radius(8),
-						bgColor(st, func(p *theme.Palette) style.Color { return p.Elevated }),
-						style.BorderWidth(1), bdColor(st, func(p *theme.Palette) style.Color { return p.BorderSubtle }),
 					)
 				})
 				ui.Show(revBool(st, func() bool { return !st.Update.CanSelfUpdate }), func() {
@@ -752,7 +668,7 @@ func renderUpdateStatusSection(st *store.AppStore) {
 					if runtime.GOOS == "android" {
 						hint = "请核对发布页的签名说明。卸载旧版前请备份身份和配置。"
 					}
-					ui.Text(hint).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+					ui.Text(hint).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Show(revBool(st, func() bool { return st.Update.CanSelfUpdate }), func() {
@@ -795,7 +711,7 @@ func renderUpdateStatusSection(st *store.AppStore) {
 						}
 						return fmt.Sprintf("正在下载 %s（已下载 %s）", u.LatestVersion, formatFileSizeMB(u.DownloadedBytes))
 					})).Style(
-						style.FontSize(12.5), style.FontFeatures("tnum"),
+						style.FontSize(theme.SizeMeta), style.FontFeatures("tnum"),
 						fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }),
 						style.Grow(1),
 					)
@@ -811,7 +727,7 @@ func renderUpdateStatusSection(st *store.AppStore) {
 		case store.UpdatePhaseInstalling:
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Spinner()
-				ui.Text("正在安装更新，请稍候…").Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
+				ui.Text("正在安装更新，请稍候…").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }))
 			})
 
 		case store.UpdatePhaseReady:
@@ -819,8 +735,8 @@ func renderUpdateStatusSection(st *store.AppStore) {
 				ui.Column().Style(style.Gap(2), style.Grow(1)).Children(func() {
 					ui.Text(revStr(st, func() string {
 						return "新版本 " + st.Update.LatestVersion + " 已下载并校验完成"
-					})).Style(style.FontSize(13), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Talking }))
-					ui.Text("重启后自动完成切换并清理旧文件").Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+					})).Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Talking }))
+					ui.Text("重启后自动完成切换并清理旧文件").Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 				})
 				ui.PrimaryButton("立即重启并更新").Style(style.Height(32)).OnClick(func() {
 					st.ApplyUpdateAndRestart()
@@ -834,7 +750,7 @@ func renderUpdateStatusSection(st *store.AppStore) {
 						return "检查更新失败，请稍后重试"
 					}
 					return st.Update.ErrorMessage
-				})).Style(style.FontSize(12.5), fgColor(st, func(p *theme.Palette) style.Color { return p.Danger }))
+				})).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.Danger }))
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Button("重试检查").Style(style.Height(30)).OnClick(func() {
 						st.CheckForUpdate()
@@ -865,8 +781,8 @@ func prefSwitchRow(st *store.AppStore, title, subtitle string, read func() bool,
 	syncSignal(st, sig, read)
 	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
-			ui.Text(subtitle).Style(style.FontSize(12), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
+			ui.Text(title).Style(style.FontSize(theme.SizeBody), style.FontWeight(500), fgColor(st, func(p *theme.Palette) style.Color { return p.Text }))
+			ui.Text(subtitle).Style(style.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) style.Color { return p.TextMuted }))
 		})
 		ui.Switch(sig, "").Label(title).OnChange(func() {
 			if write != nil {
@@ -879,7 +795,7 @@ func prefSwitchRow(st *store.AppStore, title, subtitle string, read func() bool,
 
 func hotkeyRow(st *store.AppStore, kind, label string, readCurrent func() string, allowMouseSide bool) {
 	ui.Row().Key("hk-"+kind).Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(label).Style(style.FontSize(13), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }), style.Grow(1))
+		ui.Text(label).Style(style.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) style.Color { return p.TextSecondary }), style.Grow(1))
 		if allowMouseSide {
 			ui.Button("CapsLock").Style(style.Height(28)).Tooltip("设为大小写切换键").OnClick(func() {
 				st.CancelHotkeyRecording()

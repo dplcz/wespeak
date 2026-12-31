@@ -101,8 +101,8 @@ func ChannelTreePane(st *store.AppStore) {
 		serverHeader(st, p, sess)
 
 		// Channel & member filter input (mounted once outside ui.Dynamic to preserve focus & IME)
-		ui.Box().Style(style.Padding(8, 10, 6, 10)).Children(func() {
-			ui.SearchField(filterSig).Placeholder("筛选频道或成员…").Style(style.Width(style.Percent(100)))
+		ui.Box().Style(style.Padding(12, 12, 8, 12)).Children(func() {
+			ui.SearchField(filterSig).Placeholder("筛选频道或成员").Style(style.Width(style.Percent(100)), style.Height(32))
 		})
 
 		renderMobileMoveBanner(st, p, sess)
@@ -112,7 +112,7 @@ func ChannelTreePane(st *store.AppStore) {
 			renderChannelOutline(st, p, sess)
 		})
 
-		// Sticky 72px Personal Voice Control Dock
+		// Sticky personal voice controls
 		VoiceDock(st)
 	})
 }
@@ -162,7 +162,7 @@ func renderMobileMoveBanner(st *store.AppStore, p *theme.Palette, sess *store.Se
 			style.BorderWidth(1),
 			style.BorderColor(curP.Accent.Alpha(0.45)),
 		).Children(func() {
-			ui.Text("移动 "+bs.name+"：请选择目标频道").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(curP.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			ui.Text("移动 "+bs.name+"：请选择目标频道").Style(style.FontSize(theme.SizeMeta), style.FontWeight(500), style.TextColor(curP.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 			cancelBtn := ui.ButtonBase().Key("cancel-mobile-move").Style(
 				style.Height(24),
 				style.Padding(0, 8),
@@ -176,7 +176,7 @@ func renderMobileMoveBanner(st *store.AppStore, p *theme.Palette, sess *store.Se
 				st.Bump()
 			})
 			cancelBtn.Children(func() {
-				ui.Text("取消").Style(style.FontSize(11.5), style.TextColor(curP.TextSecondary), style.SingleLine(true))
+				ui.Text("取消").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextSecondary), style.SingleLine(true))
 			})
 		})
 	})
@@ -187,7 +187,7 @@ func renderMobileMoveBanner(st *store.AppStore, p *theme.Palette, sess *store.Se
 func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState) {
 	hdrHover := ui.NewSignal(false)
 	ui.Row().Style(
-		style.Padding(10, 10, 10, 12),
+		style.Height(52), style.NoShrink(true), style.Padding(0, 10, 0, 16),
 		style.Gap(6),
 		style.Align(style.Center),
 		style.BorderColor(func() style.Color {
@@ -225,15 +225,15 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 					}
 					return "语音服务器"
 				}).Style(
-					style.FontSize(14),
-					style.FontWeight(style.Bold),
+					style.FontSize(theme.SizeBody),
+					style.FontWeight(style.Semibold),
 					style.TextColor(func() style.Color {
 						st.Revision.Get()
 						return st.PaletteTokens().Text
 					}),
 					style.SingleLine(true),
 					style.MinWidth(0),
-				)
+				).TooltipTruncated()
 				ui.Show(func() bool {
 					st.Revision.Get()
 					return st.Session().Server.VoiceEncryptionMode != service.VoiceEncryptionForcedOff
@@ -252,11 +252,11 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 					online = int(*srv.OnlineClients)
 				}
 				if srv.MaxClients > 0 {
-					return fmt.Sprintf("%d / %d", online, srv.MaxClients)
+					return fmt.Sprintf("%d / %d 人在线", online, srv.MaxClients)
 				}
 				return fmt.Sprintf("%d 人在线", online)
 			}).Style(
-				style.FontSize(11.5),
+				style.FontSize(theme.SizeMeta),
 				style.TextColor(func() style.Color {
 					st.Revision.Get()
 					return st.PaletteTokens().TextMuted
@@ -266,7 +266,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 			)
 		})
 
-		btnSize := float32(26)
+		btnSize := float32(28)
 		if st.PhoneMode {
 			btnSize = 32
 		}
@@ -328,7 +328,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 				}
 			})
 			subBtn.Children(func() {
-				ui.Icon(theme.IconEye).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+				ui.Icon(theme.IconEye).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
 					st.Revision.Get()
 					curP := st.PaletteTokens()
 					if isConnected() {
@@ -375,7 +375,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 						return theme.IconStarFilled
 					}
 					return theme.IconStar
-				}).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+				}).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
 					st.Revision.Get()
 					curP := st.PaletteTokens()
 					if !isConnected() {
@@ -427,7 +427,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 						st.Bump()
 					})
 					recBtn.Children(func() {
-						ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+						ui.Icon(theme.IconRefresh).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
 							st.Revision.Get()
 							return st.PaletteTokens().Accent
 						}))
@@ -441,7 +441,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 						style.Justify(style.Center),
 					).Disabled(true).Tooltip("正在连接…").Label("正在连接…")
 					connBtn.Children(func() {
-						ui.Icon(theme.IconRefresh).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+						ui.Icon(theme.IconRefresh).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
 							st.Revision.Get()
 							return st.PaletteTokens().TextMuted.Alpha(0.45)
 						}))
@@ -482,7 +482,7 @@ func serverHeader(st *store.AppStore, p *theme.Palette, sess *store.SessionState
 						}
 					})
 					discBtn.Children(func() {
-						ui.Icon(theme.IconDisconnect).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+						ui.Icon(theme.IconDisconnect).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
 							st.Revision.Get()
 							curP := st.PaletteTokens()
 							if !canDisc() {
@@ -583,7 +583,7 @@ func renderChannelOutline(st *store.AppStore, p *theme.Palette, sess *store.Sess
 						return "没有找到匹配的频道或成员"
 					}
 					return "正在加载频道列表…"
-				}).Style(style.FontSize(12.5), style.TextColor(curP.TextMuted))
+				}).Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 			})
 			return
 		}
@@ -666,11 +666,9 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 		}
 		return initial
 	}
-	rowH := float32(30)
-	fontSize := float32(13)
+	rowH := float32(32)
 	if st.PhoneMode {
 		rowH = 42
-		fontSize = 14
 	}
 
 	// dragState: 0=none, 1=client drop, -10=channel above, -11=channel inside, -12=channel below
@@ -736,7 +734,7 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 				return style.Of(style.BorderWidth(1), style.BorderColor(curP.Accent.Alpha(0.45)))
 			}
 			if chID == sess.OwnChannelID {
-				return style.Background(curP.AccentSoft.Alpha(0.75))
+				return style.Background(curP.AccentSoft)
 			}
 			return style.Attr{}
 		}),
@@ -894,33 +892,33 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 				icon = theme.IconShield
 				iconColor = curP.Encrypted
 			}
-			ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(iconColor), style.NoShrink(true))
+			ui.Icon(icon).Style(style.Width(16), style.Height(16), style.TextColor(iconColor), style.NoShrink(true))
 		})
 
 		ui.Text(func() string {
 			st.Revision.Get()
 			return liveCh().Name
 		}).Style(
-			style.FontSize(fontSize),
+			style.FontSize(theme.SizeBody),
 			style.Grow(1),
 			style.MinWidth(0),
 			style.SingleLine(true),
 			style.FontWeight(func() style.Weight {
 				st.Revision.Get()
 				if chID == sess.OwnChannelID {
-					return style.Bold
+					return style.Semibold
 				}
-				return style.Regular
+				return style.Medium
 			}),
 			style.TextColor(func() style.Color {
 				st.Revision.Get()
 				curP := st.PaletteTokens()
 				if chID == sess.OwnChannelID {
-					return curP.Text
+					return curP.Accent
 				}
 				return curP.TextSecondary
 			}),
-		)
+		).TooltipTruncated()
 
 		ui.Show(func() bool {
 			st.Revision.Get()
@@ -964,11 +962,11 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 			}
 			curP := st.PaletteTokens()
 			vlanCol := curP.TextMuted
-			vlanBG := curP.Elevated
+
 			if v.active {
-				_, vlanCol, vlanBG = vlanQualityMeta(curP, st.VLAN.Status)
+				_, vlanCol, _ = vlanQualityMeta(curP, st.VLAN.Status)
 			}
-			ui.Text("VLAN").Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(vlanCol), style.Padding(1, 5), style.Radius(999), style.Background(vlanBG), style.NoShrink(true)).Tooltip(v.labelTip)
+			ui.Text("VLAN").Style(style.FontSize(theme.SizeMeta), style.FontWeight(style.Medium), style.TextColor(vlanCol), style.NoShrink(true)).Tooltip(v.labelTip)
 		})
 
 		ui.Show(func() bool {
@@ -979,18 +977,13 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 				st.Revision.Get()
 				return fmt.Sprintf("%d", len(sess.ClientsByCh[chID]))
 			}).Style(
-				style.FontSize(11),
+				style.FontSize(theme.SizeMeta),
 				style.FontFeatures("tnum"),
 				style.TextColor(func() style.Color {
 					st.Revision.Get()
 					return st.PaletteTokens().TextMuted
 				}),
-				style.Padding(1, 5),
-				style.Radius(999),
-				style.Background(func() style.Color {
-					st.Revision.Get()
-					return st.PaletteTokens().Elevated
-				}),
+				style.MinWidth(14), style.TextAlign(style.End),
 				style.NoShrink(true),
 			)
 		})
@@ -1026,7 +1019,7 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 						}
 					})
 					moveBtn.Children(func() {
-						ui.Text("移到这里").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(curP.AccentText), style.SingleLine(true))
+						ui.Text("移到这里").Style(style.FontSize(theme.SizeMeta), style.FontWeight(600), style.TextColor(curP.AccentText), style.SingleLine(true))
 					})
 				case 2:
 					joinBtn := ui.ButtonBase().Key(fmt.Sprintf("mob-join-%d", chID)).Style(
@@ -1043,7 +1036,7 @@ func renderChannelRow(st *store.AppStore, p *theme.Palette, sess *store.SessionS
 						st.Bump()
 					})
 					joinBtn.Children(func() {
-						ui.Text("加入").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(curP.Accent), style.SingleLine(true))
+						ui.Text("加入").Style(style.FontSize(theme.SizeMeta), style.FontWeight(600), style.TextColor(curP.Accent), style.SingleLine(true))
 					})
 				}
 			})
@@ -1062,12 +1055,10 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 	}
 	isSelf := clID == sess.OwnClientID
 
-	rowH := float32(29)
-	fontSize := float32(13)
-	avatarSize := float32(22)
+	rowH := float32(32)
+	avatarSize := float32(24)
 	if st.PhoneMode {
 		rowH = 42
-		fontSize = 14
 		avatarSize = 26
 	}
 
@@ -1193,7 +1184,7 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 			}
 			return name
 		}).Style(
-			style.FontSize(fontSize),
+			style.FontSize(theme.SizeBody),
 			style.Grow(1),
 			style.MinWidth(0),
 			style.SingleLine(true),
@@ -1218,7 +1209,31 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 				}
 				return curP.TextSecondary
 			}),
-		)
+		).TooltipTruncated()
+
+		// The icon distinguishes live speech from row selection without relying on color.
+		ui.DynamicOn(func() store.TalkerState {
+			st.Revision.Get()
+			return sess.Talkers[clID]
+		}, func(talk store.TalkerState) {
+			if !talk.Talking && !talk.Whispering {
+				return
+			}
+			icon, label := theme.IconMic, "正在说话"
+			if talk.Whispering {
+				icon, label = theme.IconWhisper, "正在发送悄悄话"
+			}
+			ui.Icon(icon).Label(label).Tooltip(label).Style(
+				style.Width(15), style.Height(15), style.NoShrink(true),
+				style.TextColor(func() style.Color {
+					st.Revision.Get()
+					if talk.Whispering {
+						return st.PaletteTokens().Whisper
+					}
+					return st.PaletteTokens().Talking
+				}),
+			)
+		})
 
 		// Status flags, away/mute/talk-power, volume badge, custom icon, and group badges.
 		clientStatusSig := func() string {
@@ -1242,7 +1257,7 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 			curP := st.PaletteTokens()
 			clientFlags(curP, cl, false)
 			if st.IsClientSharing(cl.ID) {
-				ui.Text("共享中").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(curP.Accent), style.Padding(1, 5), style.Radius(999), style.Background(curP.AccentSoft), style.SingleLine(true), style.NoShrink(true))
+				ui.Text("共享中").Style(style.FontSize(theme.SizeMeta), style.FontWeight(style.Medium), style.TextColor(curP.Accent), style.SingleLine(true), style.NoShrink(true))
 			}
 			if cl.IsAway {
 				ui.Icon(theme.IconAway).Style(style.Width(12), style.Height(12), style.TextColor(curP.Away)).Tooltip("离开")
@@ -1297,7 +1312,7 @@ func renderClientRow(st *store.AppStore, p *theme.Palette, sess *store.SessionSt
 			} else if groups := sess.ClientServerGroupNames(cl); len(groups) > 0 {
 				badge := shortGroupTag(groups[0])
 				if badge != "" {
-					ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(curP.TextMuted), style.Padding(1, 5), style.Radius(4), style.Background(curP.Elevated), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(badge).Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted), style.SingleLine(true), style.NoShrink(true)).Tooltip(groups[0])
 				}
 			}
 		})
@@ -1389,10 +1404,10 @@ func renderClientContextMenu(st *store.AppStore, p *theme.Palette, sess *store.S
 		ui.Column().Style(style.Padding(6, 8), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(theme.IconVolume).Style(style.Width(13), style.Height(13), style.TextColor(curP.TextSecondary), style.NoShrink(true))
-				ui.Text("通话音量").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(curP.TextSecondary), style.Grow(1))
+				ui.Text("通话音量").Style(style.FontSize(theme.SizeMeta), style.FontWeight(500), style.TextColor(curP.TextSecondary), style.Grow(1))
 				ui.Text(func() string {
 					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
-				}).Style(style.FontSize(12), style.FontWeight(style.Bold), sFeaturesTnum(), style.TextColor(curP.Text))
+				}).Style(style.FontSize(theme.SizeMeta), style.FontWeight(style.Bold), sFeaturesTnum(), style.TextColor(curP.Text))
 				ui.Button("复位").Disabled(func() bool {
 					st.Revision.Get()
 					return !st.HasCustomUserVolume(liveCl().UID)
@@ -1407,11 +1422,11 @@ func renderClientContextMenu(st *store.AppStore, p *theme.Palette, sess *store.S
 				st.Bump()
 			})
 			ui.Row().Children(func() {
-				ui.Text("0%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
+				ui.Text("0%").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 				ui.Spacer()
-				ui.Text("200%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
+				ui.Text("200%").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 				ui.Spacer()
-				ui.Text("400%").Style(style.FontSize(10.5), style.TextColor(curP.TextMuted))
+				ui.Text("400%").Style(style.FontSize(theme.SizeMeta), style.TextColor(curP.TextMuted))
 			})
 		})
 
@@ -1471,7 +1486,7 @@ func renderContextMenuItems(st *store.AppStore, p *theme.Palette, cm *ui.MenuPar
 			txtColor = p.TextMuted
 		}
 		item.Children(func() {
-			ui.Text(act.Label).Style(style.FontSize(12.5), style.TextColor(txtColor), style.SingleLine(true))
+			ui.Text(act.Label).Style(style.FontSize(theme.SizeMeta), style.TextColor(txtColor), style.SingleLine(true))
 		})
 		item.OnClick(func() {
 			if !act.Disabled && act.OnSelect != nil {
