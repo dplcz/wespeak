@@ -672,16 +672,31 @@ func TestManagerNACKSecurityAndRateLimit(t *testing.T) {
 		mgrA.HandlePluginCommand(context.Background(), PluginName, raw, &inv, &uid)
 	}
 
+	// Wait until at least minTX packets are sent and TX stays idle for quietFor
+	// so async paceSendGroup/RTX workers finish before asserting zero extra TX.
+	waitTXQuiescent := func(minTX uint64, quietFor, timeout time.Duration) uint64 {
+		t.Helper()
+		dl := time.Now().Add(timeout)
+		last := mgrA.Status().TXPackets
+		lastChange := time.Now()
+		for time.Now().Before(dl) {
+			cur := mgrA.Status().TXPackets
+			if cur != last {
+				last = cur
+				lastChange = time.Now()
+			} else if cur >= minTX && time.Since(lastChange) >= quietFor {
+				return cur
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for quiescent TX >= %d (got %d)", minTX, mgrA.Status().TXPackets)
+		return 0
+	}
+
 	// Only viewer 2 subscribes. Peer 3 is in-channel & established but NOT watching.
 	sendWatchOp(OpWatchStart, idB, 2, uidB)
 	capA.ch <- CapturedFrame{Image: image.NewRGBA(image.Rect(0, 0, 128, 72))}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && mgrA.Status().TXPackets < 50 {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if mgrA.Status().TXPackets < 50 {
-		t.Fatalf("expected >=50 initial fragments sent, got %d", mgrA.Status().TXPackets)
-	}
+	txBefore := waitTXQuiescent(50, 100*time.Millisecond, 2*time.Second)
 
 	makeNACK := func(c *GroupSessionCipher, sid uint32, entries []NACKEntry) []byte {
 		payload, err := EncodeNACKPayload(entries)
@@ -700,7 +715,6 @@ func TestManagerNACKSecurityAndRateLimit(t *testing.T) {
 		return pkt
 	}
 
-	txBefore := mgrA.Status().TXPackets
 	// 1. Non-viewer peer 3 sends valid encrypted NACK -> must be dropped, 0 packets sent.
 	mgrA.ConsumeWVS1Frame(3, makeNACK(cipherC, streamID, []NACKEntry{{FrameSeq: 1, BaseFrag: 0, Mask: 1}}), time.Now())
 	time.Sleep(50 * time.Millisecond)
@@ -743,16 +757,12 @@ func TestManagerNACKSecurityAndRateLimit(t *testing.T) {
 	// 4. Add viewer 3 as active viewer too, wait for its join IDR to finish sending, then viewer 2 requests frag 0..1 -> unicast ONLY to [2]!
 	txPreJoin := mgrA.Status().TXPackets
 	sendWatchOp(OpWatchStart, idC, 3, uidC)
-	joinDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(joinDeadline) && mgrA.Status().TXPackets < txPreJoin+50 {
-		time.Sleep(15 * time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
+	waitTXQuiescent(txPreJoin+50, 100*time.Millisecond, 2*time.Second)
 	trA.mu.Lock()
 	baseLogLen := len(trA.sentLog)
 	trA.mu.Unlock()
 	mgrA.ConsumeWVS1Frame(2, makeNACK(cipherB, streamID, []NACKEntry{{FrameSeq: 1, BaseFrag: 0, Mask: 0b0011}}), time.Now())
-	deadline = time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) && mgrA.NACKStats().RTXSentPackets < 2 {
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -791,7 +801,7 @@ func TestManagerNACKSecurityAndRateLimit(t *testing.T) {
 	// 6. Both viewers stop -> 0 viewers => cache cleared, 0 packets on further NACK.
 	sendWatchOp(OpWatchStop, idB, 2, uidB)
 	sendWatchOp(OpWatchStop, idC, 3, uidC)
-	txAfterStop := mgrA.Status().TXPackets
+	txAfterStop := waitTXQuiescent(mgrA.Status().TXPackets, 60*time.Millisecond, 1*time.Second)
 	mgrA.ConsumeWVS1Frame(2, makeNACK(cipherB, streamID, []NACKEntry{{FrameSeq: 1, BaseFrag: 0, Mask: 1}}), time.Now())
 	time.Sleep(50 * time.Millisecond)
 	if mgrA.Status().TXPackets != txAfterStop {
