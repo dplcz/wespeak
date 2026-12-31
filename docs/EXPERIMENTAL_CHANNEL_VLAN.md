@@ -1,7 +1,7 @@
 # 实验性“频道虚拟局域网”设计与开发方案（自建可控 TS3 小服）
 
 > **关联追踪**：`FEAT-029`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
-> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入已合入 `main`（[PR #33](https://github.com/dplcz/wespeak/pull/33)，`a085e59`），Windows 发行版自 `v0.2.3`（`97b88de`）起默认内置官方签名 Wintun `0.14.1`（默认关闭），并补充提权重启（`0f45134`）与未启动网卡提示态（[PR #35](https://github.com/dplcz/wespeak/pull/35)，`c7cdd1e`）  
+> **状态**：Phase 0–4 已合并（[PR #32](https://github.com/dplcz/wespeak/pull/32)，`4ae4182`），桌面端 GUI 接入已合入 `main`（[PR #33](https://github.com/dplcz/wespeak/pull/33)，`a085e59`），Windows 发行版自 `v0.2.3`（`97b88de`）起默认内置官方签名 Wintun `0.14.1`（默认关闭），并补充提权重启（`0f45134`）与未启动网卡提示态（[PR #35](https://github.com/dplcz/wespeak/pull/35)，`c7cdd1e`）；后续已在此基础上合入 P2P UDP 打洞直连（`FEAT-031`，[PR #42](https://github.com/dplcz/wespeak/pull/42)–[#44](https://github.com/dplcz/wespeak/pull/44)）、`_vlan` 频道屏幕共享（`FEAT-030`，[PR #43](https://github.com/dplcz/wespeak/pull/43)–[#44](https://github.com/dplcz/wespeak/pull/44)）及 `TouchPeer` / 短退避 `OpPing` / 单播 `OpHello` 自愈保活（[PR #44](https://github.com/dplcz/wespeak/pull/44)，`9bad7f9`）  
 > **适用范围**：**自建可控 TS3 测试服务器** · **2–4 人小规模局域网** · 默认关闭、实验性验证（PoC）
 
 > [!WARNING]

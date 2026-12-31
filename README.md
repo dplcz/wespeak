@@ -89,7 +89,7 @@
 * **Zero-CGO Desktop & Zero WebView**: Compiles to a single native binary with no C/C++ compiler, no `libopus`, and no embedded browser engine.
 * **Verified Low Memory Footprint**: Uses **29%–43% less physical RAM** while active and **92% less in the system tray** compared to the official Windows C++ Qt client (`ts3client_win64`), with Go runtime committed memory staying at ~20–23 MB.
 * **Zero-Alloc Hot Paths**: Zero-allocation packet header encode/parse (`0 B/op`), pooled AES-128-EAX encryption (`1 alloc/op`), and zero-heap-allocation 48 kHz RNNoise (~80 µs/frame) and dual-filter PBFDAF AEC audio pipelines.
-* **Enforced Clean Architecture**: Reflection contract tests (`service/contract_test.go`) and AST import/copy guards (`cmd/ts3gui/contract_test.go`, `cmd/ts3cli/commands_test.go`) keep presentation strictly isolated behind 10 JSON-DTO services, with deterministic spec-driven codegen (`cmd/tsgen`).
+* **Enforced Clean Architecture**: Reflection contract tests (`service/contract_test.go`) and AST import/copy guards (`cmd/ts3gui/contract_test.go`, `cmd/ts3cli/commands_test.go`) keep presentation strictly isolated behind 11 JSON-DTO services, with deterministic spec-driven codegen (`cmd/tsgen`).
 * **Hardened Security & Deterministic CI**: Pinned official `TS3RootLicenseKey` ECQV chain verification, Ed25519-signed releases, SSRF-hardened BBCode image fetching, an in-repo pure-Go TS3 3.1+ mock server (`internal/ts3mock`), and real virtual-audio CI loopbacks (BlackHole 2ch, PulseAudio, PipeWire).
 
 | Stage (Windows x64) | Official `ts3client_win64` (`WorkingSet` / `Private`) | WeSpeak `ts3gui` (`WorkingSet` / `Private`) | Physical RAM Delta |
@@ -106,7 +106,7 @@
 * **Full TS3 3.1+ Protocol & Reliability (`protocol/` · `transport/` · `book/` · `client/`)**
   * Complete encrypted UDP handshake: AES-128-EAX, P-256 identity (LibTomCrypt DER), async Hashcash security-level mining, ECDSA proof, cancelable RSA puzzle, and pinned ECQV license-chain validation.
   * Spec-driven codegen (`cmd/tsgen`) for 16 enums, 196 errors, 249 permissions, 228 S2C/C2S messages, and thread-safe `book/` state synchronization.
-  * QuickLZ 1.5.0 compression, dual-channel Selective Repeat ARQ, 60s sliding-window ping/jitter/loss telemetry, exponential-backoff auto-reconnect preserving prior channel & cached channel password hash, and `HostMessage` (`log`/`modal`/`modalquit`) + `HostBanner`/`HostButton`.
+  * QuickLZ 1.5.0 compression, dual-channel Selective Repeat ARQ, `_ts3._udp` SRV resolution with `:9987` fallback (`BUG-011`), seamless UDP session migration on network switch (PR #41), 60s sliding-window ping/jitter/loss telemetry, exponential-backoff auto-reconnect preserving prior channel & cached channel password hash, and `HostMessage` (`log`/`modal`/`modalquit`) + `HostBanner`/`HostButton`.
   * Server management & ops: privilege key redemption/CRUD, kick/ban/move/talk-power moderation, server/channel group assignment, channel CRUD & reorder, server settings, ban list (incl. `bandelall` API), client DB search, offline messages, complaints, temp server passwords, server log viewing, `SendChatClosed` service API (`FEAT-026`), and TCP `30033` avatars & custom icons.
 * **Pure-Go Real-Time Voice Engine & Phone Bluetooth Sink (`voice/`)**
   * Pure-Go `gopus` (`OpusVoice` 48 kHz mono / `OpusMusic` 48 kHz stereo, FEC, PLC), pure-Go `rnnoise-go` neural noise suppression (auto-bypass on music channels), and opt-in pure-Go dual-filter **PBFDAF software AEC**.
@@ -117,9 +117,10 @@
   * 5 shared views (Workspace, Bookmarks, Identities, Audio & Mic Test, Settings) with collapsible accordion sections in Audio & Settings (`UI-006`, `UI-007`), unsaved-change indicators (`UI-005`), Dark/Light/System themes, virtualized channel tree with drag-and-drop admin controls, `Ctrl+K` command palette, multi-server tabs with cumulative traffic counters, avatar/icon retention across disconnect & previous-channel restore on manual reconnect (`BUG-010`), bounded LRU disk caches for avatars/icons/BBCode images (`FEAT-023`), and 29 lossless embedded sound cues.
   * Safe BBCode rendering & autocomplete (SSRF-hardened remote images, chat history recall `↑`/`↓`), timed QR identity transfer (desktop display → Android offline ZXing scan), system tray, global hotkeys & `HoldKeyMonitor` (Windows/macOS/X11/Wayland Portal), and Ed25519-signed in-app updater.
   * Responsive Android mobile UI with quick in-call audio-route switcher (`FEAT-022`), `WeSpeakCallService` foreground keepalive, `AudioManager` focus/routing, `NetworkCallback` fast reconnect, and rotating diagnostic/crash log export.
-* **Experimental Channel VLAN (`FEAT-029`, Desktop & CLI only — `internal/vlan/` · `cmd/ts3vlan/`)**
-  * Zero extra server ports for small 2–4 player self-hosted TS3 servers: `prime256v1`-signed `plugincmd` control plane + E2EE `VoiceWhisper` (`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 64-bit replay window) data plane with channel-isolated `10.244.<cid%250>.x/24` addressing.
-  * Desktop GUI dual-condition auto-activation (local opt-in + `_vlan` channel suffix) with live 2s `DataPing` RTT/loss popover, Windows elevated relaunch prompt when starting TUN without admin, and adapter-not-running guidance that hides channel metrics until TUN starts; standalone `cmd/ts3vlan` supports driverless TCP (SACK)/UDP port forwarding and optional zero-CGO Windows Wintun L3 TUN.
+* **Experimental Channel VLAN, P2P UDP Traversal & Screen Sharing (`FEAT-029` / `FEAT-031` / `FEAT-030`, Desktop & CLI only — `internal/vlan/` · `internal/screenshare/` · `cmd/ts3vlan/`)**
+  * Zero extra server ports for small 2–4 player self-hosted TS3 servers: `prime256v1`-signed `plugincmd` control plane + E2EE `VoiceWhisper` (`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 256-bit replay window) data plane with channel-isolated `10.244.<cid%250>.x/24` addressing, plus opt-in **P2P UDP hole punching (`FEAT-031`)** (off by default, privacy confirmation dialog, LAN/IPv6/UPnP/STUN, `TouchPeer`/unicast `OpHello` self-healing, automatic `Whisper` fallback).
+  * **Experimental `_vlan` Screen Sharing (`FEAT-030`, Windows desktop priority)**: Zero-CGO `Windows.Graphics.Capture` + Media Foundation H.264 HW/SW codec + `ui.Bitmap.UpdateYUV` GPU rendering with `Low/Medium/High` presets, manual `Auto/HW/SW` decode hot-switch, inline stage & scalable popout window (`ui.Contain`/`ui.ScaleDown`), `WVS1` data-plane selective NACK retransmission, weak-network silent-loss auto-resubscribe, and separate `WVS1` traffic reporting in the VLAN monitor strip/popover.
+  * Desktop GUI dual-condition auto-activation (local opt-in + `_vlan` channel suffix) with live 2s `DataPing` RTT/loss & combined traffic popover, Windows elevated relaunch prompt when starting TUN without admin, and adapter-not-running guidance that hides channel metrics until TUN starts; standalone `cmd/ts3vlan` supports driverless TCP (SACK)/UDP port forwarding and optional zero-CGO Windows Wintun L3 TUN.
 * **Local Persistence & Interactive CLI (`storage/` · `cmd/ts3cli/`)**
   * Zero-dependency atomic JSON storage (`identities.json`, `bookmarks.json`, `settings.json`), bidirectional official TS3 `.ini` identity import/export, optional stdlib `PassphraseProtector` (PBKDF2-HMAC-SHA256 + AES-256-GCM) with atomic migration API (`FEAT-027`, plaintext default), and full-featured `ts3cli` with offline management, online REPL, `/voice meter`, and `/stats`.
 
@@ -136,12 +137,12 @@ Presentation Layer
         │  [AST Guard: GUI & CLI import only service/]
         ▼
 Service Facade Layer (service/)
-  service.App · 10 JSON-DTO Services · MicTester · SoundPlayer · 20 Hz Event Bus
-  (Connection · Channel · Chat · Voice · Identity · Bookmark · AudioDevice · BluetoothAudio · VLAN · Update)
+  service.App · 11 JSON-DTO Services · MicTester · SoundPlayer · 20 Hz Event Bus
+  (Connection · Channel · Chat · Voice · Identity · Bookmark · AudioDevice · BluetoothAudio · VLAN · ScreenShare · Update)
         │  [Reflection Guard: zero internal types leaked]
         ▼
 Core Domain Layer
-  client/ (SDK, reconnect, TCP 30033 FT) ──► book/ · voice/ · storage/ · internal/vlan/
+  client/ (SDK, reconnect, TCP 30033 FT) ──► book/ · voice/ · storage/ · internal/{vlan,screenshare}/
         ▼
 Protocol & Transport Layer
   protocol/ (tsgen) · transport/ (UDP, handshake, dual ARQ) · internal/{command,crypto,packet,quicklz,ts3mock}
@@ -150,13 +151,13 @@ Protocol & Transport Layer
 | Directory | Responsibility |
 | :--- | :--- |
 | `cmd/` | Thin entrypoints: `ts3gui`, `ts3android`, `ts3cli`, `ts3vlan`, `ts3login`, `tsgen` |
-| `service/` | UI-agnostic service facade, 10 bindable JSON-DTO services, event bus, contract tests |
+| `service/` | UI-agnostic service facade, 11 bindable JSON-DTO services, event bus, contract tests |
 | `client/` | High-level TS3 SDK: connect/reconnect orchestration, admin ops, avatars/icons, VLAN hooks |
 | `voice/` | Pure-Go voice engine: `gopus`, `rnnoise-go`, PBFDAF AEC, jitter/mixer, OS audio, `btaudio` |
 | `book/` · `protocol/` · `transport/` | Code-generated TS3 protocol & state tree, encrypted UDP transport, dual ARQ |
 | `storage/` | Atomic JSON persistence, official `.ini` codec, async Hashcash miner |
 | `internal/gui/` · `internal/androidvoice/` | Cross-platform native GPU UI, desktop tray/hotkeys, Android Kotlin foreground plugin |
-| `internal/vlan/` · `internal/ts3mock/` | Experimental desktop/CLI Channel VLAN (`FEAT-029`) & local TS3 3.1+ mock server |
+| `internal/vlan/` · `internal/screenshare/` · `internal/ts3mock/` | Experimental desktop/CLI Channel VLAN & P2P (`FEAT-029`/`031`), `_vlan` screen share (`FEAT-030`), & local TS3 3.1+ mock server |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -192,9 +193,9 @@ Protocol & Transport Layer
 
 * **Desktop (Windows / macOS / Linux)**:
   * **Go `1.27.4+`** (`CGO_ENABLED=0` — no C/C++ compiler required).
-  * **Linux runtime libraries** (desktop GUI & audio): GTK 3 and `libpulse.so.0` (PulseAudio or `pipewire-pulse`); optional `libxcb.so.1` + `libxcb-xinput.so.0` (X11 hold keys) or Wayland `GlobalShortcuts` portal.
+  * **Linux runtime libraries** (desktop GUI & audio): GTK 4, Vulkan, and `libpulse.so.0` (PulseAudio or `pipewire-pulse`); optional `libxcb.so.1` + `libxcb-xinput.so.0` (X11 hold keys) or Wayland `GlobalShortcuts` portal.
 * **Android (optional)**:
-  * Go `1.27.4+`, **JDK 17**, **Android SDK 36**, **Android NDK**, and `mygo` CLI `v0.11.1` (auto-installed by `scripts/build-android.sh`).
+  * Go `1.27.4+`, **JDK 17**, **Android SDK 36**, **Android NDK**, and `mygo` CLI `v1.0.0-beta.16` (auto-installed by `scripts/build-android.sh`).
 
 ### Installation
 
@@ -300,7 +301,7 @@ go generate ./...
 _For deeper design details, see the documentation:_
 * [Architecture & Milestone Plan (`docs/DEVELOPMENT_PLAN.md`)](docs/DEVELOPMENT_PLAN.md)
 * [Desktop GUI Design (`docs/M6_GUI_DESIGN.md`)](docs/M6_GUI_DESIGN.md)
-* [Experimental Channel VLAN Design (`docs/EXPERIMENTAL_CHANNEL_VLAN.md`)](docs/EXPERIMENTAL_CHANNEL_VLAN.md)
+* [Experimental Channel VLAN Design (`docs/EXPERIMENTAL_CHANNEL_VLAN.md`)](docs/EXPERIMENTAL_CHANNEL_VLAN.md) · [P2P UDP Traversal (`docs/EXPERIMENTAL_VLAN_P2P.md`)](docs/EXPERIMENTAL_VLAN_P2P.md) · [Screen Sharing (`docs/EXPERIMENTAL_SCREEN_SHARE.md`)](docs/EXPERIMENTAL_SCREEN_SHARE.md)
 * [Android Integration (`docs/ANDROID_INTEGRATION_PLAN.md`)](docs/ANDROID_INTEGRATION_PLAN.md) & [Background Calls (`docs/ANDROID_BACKGROUND_CALLS.md`)](docs/ANDROID_BACKGROUND_CALLS.md)
 * [Issue & Feature Tracker (`docs/ISSUE_TRACKER.md`)](docs/ISSUE_TRACKER.md) · [Windows BT A2DP PoC (`bt_test/README.md`)](bt_test/README.md)
 
@@ -321,7 +322,9 @@ _For deeper design details, see the documentation:_
 - [ ] Full server/channel group & permission matrix management UI (`FEAT-024`)
 - [x] Remaining social/ops protocol coverage: complaints, temp passwords, server log viewer, `bandelall`, `SendChatClosed` (`FEAT-026`, service layer API, pending live QA)
 - [x] Passphrase-based AES-256-GCM `storage.SecretProtector` & migration API (`FEAT-027`, plaintext default; GUI prompt pending)
-- [ ] macOS Developer ID signing & notarization (`TASK-003`) and `mygo v1.0` migration (`TASK-006`)
+- [x] `mygo v1.0.0-beta.16` migration (`TASK-006`, pending 4-platform QA), `_ts3._udp` SRV resolution (`BUG-011`), & seamless UDP network-switch migration (PR #41)
+- [x] Experimental VLAN P2P UDP traversal (`FEAT-031`, default off) & Windows `_vlan` screen sharing with `WVS1` selective NACK & weak-net self-healing (`FEAT-030`, PR #42–#44, pending real weak-net / mixed-topology QA)
+- [ ] macOS Developer ID signing & notarization (`TASK-003`)
 
 See the [open issues](https://github.com/dplcz/wespeak/issues) and [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md) for the complete backlog and verification checklist.
 

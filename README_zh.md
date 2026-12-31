@@ -87,7 +87,7 @@
 * **桌面端零 CGO、零 WebView**：无需 C/C++ 编译器、`libopus` 或浏览器内核运行时，单二进制即可原生运行。
 * **实测低内存占用**：在 Windows 同机对比官方 C++ Qt 客户端（`ts3client_win64`），前台活跃物理内存低 **29%–43%**，**最小化进托盘低 92%（仅 10.6 MB）**，Go 运行时提交内存稳定在 ~20–23 MB。
 * **零分配核心热路径**：数据包头编解码 **0 B/op 零分配**，池化 AES-128-EAX 加解密仅 `1 alloc/op`，48 kHz RNNoise（约 80 µs/帧）与双滤波器 PBFDAF 回声消除全程零堆分配。
-* **自动化架构防腐边界**：通过反射契约测试（`service/contract_test.go`）与 AST 静态导入/文案门禁（`cmd/ts3gui/contract_test.go`、`cmd/ts3cli/commands_test.go`），确保 UI 与 CLI 严格经由 10 个 JSON-DTO 服务调用核心层，协议代码由 `cmd/tsgen` 幂等生成。
+* **自动化架构防腐边界**：通过反射契约测试（`service/contract_test.go`）与 AST 静态导入/文案门禁（`cmd/ts3gui/contract_test.go`、`cmd/ts3cli/commands_test.go`），确保 UI 与 CLI 严格经由 11 个 JSON-DTO 服务调用核心层，协议代码由 `cmd/tsgen` 幂等生成。
 * **安全加固与可复现 CI 验证**：默认固定官方 `TS3RootLicenseKey` 校验 ECQV 证书链，发行版清单采用 Ed25519 签名，BBCode 远程图片防 SSRF，内置纯 Go TS3 3.1+ 仿真服务端（`internal/ts3mock`）并在 CI 中执行真实虚拟声卡环回测试（BlackHole 2ch / PulseAudio / PipeWire）。
 
 | 运行阶段（Windows x64） | 官方 `ts3client_win64`（`WorkingSet` / `Private`） | WeSpeak `ts3gui`（`WorkingSet` / `Private`） | 物理内存对比 |
@@ -104,7 +104,7 @@
 * **完整 TS3 3.1+ 协议栈与管理能力（`protocol/` · `transport/` · `book/` · `client/`）**
   * 完整加密 UDP 握手：AES-128-EAX、P-256 身份（LibTomCrypt DER）、异步可取消 Hashcash 安全等级挖矿、ECDSA 证明、RSA Puzzle 及固定官方根公钥的 ECQV 证书链验证。
   * 声明驱动代码生成（`cmd/tsgen`）：覆盖 16 组枚举、196 个错误码、249 项权限常量、228 条 S2C/C2S 消息及线程安全的 `book/` 内存状态树。
-  * QuickLZ 1.5.0 压缩、双通道 Selective Repeat ARQ、60 秒滑动窗口延迟/抖动/丢包统计、指数退避自动重连（保留断线前频道与会话缓存的频道密码哈希），以及服务端 `HostMessage`（`log`/`modal`/`modalquit`）与 `HostBanner`/`HostButton`。
+  * QuickLZ 1.5.0 压缩、双通道 Selective Repeat ARQ、`_ts3._udp` SRV 解析与 `:9987` 回退（`BUG-011`）、切网 UDP 会话无缝迁移（PR #41）、60 秒滑动窗口延迟/抖动/丢包统计、指数退避自动重连（保留断线前频道与会话缓存的频道密码哈希），以及服务端 `HostMessage`（`log`/`modal`/`modalquit`）与 `HostBanner`/`HostButton`。
   * 完整管理与社交功能：权限密钥兑换/增删查、踢出/封禁/移动/发言权管控、服务器组与频道组分配、频道增删改排序、服务器参数编辑、封禁列表（含 `bandelall` 接口）、客户端数据库与成员检索、离线消息收发、投诉、临时密码、服务端日志查看与 `SendChatClosed` 服务层接口（`FEAT-026`），以及 TCP `30033` 头像上传与自定义图标。
 * **纯 Go 实时语音引擎与手机蓝牙音频接收（`voice/`）**
   * 纯 Go `gopus`（`OpusVoice` 48 kHz 单声道 / `OpusMusic` 48 kHz 立体声，支持 FEC/PLC）、纯 Go `rnnoise-go` 神经网络降噪（音乐频道自动旁路）以及桌面端可选纯 Go 双滤波器 **PBFDAF 软件回声消除（AEC）**。
@@ -115,9 +115,10 @@
   * 5 大核心共享视图（工作区、书签、身份与挖矿、音频与离线试麦、设置），音频与通用设置采用多级可展开结构（`UI-006`、`UI-007`），编辑表单支持未保存状态提示（`UI-005`），深/浅/跟随系统主题、虚拟化频道树与管理员拖拽移动排序、`Ctrl+K` 快捷命令面板、多服务器保留标签页与流量统计、断线保留已加载头像/图标与手动重连自动回原频道（`BUG-010`）、头像/图标/BBCode 有界 LRU 磁盘缓存（`FEAT-023`）以及 29 类无损压缩内嵌提示音。
   * 安全 BBCode 渲染与输入补全（防 SSRF 远程图片加载、`↑`/`↓` 已发消息回溯）、限时身份二维码跨端同步（桌面展示 → Android 离线 ZXing 扫码）、系统托盘、全局热键与跨平台 `HoldKeyMonitor`（Windows/macOS/X11/Wayland Portal），以及 Ed25519 签名校验的应用内更新器。
   * Android 竖屏响应式界面，集成通话态音频路由一键快捷切换（`FEAT-022`）、`WeSpeakCallService` 前台保活通话服务、`AudioManager` 音频焦点/路由、`NetworkCallback` 切网快重连，以及轮转日志与崩溃报告一键导出。
-* **实验性频道虚拟局域网（`FEAT-029`，仅桌面端与 CLI — `internal/vlan/` · `cmd/ts3vlan/`）**
-  * 面向 2–4 人自建 TS3 服务端，无需额外开放端口：采用 `prime256v1` 签名的 `plugincmd` 控制面 + 端到端加密 `VoiceWhisper`（`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 64 位防重放窗口）数据面，按频道自动分配 `10.244.<cid%250>.x/24` 隔离地址。
-  * 桌面端采用双条件自动接入（本地显式确认开启 + 频道名以 `_vlan` 结尾），提供 2 秒实时 `DataPing` 延迟/丢包浮层、Windows 无管理员权限启动网卡时的提权重启引导，以及虚拟网卡未启动时隐藏通道指标的提示态；独立工具 `cmd/ts3vlan` 支持免驱动 TCP (SACK)/UDP 端口转发及可选零 CGO Windows Wintun L3 虚拟网卡。
+* **实验性频道虚拟局域网、P2P 直连与屏幕共享（`FEAT-029` / `FEAT-031` / `FEAT-030`，仅桌面端与 CLI — `internal/vlan/` · `internal/screenshare/` · `cmd/ts3vlan/`）**
+  * 面向 2–4 人自建 TS3 服务端，无需额外开放端口：采用 `prime256v1` 签名的 `plugincmd` 控制面 + 端到端加密 `VoiceWhisper`（`X25519` + `HKDF-SHA256` + `AES-256-GCM` + 256 位防重放窗口）数据面，按频道自动分配 `10.244.<cid%250>.x/24` 隔离地址；支持默认关闭的 **P2P UDP 打洞直连（`FEAT-031`）**（独立隐私确认框、LAN/IPv6/UPnP/STUN、`TouchPeer`/单播 `OpHello` 保活自愈、失败自动回退 `Whisper`）。
+  * **实验性 `_vlan` 频道屏幕共享（`FEAT-030`，Windows 桌面端优先）**：零 CGO `Windows.Graphics.Capture` + Media Foundation H.264 软/硬编解码 + `ui.Bitmap.UpdateYUV` GPU 渲染，仅提供 `低/中/高` 三档预设与 `自动/硬解/软解` 手动热切，支持内嵌舞台与可等比缩放独立窗口（`ui.Contain`/`ui.ScaleDown`）、`WVS1` 数据面选择性 NACK 重传、弱网静默 `3 s` 自动续订自愈，以及监控条/浮层中独立统计合并的屏幕共享流量。
+  * 桌面端采用双条件自动接入（本地显式确认开启 + 频道名以 `_vlan` 结尾），提供 2 秒实时 `DataPing` 延迟/丢包与合并流量浮层、Windows 无管理员权限启动网卡时的提权重启引导，以及虚拟网卡未启动时隐藏通道指标的提示态；独立工具 `cmd/ts3vlan` 支持免驱动 TCP (SACK)/UDP 端口转发及可选零 CGO Windows Wintun L3 虚拟网卡。
 * **本地持久化与交互式终端（`storage/` · `cmd/ts3cli/`）**
   * 零依赖 JSON 原子持久化（`identities.json`、`bookmarks.json`、`settings.json`），兼容官方 TS3 `.ini` 身份文件双向导入导出，已提供基于标准库的 `PassphraseProtector`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与原子迁移接口（`FEAT-027`，默认保持明文兼容）；纯 `service/` 驱动的 `ts3cli` 覆盖离线管理、在线 REPL、实时电平表（`/voice meter`）与链路诊断（`/stats`）。
 
@@ -134,12 +135,12 @@ WeSpeak 采用严格单向分层架构，并由自动化 AST 与反射契约测�
         │  [AST 门禁：GUI 与 CLI 仅允许导入 service/]
         ▼
 服务门面层（service/）
-  service.App · 10 个 JSON-DTO 领域服务 · MicTester · SoundPlayer · 20 Hz 事件总线
-  （Connection · Channel · Chat · Voice · Identity · Bookmark · AudioDevice · BluetoothAudio · VLAN · Update）
+  service.App · 11 个 JSON-DTO 领域服务 · MicTester · SoundPlayer · 20 Hz 事件总线
+  （Connection · Channel · Chat · Voice · Identity · Bookmark · AudioDevice · BluetoothAudio · VLAN · ScreenShare · Update）
         │  [反射门禁：禁止泄露内部类型，全量 JSON 往返校验]
         ▼
 核心领域层（Core Domain）
-  client/（SDK、重连、TCP 30033 文件传输）──► book/ · voice/ · storage/ · internal/vlan/
+  client/（SDK、重连、TCP 30033 文件传输）──► book/ · voice/ · storage/ · internal/{vlan,screenshare}/
         ▼
 协议与传输底座（Protocol & Transport）
   protocol/（tsgen 生成）· transport/（UDP、握手、双通道 ARQ）· internal/{command,crypto,packet,quicklz,ts3mock}
@@ -148,13 +149,13 @@ WeSpeak 采用严格单向分层架构，并由自动化 AST 与反射契约测�
 | 目录 | 核心职责 |
 | :--- | :--- |
 | `cmd/` | 轻量入口：`ts3gui`、`ts3android`、`ts3cli`、`ts3vlan`、`ts3login`、`tsgen` |
-| `service/` | 与 UI 解耦的服务门面、10 个可绑定 JSON-DTO 服务、事件总线与契约测试 |
+| `service/` | 与 UI 解耦的服务门面、11 个可绑定 JSON-DTO 服务、事件总线与契约测试 |
 | `client/` | 高层 TS3 SDK：连接与断线重连编排、管理操作、头像/图标传输、VLAN 挂载 |
 | `voice/` | 纯 Go 语音引擎：`gopus`、`rnnoise-go`、PBFDAF AEC、抖动缓冲/混音、多端音频与 `btaudio` |
 | `book/` · `protocol/` · `transport/` | 代码生成的 TS3 协议定义与状态树、加密 UDP 传输与双通道 ARQ |
 | `storage/` | JSON 原子存储、官方 `.ini` 编解码、异步 Hashcash 挖矿 |
 | `internal/gui/` · `internal/androidvoice/` | 跨端原生 GPU 界面、桌面托盘/热键、Android Kotlin 前台通话与扫码插件 |
-| `internal/vlan/` · `internal/ts3mock/` | 实验性桌面/CLI 频道 VLAN（`FEAT-029`）与纯 Go TS3 3.1+ 本地仿真服务端 |
+| `internal/vlan/` · `internal/screenshare/` · `internal/ts3mock/` | 实验性桌面/CLI 频道 VLAN 与 P2P（`FEAT-029`/`031`）、`_vlan` 屏幕共享（`FEAT-030`）与纯 Go TS3 3.1+ 本地仿真服务端 |
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
@@ -190,9 +191,9 @@ WeSpeak 采用严格单向分层架构，并由自动化 AST 与反射契约测�
 
 * **桌面端（Windows / macOS / Linux）**：
   * **Go `1.27.4+`**（`CGO_ENABLED=0`，无需 C/C++ 编译器）。
-  * **Linux 运行时依赖**（桌面 GUI 与语音）：GTK 3 及 `libpulse.so.0`（PulseAudio 或 `pipewire-pulse`）；全局按住说话需 `libxcb.so.1` + `libxcb-xinput.so.0`（X11）或 Wayland `GlobalShortcuts` 门户。
+  * **Linux 运行时依赖**（桌面 GUI 与语音）：GTK 4、Vulkan 及 `libpulse.so.0`（PulseAudio 或 `pipewire-pulse`）；全局按住说话需 `libxcb.so.1` + `libxcb-xinput.so.0`（X11）或 Wayland `GlobalShortcuts` 门户。
 * **Android（可选）**：
-  * Go `1.27.4+`、**JDK 17**、**Android SDK 36**、**Android NDK** 及 `mygo` CLI `v0.11.1`（`scripts/build-android.sh` 会自动安装）。
+  * Go `1.27.4+`、**JDK 17**、**Android SDK 36**、**Android NDK** 及 `mygo` CLI `v1.0.0-beta.16`（`scripts/build-android.sh` 会自动安装）。
 
 ### 安装与构建
 
@@ -298,7 +299,7 @@ go generate ./...
 _更多设计与细节请查阅项目文档：_
 * [整体架构与里程碑计划 (`docs/DEVELOPMENT_PLAN.md`)](docs/DEVELOPMENT_PLAN.md)
 * [原生桌面端设计文档 (`docs/M6_GUI_DESIGN.md`)](docs/M6_GUI_DESIGN.md)
-* [实验性频道 VLAN 设计方案 (`docs/EXPERIMENTAL_CHANNEL_VLAN.md`)](docs/EXPERIMENTAL_CHANNEL_VLAN.md)
+* [实验性频道 VLAN 设计方案 (`docs/EXPERIMENTAL_CHANNEL_VLAN.md`)](docs/EXPERIMENTAL_CHANNEL_VLAN.md) · [P2P UDP 打洞 (`docs/EXPERIMENTAL_VLAN_P2P.md`)](docs/EXPERIMENTAL_VLAN_P2P.md) · [屏幕共享 (`docs/EXPERIMENTAL_SCREEN_SHARE.md`)](docs/EXPERIMENTAL_SCREEN_SHARE.md)
 * [Android 平台接入方案 (`docs/ANDROID_INTEGRATION_PLAN.md`)](docs/ANDROID_INTEGRATION_PLAN.md) · [后台通话验收清单 (`docs/ANDROID_BACKGROUND_CALLS.md`)](docs/ANDROID_BACKGROUND_CALLS.md)
 * [问题与需求追踪清单 (`docs/ISSUE_TRACKER.md`)](docs/ISSUE_TRACKER.md) · [Windows 蓝牙 A2DP 验证工具 (`bt_test/README.md`)](bt_test/README.md)
 
@@ -319,7 +320,9 @@ _更多设计与细节请查阅项目文档：_
 - [ ] 完整服务器/频道分组与权限矩阵管理界面（`FEAT-024`）
 - [x] 补齐剩余社交与运维协议：投诉、临时密码、服务端日志查看、`bandelall` 与 `SendChatClosed`（`FEAT-026`，服务层接口，待实服验证）
 - [x] `storage.SecretProtector` 主密码 AES-256-GCM 加密与迁移接口（`FEAT-027`，默认明文兼容，GUI 入口待接入）
-- [ ] macOS Developer ID 签名公证（`TASK-003`）与 `mygo v1.0` 架构升级（`TASK-006`）
+- [x] `mygo v1.0.0-beta.16` 迁移（`TASK-006`，待四端实机验收）、`_ts3._udp` SRV 解析（`BUG-011`）与切网 UDP 会话无缝迁移（PR #41）
+- [x] 实验性 VLAN P2P UDP 打洞（`FEAT-031`，默认关闭）与 Windows `_vlan` 频道屏幕共享（`FEAT-030`，含 `WVS1` 选择性 NACK 与弱网自愈，PR #42–#44，待真实弱网/混合拓扑验收）
+- [ ] macOS Developer ID 签名公证（`TASK-003`）
 
 完整待办事项与验证清单请见 [open issues](https://github.com/dplcz/wespeak/issues) 与 [`docs/ISSUE_TRACKER.md`](docs/ISSUE_TRACKER.md)。
 

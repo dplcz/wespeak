@@ -2,7 +2,7 @@
 
 > **关联追踪**：`FEAT-030`（见 [ISSUE_TRACKER.md](ISSUE_TRACKER.md)）  
 > **前置与协同**：依赖 `FEAT-029`（[EXPERIMENTAL_CHANNEL_VLAN.md](EXPERIMENTAL_CHANNEL_VLAN.md)）控制面安全与 `_vlan` 频道边界；高码率/游戏实时场景平滑对接 `FEAT-031`（[EXPERIMENTAL_VLAN_P2P.md](EXPERIMENTAL_VLAN_P2P.md)）单 UDP 套接字 P2P 直连；桌面渲染依赖 `TASK-006` 已完成的 `mygo@v1.0.0-beta.16` 迁移（`ui.Bitmap.UpdateYUV` 与 `plugins/screencapture`）  
-> **状态**：Phase 0–2 已完成并随 [PR #43](https://github.com/dplcz/wespeak/pull/43)（`c8888cc`）合入 `main`（已通过双机 LAN P2P 实测）；Linux CI `-race` 已纳入 `.github/workflows/ci.yml`，待 3 节点混合拓扑与断链回退联调  
+> **状态**：Phase 0–2 已合入 `main`（[PR #43](https://github.com/dplcz/wespeak/pull/43)，`c8888cc`），弱网 `WVS1` NACK、掉线自愈、监控流量统计与独立窗口缩放修复已随 [PR #44](https://github.com/dplcz/wespeak/pull/44)（`9bad7f9`）合入 `main`（[CI 52908033166](https://github.com/dplcz/wespeak/actions/runs/52908033166) 7/7 通过，含 Linux `-race`）；待真实弱网复测、3 节点混合拓扑与断链回退联调  
 > **适用范围**：**自建可控 TS3 测试服务器** · **仅 `_vlan` 频道** · **Windows 桌面端优先（`amd64` / `arm64`，零 CGO）** · 排除 Android / iOS
 
 > [!WARNING]
@@ -181,7 +181,7 @@ type ScreenTransport interface {
 | `share_stop` | `CurrentChannel (0)` | 必签 | `sid`, `stream_id`, `reason`（`"user"\|"window_closed"\|"channel_left"\|"error"`）, `ts`, `omega`, `sig` | 停止共享、目标窗口关闭或离开 `_vlan` 频道时广播，接收端立即关闭舞台并释放解码器 |
 | `watch_start` | `Client (2)`（单播给共享者） | 必签 | `sid`, `stream_id`, `ts`, `omega`, `sig` | 观看者点击「观看」后单播订阅；共享者校验白名单后将其加入 `viewers` 集合、启动/唤醒编码器并立即输出 1 个携带 SPS/PPS 的 IDR 关键帧 |
 | `watch_stop` | `Client (2)`（单播给共享者） | 必签 | `sid`, `stream_id`, `ts`, `omega`, `sig` | 观看者退出观看或关闭独立窗口时发送；共享者立即移出 `viewers`；若 `len(viewers) == 0`，暂停编码并停止全部视频发包 |
-| `req_idr` | `Client (2)`（单播给共享者） | 选签 | `sid`, `stream_id`, `last_frame`（最近完整帧号）, `reason`（`"loss"\|"decode_switch"\|"join"`）, `ts` | 丢片无法续解或观看端热切换软/硬解时请求关键帧；**观看端每流冷却 ≥ `1000 ms`**（模式切换豁免 1 次），**共享端全局聚合冷却 ≥ `800 ms`** |
+| `req_idr` | `Client (2)`（单播给共享者） | 选签 | `sid`, `stream_id`, `last_frame`（最近完整帧号）, `reason`（`"loss"\|"decode_switch"\|"join"`）, `ts` | 丢片无法续解或观看端热切换软/硬解时请求关键帧；**PR #44 已调整观看端为单飞可取消并带退避冷却**（`450 ms × 3 → 1 s × 2 → 1.5 s`，解码恢复归零），**共享端全局聚合冷却 ≥ `400 ms`**；`share_start`/`share_stop`/`watch_start`/`watch_stop` 等关键状态信令已与 `ctrlLimit` 解耦，且观看端连续 `3 s` 未收视频包时按 `3 s / 6 s / 10 s` 退避补发签名 `watch_start` |
 | `viewer_stats` | `Client (2)`（单播给共享者） | 选签 | `sid`, `stream_id`, `rx_fps`, `loss_pct`, `drop_frames`, `rtt_ms`, `dec_mode`（`"hw"\|"sw"`）, `ts` | 观看中每 `2 s` 上报一次（单观看者 ≤ `0.5 条/秒`），驱动共享端 AIMD 动态码率调节 |
 | `quality_hint` | `Client (2)` 或 `CurrentChannel (0)` | 选签 | `sid`, `stream_id`, `preset`, `eff_w`, `eff_h`, `eff_fps`, `clamped`（`bool`）, `path`（`"whisper"\|"jumbo"\|"p2p"`）, `ts` | 共享端在通道切换（如 P2P 打通/回退）或动态降档后同步生效状态，供观看端更新简洁状态提示 |
 
@@ -256,7 +256,7 @@ sequenceDiagram
   - `Magic`（4 B）：固定 `"WVS1"`（`0x57 0x56 0x53 0x31`）。
   - `FLG`（1 B）：
     - `bit 0..1`：协议版本（当前固定 `0x01`）。
-    - `bit 2..3`：媒体类型（`0 = VideoH264`、`1 = Reserved`、`2 = AudioOpus（二期预留）`、`3 = Reserved`）。
+    - `bit 2..3`：媒体类型（`0 = VideoH264`、`1 = Reserved`、`2 = AudioOpus（二期预留）`、`3 = WVS1MediaNACK（选择性 NACK 重传，PR #44）`）。
     - `bit 4`：`IsKeyFrame`（`1` 表示本分片属于 IDR 关键帧，允许接收端快速识别同步点）。
     - `bit 5`：`HasParamSets`（`1` 表示本帧首片前内联携带 Annex-B `SPS + PPS`）。
     - `bit 6`：`IsGroup`（当前固定 `1`，表示使用发送方组密钥派生密钥加密；`0` 预留给单播对偶密钥）。
@@ -294,10 +294,10 @@ screenGroupKey = HKDF-SHA256(
 #### SPS / PPS / IDR 携带策略与丢包恢复
 - **Annex-B 统一格式**：编码输出均使用 4 字节起始码 `0x00 0x00 0x00 0x01`，严禁输出 B 帧（`B = 0`），解码序即显示序。
 - **关键帧自包含**：编码器从首帧或 `MF_MT_MPEG_SEQUENCE_HEADER` 提取 `SPS`（NAL 7）与 `PPS`（NAL 8），每当输出 IDR 帧（NAL 5）时强制按 `[SPS][PPS][IDR]` 顺序拼接装入同一访问单元，并置 `FLG.IsKeyFrame = 1`、`FLG.HasParamSets = 1`。新加入或丢包恢复的观看者收到下一帧 IDR 即可零依赖立即起播。
-- **无 ARQ、丢片不喂脏流**：
-  - 接收端每流最多缓存 `4` 个在途 `FrameSeq`（超时：`P2P 120 ms` / `Whisper 250 ms`），总重组内存硬上限 **`2 MiB`**。
-  - 一旦收到更新且完整的 IDR 帧，立刻丢弃所有更早未完成帧并直接解码该 IDR。
-  - 若任意非关键帧超时缺片或 `FrameSeq` 出现跳号：**严禁将残缺码流送入解码器**（避免花屏与老旧显卡驱动硬解挂死），立即置状态 `awaitingIDR = true`，丢弃后续 P 帧并触发带冷却的 `req_idr`，直至下一完整 IDR 到来恢复渲染。
+- **选择性 NACK 重传与丢片不喂脏流（PR #44 已升级）**：
+  - 数据面复用 `WVS1` `MediaType = 3`（`WVS1MediaNACK`，不占 `plugincmd`），共享端维护有限容量 FIFO 重传缓存（`512` 分片 / `2 MiB` / `900 ms` TTL），重传时使用新 `seq`/nonce 重封包并严格单播校验 `streamID` 与 `ss.viewers`；`Whisper` 重传限速 `120 pps`（突发 `24`），`P2P` 限速 `400 pps`（突发 `60`）。
+  - 接收端每流最多缓存 `6` 个在途 `FrameSeq`（基础超时：`P2P 220 ms` / `Whisper 350 ms`，丢包期按 RTT 自适应放宽至最高 `900 ms`），总重组内存硬上限 **`2 MiB`**，配合 `10 ms` 乱序宽限（0% 丢包下 0 NACK / 0 RTX）与保序暂存队列。
+  - 一旦收到更新且完整的 IDR 帧，立刻丢弃所有更早未完成帧并直接解码该 IDR；若重试耗尽（默认 6 轮）仍缺片或 `FrameSeq` 跳号：**严禁将残缺码流送入解码器**，置 `awaitingIDR = true` 并通过 `idrRetryTicker` 持续带退避发送 `req_idr`，直至下一完整 IDR 到来恢复渲染。
 
 #### 传输通道分片预算精确核算
 基于 [internal/packet/packet.go](../internal/packet/packet.go)（C2S 头 `13 B`、标准载荷上限 `487 B`）与 [voice/protocol/packet.go](../voice/protocol/packet.go)（`VoiceWhisper(NP=0)` 路由头 `5 + 2×M`）：
@@ -395,10 +395,10 @@ screenGroupKey = HKDF-SHA256(
 - **核心低延迟 `ICodecAPI` 属性**：
   - `CODECAPI_AVLowLatencyMode = TRUE`：关闭编码器内部多帧前瞻缓冲，端到端编码延迟压至 1 帧以内。
   - `CODECAPI_AVEncMPVDefaultBPictureCount = 0`：禁用 B 帧，避免解码重排延迟与丢包雪崩。
-  - `CODECAPI_AVEncCommonRateControlMode = eAVEncCommonRateControlMode_CBR`（或 `PeakConstrainedVBR`，`MaxBitRate = 1.35 × MeanBitRate`，`BufferSize = 0.5 s` 码率预算），防止单帧 IDR 瞬间冲爆 `Whisper` 队列。
-  - `CODECAPI_AVEncMPVGOPSize`：`Whisper` 下 `4 × FPS`（约 4 s 减少关键帧带宽占比），`P2P` 下 `2 × FPS`（约 2 s 提升游戏场景恢复速度）。
+  - `CODECAPI_AVEncCommonRateControlMode`：`Whisper` 路径统一采用 CBR（`BufferMs = 250`）抑制码率尖峰，`P2P` 直连保持 `PeakConstrainedVBR`（`BufferMs = 350`）；`SetBitrate` 同步调整 `CODECAPI_AVEncCommonBufferSize`（PR #44）。
+  - `CODECAPI_AVEncMPVGOPSize`：PR #44 已统一缩短至 **`2.0–2.5 s`**（Whisper `low` 25 / `med/high` 30 帧；Jumbo `low` 30 / `med/high` 40 帧；P2P `low` 30 / `med` 48 / `high` 60 帧），加快丢包后恢复速度。
   - `CODECAPI_AVEncH264CABACEnable = TRUE`（Main Profile 下启用，对代码/文字锐利边缘节省约 10–15% 码率）。
-  - `CODECAPI_AVEncVideoForceKeyFrame = 1`：响应新观看者加入、软/硬解热切换与 `req_idr`（经 800 ms 全局聚合节流）。
+  - `CODECAPI_AVEncVideoForceKeyFrame = 1`：响应新观看者加入、软/硬解热切换与 `req_idr`（经 400 ms 全局聚合节流）。
   - 运行期调码率直接调用 `ICodecAPI::SetValue(CODECAPI_AVEncCommonMeanBitRate, ...)`，不中断流；仅在分辨率切换时重建 MFT。
 - **SPS / PPS 提取与 Annex-B 重注**：
   - 对每个编码输出 `IMFSample`，扫描 NAL 单元起始码（支持 3 字节 `0x000001` 与 4 字节 `0x00000001` 并规范化为 4 字节）。
@@ -527,7 +527,9 @@ stateDiagram-v2
 | `transport.go` | `!android && !ios` | `ScreenTransport` 接口、`WhisperScreenTransport` 实现、Pacer 平滑发送器、AIMD 拥塞控制器 |
 | `codec.go` | `!android && !ios` | 跨平台 `Encoder` / `Decoder` / `Capturer` 抽象接口、`DecodeMode`（`Auto` / `Hardware` / `Software`）状态机、SPS/PPS Annex-B 解析与重注器 |
 | `yuv_convert.go` | `!android && !ios` | 纯 Go 单趟融合缩放 + RGBA→NV12（BT.709 限幅范围）转换器与三缓冲 `YUVFrame` 池 |
-| `manager.go` | `!android && !ios` | 会话协调器：共享/观看状态机、0 观看者零发包闸门、静态末帧缓存、新入房重广播、切频道/离房/断线全量清理与统计快照 |
+| `nack.go` | `!android && !ios` | `WVS1MediaNACK`（`MediaType=3`）编解码、有界 FIFO 重传缓存（`512` 片 / `2 MiB` / `900 ms` TTL）与自适应重组超时（PR #44） |
+| `nack_test.go` & `weaknet_test.go` | `!android && !ios` | NACK 编解码/安全/限速/30% 丢包及弱网保活、关键信令解耦、防乱序与静默续订回归测试（PR #44） |
+| `manager.go` | `!android && !ios` | 会话协调器：共享/观看状态机、0 观看者零发包闸门、静态末帧缓存、异步发送 pacing worker、新入房重广播、切频道/离房/断线全量清理、`WVS1` 独立 TX/RX 计数与静默续订自愈 |
 | `capture_mygo.go` | `windows && (amd64 || arm64)` | 封装 `mygo/plugins/screencapture`（枚举显示器/窗口、`Record()`、窗口关闭/最小化/尺寸变化处理） |
 | `mf_com_windows.go` | `windows && (amd64 || arm64)` | 零 CGO Windows Media Foundation & D3D11 COM vtable 绑定、GUID 常量、`MFStartup`/`IMFDXGIDeviceManager` 辅助 |
 | `mf_encoder_windows.go` | `windows && (amd64 || arm64)` | 专线程 MTA H.264 编码器：优先 `MFT_ENUM_FLAG_HARDWARE`（含异步事件循环），失败静默回退 `CLSID_CMSH264EncoderMFT` |
@@ -583,6 +585,7 @@ stateDiagram-v2
 | **Phase 0：编解码与实服可行性原型** | 2–3 天 | ① Windows 独立 CLI/测试基准：验证 `mygo/plugins/screencapture` → 融合缩放 RGBA→NV12 → MF 硬件/软件 H.264 MFT 编码 → D3D11VA/纯软解 MFT 解码 → `ui.Bitmap.UpdateYUV` 全链路；② 自建 TS3 实服验证 `Whisper` 持续视频流 + 开麦语音共存 + `client_*_hardware=0` 边界探针 | **已完成（2026-12-30，`03a6e03`）**：RTX 5080 NVENC `720p@15fps` `avg=1.78ms` / `1080p@30fps` `avg=2.64ms`；`CMSH264EncoderMFT` 软编 `0.88ms` / `1.80ms`；D3D11VA 硬解 `1.27ms`（`PDH=8.0–8.2%`）vs 纯软解 `1.44–1.53ms`（`PDH=0.0%`）；1080p `coded=1920×1088` 裁切无绿边；原生 D3D11 窗口 `1080p@15fps` 长跑 `600.04s / 9000` 帧（`droppedOld=0`、`heapInUse` 稳态 `25.15–25.18 MiB`）；5 分钟自建服 Whisper `750 kbps` + 双向语音共存（`videoFlood524=0`、`decryptErrs=0`、服务端无告警）。边界：无显示器 Intel QuickSync 副卡未发 `METransformNeedInput`（已加 `NO_WAIT` + 超时回退软编，暂缓补测）；AMD AMF 与缺 Media Feature Pack 待后续补测。 |
 | **Phase 1：Windows 桌面端 MVP（`Whisper` 定向组播）** | 5–7 天 | ① `internal/screenshare/` 完整协议、加密、`WVS1` 分片重组、Pacer、AIMD、Windows MF 软/硬编解码与可选 `openh264` 校验辅助；② `internal/vlan` `SendToTargets`/`SendRawToTargets` 与 `client/` 魔数分流；③ `service/` 契约与 `SubscribeScreenFrames`；④ 桌面 GUI 极简三档预设（`低/中/高`）、`自动/硬解/软解` 热切换、内嵌可折叠舞台 + 独立窗口、动态放宽 `GOMEMLIMIT=256 MiB`；⑤ 单测、契约守卫与交叉编译 | **已完成并随 [PR #43](https://github.com/dplcz/wespeak/pull/43)（`e9ce643` / `c8888cc`）合入 `main`（2026-12-30）**：修复首版 `UpdateYUV` 空指针、预设按钮高亮与窗口列表滚动问题；本地 `vet`/`test`/`build` 与 `linux/darwin/windows(arm64)/android/ios` 交叉编译全绿；`TestMobileDoesNotImportScreenSharePackage` 与视频黑话守卫通过；`openh264_windows.go` 已落地签名钉扎校验（解码 C ABI 待有官方 DLL 时补齐）；Linux CI `-race` 已纳入 `.github/workflows/ci.yml`。 |
 | **Phase 2：对接 `FEAT-031` P2P 直连（高画质解锁）** | 2–3 天 | ① `HybridScreenTransport` 实现，对接 [EXPERIMENTAL_VLAN_P2P.md](EXPERIMENTAL_VLAN_P2P.md) 单 UDP 套接字 `"WVS1"` 多路复用与 `OnPathChanged` 回调；② P2P 直连自动解锁 `1920×1080 @ 30 fps / 3.5 Mbps`（`UsePeakVBR`）高档位与混合拓扑分片；③ 保持宽高比渲染缩放与直连提示收敛 | **已完成双机 LAN P2P 实测并随 [PR #43](https://github.com/dplcz/wespeak/pull/43)（`c8888cc`）合入 `main`（2026-12-30）**：`HybridScreenTransport` 接入 `Client.VLANDirectTransport()` 并注册 `"WVS1"` 魔数收包与路径变更自动重算预设/重发 `quality_hint`；开启 `UsePeakVBR: true` 并修复画布宽高比缩放；用户实机验证 LAN P2P 画质与基础功能通过。待补充 3 节点混合拓扑（1 人 P2P + 1 人 Whisper）10 分钟稳态与运行期断链回退验证。 |
+| **弱网加固、NACK 与监控/缩放修复（PR #44）** | 已合入 `main` | ① `WVS1MediaNACK` 选择性重传 + 自适应超时 + 保序暂存；② 短 GOP / Whisper CBR / 异步 pacing worker / `awaitingIDR` 主动重试 / 2s 窗口丢包率 / `2 MiB / 1 MiB` UDP 缓冲；③ 合法 `WVS1`/控制包刷新 `TouchPeer`（不污染 `vlan.Manager.stats`）、`OpPing` 失败短退避、限速单播 `OpHello` 自愈、关键信令解耦、`Manager`+`AppStore` 双层串行化 `StartWatch`/`StopWatch`、`3 s` 静默续订；④ `WVS1` 独立统计并入监控合并值与分项行，独立窗口按 `ui.Contain`/`ui.ScaleDown` 等比缩放 | **已合入 `main`（2026-12-31，`9bad7f9`）**：离线 0% 丢包 `18/18`、30% 双向独立丢包 `45/45`（`idrReqs=0`、`dropped=0`）；修复 Windows CI 测试静默等待竞态（`323270f`），[PR #44 CI 52908033166](https://github.com/dplcz/wespeak/actions/runs/52908033166) 7/7 通过（含 Linux `-race`）；待真实弱网实测验收。 |
 | **二期规划：系统音频共享与跨桌面端扩展** | 独立排期 | ① **系统音频共享**：接入 `mygo/plugins/audiocapture`（`SystemAudio: true`）+ 现有 `gopus` 编码，封装至 `WVS1` `MediaType=2 (AudioOpus)` 与视频同 `TimestampMs` 对齐；Windows 10 20348+ 补充 `AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`（`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`）排除 WeSpeak 自身进程树，避免将频道队友语音二次回传产生回声；② **macOS / Linux 后端**：macOS `ScreenCaptureKit` + `VideoToolbox`（`ExcludePIDs` 原生支持），Linux `xdg-desktop-portal`/`PipeWire` + VA-API / 钉扎 `openh264` | 另行制定专项验收基准（重点验收系统音频零回声与音画唇音同步 `< 60 ms`） |
 
 ### 8.2 Phase 0 必须先行的实测验证清单
