@@ -1,8 +1,29 @@
 package theme
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+// Desktop type scale. Use weight and color to distinguish labels from body copy.
+const (
+	SizeTitle = 20
+	SizeBody  = 14
+	SizeMeta  = 12
+)
+
+// ControlFeedback animates color alone. Native reduced-motion preferences
+// apply without moving text or delaying hit-testing.
+var ControlFeedback = s.Of(
+	s.Cursor(s.CursorPointer),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+	s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+	}),
 )
 
 // Mode represents the user-selected appearance preference.
@@ -14,7 +35,7 @@ const (
 	ModeLight  Mode = "light"
 )
 
-// Palette defines the Calm Studio semantic colors for both dark and light modes.
+// Palette defines the semantic colors for both dark and light modes.
 type Palette struct {
 	Dark bool
 
@@ -69,7 +90,7 @@ var (
 	lightPalette = buildLightPalette()
 )
 
-// ForDark returns the active Calm Studio palette for dark or light mode.
+// ForDark returns the active palette for dark or light mode.
 func ForDark(dark bool) *Palette {
 	if dark {
 		return darkPalette
@@ -90,44 +111,48 @@ func ResolveDark(mode Mode, systemDark bool) bool {
 }
 
 func buildDarkPalette() *Palette {
-	t := *ui.DarkTheme()
-	p := &Palette{
-		Dark:           true,
-		Base:           s.Hex("#0E1117"),
-		Rail:           s.Hex("#0B0E14"),
-		Surface:        s.Hex("#141923"),
-		Elevated:       s.Hex("#1A2130"),
-		Overlay:        s.Hex("#20293A"),
-		Hover:          s.Hex("#1E2636"),
-		Pressed:        s.Hex("#253046"),
-		Selected:       s.RGBA(59, 130, 246, 0.16),
-		Border:         s.Hex("#283347"),
-		BorderSubtle:   s.Hex("#1D2535"),
-		Text:           s.Hex("#E6EDF7"),
-		TextSecondary:  s.Hex("#B3C0D4"),
-		TextMuted:      s.Hex("#7D8DA6"),
-		Accent:         s.Hex("#3B82F6"),
-		AccentHover:    s.Hex("#2563EB"),
-		AccentSoft:     s.RGBA(59, 130, 246, 0.18),
-		AccentText:     s.Hex("#FFFFFF"),
-		Talking:        s.Hex("#10B981"),
-		TalkingSoft:    s.RGBA(16, 185, 129, 0.16),
-		Whisper:        s.Hex("#F59E0B"),
-		WhisperSoft:    s.RGBA(245, 158, 11, 0.18),
-		Danger:         s.Hex("#EF4444"),
-		DangerSoft:     s.RGBA(239, 68, 68, 0.16),
-		Encrypted:      s.Hex("#14B8A6"),
-		EncryptedSoft:  s.RGBA(20, 184, 166, 0.16),
-		Away:           s.Hex("#EAB308"),
-		AwaySoft:       s.RGBA(234, 179, 8, 0.16),
-		IdleDot:        s.Hex("#5B6B85"),
-		MeterTrack:     s.Hex("#0F141E"),
-		MeterNoise:     s.Hex("#475569"),
-		MeterThreshold: s.Hex("#F59E0B"),
-		MeterPeak:      s.Hex("#34D399"),
-	}
+	return finishPalette(&Palette{
+		Dark: true,
+		Base: s.Hex("#15191B"), Rail: s.Hex("#101416"), Surface: s.Hex("#1B2123"),
+		Elevated: s.Hex("#22292B"), Overlay: s.Hex("#252D2F"),
+		Hover: s.Hex("#293234"), Pressed: s.Hex("#334042"), Selected: s.Hex("#1D403D"),
+		Border: s.Hex("#3B474A"), BorderSubtle: s.Hex("#2D3638"),
+		Text: s.Hex("#F0F5F4"), TextSecondary: s.Hex("#C0CECE"), TextMuted: s.Hex("#A3B4B6"),
+		Accent: s.Hex("#65D8C2"), AccentHover: s.Hex("#82E4D1"), AccentText: s.Hex("#092B27"),
+		Talking: s.Hex("#66DA99"), Whisper: s.Hex("#F8C475"), Danger: s.Hex("#FF8889"),
+		Encrypted: s.Hex("#73CFC3"), Away: s.Hex("#E9B679"), IdleDot: s.Hex("#859597"),
+		MeterTrack: s.Hex("#111617"), MeterNoise: s.Hex("#596A6D"),
+	}, s.Hex("#43C3AC"))
+}
 
-	t.Dark = true
+func buildLightPalette() *Palette {
+	return finishPalette(&Palette{
+		Base: s.Hex("#FFFFFF"), Rail: s.Hex("#EAF0F1"), Surface: s.Hex("#F5F8F9"),
+		Elevated: s.Hex("#FFFFFF"), Overlay: s.Hex("#FFFFFF"),
+		Hover: s.Hex("#E8EFF0"), Pressed: s.Hex("#DFE8E9"), Selected: s.Hex("#D6EEEA"),
+		Border: s.Hex("#D5DFE1"), BorderSubtle: s.Hex("#E4EAEB"),
+		Text: s.Hex("#16272B"), TextSecondary: s.Hex("#3D5056"), TextMuted: s.Hex("#51646B"),
+		Accent: s.Hex("#006B60"), AccentHover: s.Hex("#00584F"), AccentText: s.Hex("#FFFFFF"),
+		Talking: s.Hex("#127446"), Whisper: s.Hex("#935200"), Danger: s.Hex("#B52D3B"),
+		Encrypted: s.Hex("#006863"), Away: s.Hex("#8D5816"), IdleDot: s.Hex("#74888B"),
+		MeterTrack: s.Hex("#DDE7E9"), MeterNoise: s.Hex("#829699"),
+	}, s.Hex("#044C45"))
+}
+
+// Derive interaction surfaces from resolved colors, never from unresolved style tokens.
+func finishPalette(p *Palette, pressed s.Color) *Palette {
+	t := *ui.LightTheme()
+	if p.Dark {
+		t = *ui.DarkTheme()
+	}
+	p.AccentSoft = p.Accent.Alpha(0.12)
+	p.TalkingSoft = p.Talking.Alpha(0.12)
+	p.WhisperSoft = p.Whisper.Alpha(0.12)
+	p.DangerSoft = p.Danger.Alpha(0.12)
+	p.EncryptedSoft = p.Encrypted.Alpha(0.12)
+	p.AwaySoft = p.Away.Alpha(0.12)
+	p.MeterThreshold, p.MeterPeak = p.Whisper, p.Talking
+
 	t.Background = p.Base
 	t.Surface = p.Elevated
 	t.SurfaceHover = p.Hover
@@ -137,88 +162,19 @@ func buildDarkPalette() *Palette {
 	t.TextMuted = p.TextMuted
 	t.Accent = p.Accent
 	t.AccentHover = p.AccentHover
-	t.AccentPressed = s.Hex("#1D4ED8")
+	t.AccentPressed = pressed
 	t.AccentText = p.AccentText
-	t.InactiveAccent = p.Accent.Alpha(0.72)
-	t.Danger = p.Danger
-	t.Warning = p.Whisper
-	t.Success = p.Talking
-	t.Selection = s.RGBA(59, 130, 246, 0.30)
+	t.InactiveAccent = p.Accent.Mix(p.TextMuted, 0.42)
+	t.DisabledOpacity = 0.7
+	t.Danger, t.Warning, t.Success = p.Danger, p.Whisper, p.Talking
+	t.Selection = p.Accent.Alpha(0.20)
 	t.Focus = p.Accent
-	t.Inverse = s.Hex("#1E293B")
-	t.InverseText = s.Hex("#F8FAFC")
-	t.Scrollbar = s.RGBA(148, 163, 184, 0.28)
+	t.Inverse, t.InverseText = p.Text, p.Base
+	t.Scrollbar = p.TextSecondary.Alpha(0.33)
 	t.ScrollbarWidth = 6
-	t.Radius = 8
+	t.Radius = 7
 	t.Spacing = 4
-	t.FontSize = 13.5
-	p.UI = &t
-	return p
-}
-
-func buildLightPalette() *Palette {
-	t := *ui.LightTheme()
-	p := &Palette{
-		Dark:           false,
-		Base:           s.Hex("#F4F6FA"),
-		Rail:           s.Hex("#EAEFF6"),
-		Surface:        s.Hex("#FFFFFF"),
-		Elevated:       s.Hex("#F8FAFC"),
-		Overlay:        s.Hex("#FFFFFF"),
-		Hover:          s.Hex("#EDF2F9"),
-		Pressed:        s.Hex("#E2E9F4"),
-		Selected:       s.RGBA(37, 99, 235, 0.12),
-		Border:         s.Hex("#D8E0EC"),
-		BorderSubtle:   s.Hex("#E7ECF4"),
-		Text:           s.Hex("#141B29"),
-		TextSecondary:  s.Hex("#3B4861"),
-		TextMuted:      s.Hex("#64748B"),
-		Accent:         s.Hex("#2563EB"),
-		AccentHover:    s.Hex("#1D4ED8"),
-		AccentSoft:     s.RGBA(37, 99, 235, 0.12),
-		AccentText:     s.Hex("#FFFFFF"),
-		Talking:        s.Hex("#059669"),
-		TalkingSoft:    s.RGBA(5, 150, 105, 0.13),
-		Whisper:        s.Hex("#D97706"),
-		WhisperSoft:    s.RGBA(217, 119, 6, 0.14),
-		Danger:         s.Hex("#DC2626"),
-		DangerSoft:     s.RGBA(220, 38, 38, 0.12),
-		Encrypted:      s.Hex("#0D9488"),
-		EncryptedSoft:  s.RGBA(13, 148, 136, 0.12),
-		Away:           s.Hex("#CA8A04"),
-		AwaySoft:       s.RGBA(202, 138, 4, 0.14),
-		IdleDot:        s.Hex("#94A3B8"),
-		MeterTrack:     s.Hex("#E2E8F0"),
-		MeterNoise:     s.Hex("#94A3B8"),
-		MeterThreshold: s.Hex("#D97706"),
-		MeterPeak:      s.Hex("#10B981"),
-	}
-
-	t.Dark = false
-	t.Background = p.Base
-	t.Surface = p.Surface
-	t.SurfaceHover = p.Hover
-	t.SurfacePressed = p.Pressed
-	t.Border = p.Border
-	t.Text = p.Text
-	t.TextMuted = p.TextMuted
-	t.Accent = p.Accent
-	t.AccentHover = p.AccentHover
-	t.AccentPressed = s.Hex("#1E40AF")
-	t.AccentText = p.AccentText
-	t.InactiveAccent = p.Accent.Alpha(0.72)
-	t.Danger = p.Danger
-	t.Warning = p.Whisper
-	t.Success = p.Talking
-	t.Selection = s.RGBA(37, 99, 235, 0.22)
-	t.Focus = p.Accent
-	t.Inverse = s.Hex("#0F172A")
-	t.InverseText = s.Hex("#F8FAFC")
-	t.Scrollbar = s.RGBA(100, 116, 139, 0.30)
-	t.ScrollbarWidth = 6
-	t.Radius = 8
-	t.Spacing = 4
-	t.FontSize = 13.5
+	t.FontSize = SizeBody
 	p.UI = &t
 	return p
 }
@@ -226,14 +182,14 @@ func buildLightPalette() *Palette {
 // AvatarColor picks a consistent calm accent hue from a string seed (UID or nickname).
 func AvatarColor(seed string) s.Color {
 	palette := []s.Color{
-		s.Hex("#3B82F6"),
-		s.Hex("#10B981"),
-		s.Hex("#8B5CF6"),
-		s.Hex("#F59E0B"),
-		s.Hex("#14B8A6"),
-		s.Hex("#EC4899"),
-		s.Hex("#06B6D4"),
-		s.Hex("#6366F1"),
+		s.Hex("#3A6478"),
+		s.Hex("#356B5A"),
+		s.Hex("#655B7B"),
+		s.Hex("#855C38"),
+		s.Hex("#27706D"),
+		s.Hex("#8C5161"),
+		s.Hex("#316B86"),
+		s.Hex("#4D6187"),
 	}
 	var h uint32 = 2166136261
 	for i := 0; i < len(seed); i++ {

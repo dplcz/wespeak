@@ -25,7 +25,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 		}
 	})
 	title := "开启实验性虚拟局域网？"
-	msg := "此功能仅供 2–4 人自建可控服务器进行轻量联机测试，请勿在第三方公共服务器使用。\n\n" +
+	msg := "此功能仅供 2 至 4 人自建可控服务器进行轻量联机测试，请勿在第三方公共服务器使用。\n\n" +
 		"• 开关仅对本机生效，不会保存到服务器；同频道成员需各自开启。\n" +
 		"• 虚拟网卡需要管理员权限与官方签名的 wintun.dll，不会自动联网下载。\n" +
 		"• 大包高吞吐模式默认关闭，仅用于自建服对比测试。\n\n是否已知晓上述风险并继续？"
@@ -73,29 +73,28 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 		}
 	})
 
-	badgeFn := func() (string, s.Color, s.Color) {
-		p := pal(st)
+	summary := func(st *store.AppStore, p *theme.Palette) (string, string, s.Color, s.Color) {
+		const desc = "仅限 2 至 4 人在自建可控服务器联机，默认关闭。"
 		status := st.VLAN.Status
 		switch {
 		case !status.Supported:
-			return "不支持", p.TextMuted, p.Elevated
+			return desc, "不支持", p.TextMuted, p.Elevated
 		case status.Enabled && status.TUN.Running:
-			return fmt.Sprintf("已连接 · %d 人", len(status.Peers)), p.Talking, p.TalkingSoft
+			return desc, fmt.Sprintf("已连接 · %d 人", len(status.Peers)), p.Talking, p.TalkingSoft
 		case status.Enabled:
-			return fmt.Sprintf("已开启 · %d 人", len(status.Peers)), p.Accent, p.AccentSoft
+			return desc, fmt.Sprintf("已开启 · %d 人", len(status.Peers)), p.Accent, p.AccentSoft
 		default:
-			return "未开启", p.TextMuted, p.Elevated
+			return desc, "未开启", p.TextMuted, p.Elevated
 		}
 	}
 
-	audioCollapsibleCard(acc, st, "实验性虚拟局域网",
-		func() string { return "仅用于 2–4 人自建可控服务器轻量联机，默认关闭。" },
-		badgeFn,
+	preferenceDisclosure(acc, st, theme.IconSignal, "实验性虚拟局域网",
+		summary,
 		expandedSig,
 		func() {
 			ui.Show(revBool(st, func() bool { return !st.VLAN.Status.Supported }), func() {
 				ui.Text("当前平台不支持实验性虚拟局域网。").
-					Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+					Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 			}, func() {
 				// Local-only toggle + _vlan channel condition (both must hold)
 				prefSwitchRow(st,
@@ -126,20 +125,16 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 					}
 					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Text(func() string { txt, _, _ := localBadge(); return txt }).Style(
-							s.FontSize(11.5), s.FontWeight(500),
+							s.FontSize(theme.SizeMeta), s.FontWeight(500),
 							s.TextColor(func() s.Color { _, c, _ := localBadge(); return c }),
-							s.Padding(3, 10), s.Radius(999),
-							s.Background(func() s.Color { _, _, bg := localBadge(); return bg }),
 						)
 						ui.Text(func() string { txt, _, _ := chBadge(); return txt }).Style(
-							s.FontSize(11.5), s.FontWeight(500),
+							s.FontSize(theme.SizeMeta), s.FontWeight(500),
 							s.TextColor(func() s.Color { _, c, _ := chBadge(); return c }),
-							s.Padding(3, 10), s.Radius(999),
-							s.Background(func() s.Color { _, _, bg := chBadge(); return bg }),
 						)
 					})
 					ui.Text("此开关仅保存在本机，不会写入服务器；同频道好友需各自开启后才会互通。").
-						Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 				})
 
 				// Runtime utility buttons (no manual enable/disable)
@@ -188,7 +183,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 							func(on bool) { st.SetVLANP2PEnableUPnP(on) },
 						)
 						ui.Column().Style(s.Gap(6)).Children(func() {
-							ui.Text("自定义探测服务器地址").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+							ui.Text("自定义探测服务器地址").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 							ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 								ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
 									ui.TextInput(p2pProbeSig).
@@ -220,7 +215,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 					}
 					return fmt.Sprintf("内置优化参数：传输单元 %d 字节 · %d 包/秒 · %d KB/秒 · 最多 %d 人",
 						maxInt(cfg.FixedMTU, 1280), maxInt(cfg.FixedPPS, 250), bpsKB, maxInt(cfg.FixedMaxNodes, 4))
-				})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 
 				// Opt-in high-throughput jumbo mode (default false)
 				prefSwitchRow(st,
@@ -232,7 +227,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 				ui.Show(revBool(st, func() bool { return st.VLAN.Config.AllowJumbo }), func() {
 					ui.Text("提示：已开启高吞吐模式，仅限自建服对比测试，请确保同频道两端同时开启或关闭。").
 						Style(
-							s.FontSize(12),
+							s.FontSize(theme.SizeMeta),
 							fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }),
 							s.Padding(8, 12), s.Radius(8),
 							bgColor(st, func(p *theme.Palette) s.Color { return p.DangerSoft }),
@@ -243,7 +238,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 				portsSig := ui.NewSignal(st.VLAN.BroadcastPortsInput)
 				syncSignal(st, portsSig, func() string { return st.VLAN.BroadcastPortsInput })
 				ui.Column().Style(s.Gap(6)).Children(func() {
-					ui.Text("局域网发现端口（可选，默认全部拒绝）").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+					ui.Text("局域网发现端口（可选，默认全部拒绝）").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
 							ui.TextInput(portsSig).
@@ -276,7 +271,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 				}, nil)
 				ui.For(warnings, func(w string) string { return w }, func(w string) {
 					ui.Text(w).Style(
-						s.FontSize(12),
+						s.FontSize(theme.SizeMeta),
 						fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }),
 						s.Padding(8, 12), s.Radius(8),
 						bgColor(st, func(p *theme.Palette) s.Color { return p.WhisperSoft }),
@@ -291,7 +286,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 							return msg
 						}
 						return strings.TrimSpace(st.VLAN.Status.LastError)
-					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
+					})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
 				})
 
 				ui.Show(revBool(st, func() bool {
@@ -302,7 +297,7 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 							return note
 						}
 						return strings.TrimSpace(st.VLAN.Status.Notice)
-					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+					})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 				})
 
 				// Active status & ordered peer list
@@ -319,11 +314,11 @@ func renderExperimentalVLANCard(acc *ui.AccordionParts, st *store.AppStore, _ *t
 
 func renderVLANTUNSection(st *store.AppStore) {
 	ui.Column().Style(s.Gap(8)).Children(func() {
-		ui.Text("虚拟网卡").Style(s.FontSize(13.5), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+		ui.Text("虚拟网卡").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 
 		ui.Show(revBool(st, func() bool { return !st.VLAN.Status.TUNSupported }), func() {
 			ui.Text("当前构建未包含 Windows 虚拟网卡驱动支持，请使用带实验构建标签的桌面版本。").
-				Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		}, func() {
 			elevBadge := func() (string, s.Color, s.Color) {
 				p := pal(st)
@@ -334,10 +329,8 @@ func renderVLANTUNSection(st *store.AppStore) {
 			}
 			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { txt, _, _ := elevBadge(); return txt }).Style(
-					s.FontSize(11.5), s.FontWeight(500),
+					s.FontSize(theme.SizeMeta), s.FontWeight(500),
 					s.TextColor(func() s.Color { _, c, _ := elevBadge(); return c }),
-					s.Padding(3, 10), s.Radius(999),
-					s.Background(func() s.Color { _, _, bg := elevBadge(); return bg }),
 				)
 				ui.Text(revStr(st, func() string {
 					if st.VLAN.Status.TUNEmbedded {
@@ -345,10 +338,8 @@ func renderVLANTUNSection(st *store.AppStore) {
 					}
 					return "外部 wintun.dll"
 				})).Style(
-					s.FontSize(11.5), s.FontWeight(500),
+					s.FontSize(theme.SizeMeta), s.FontWeight(500),
 					fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }),
-					s.Padding(3, 10), s.Radius(999),
-					bgColor(st, func(p *theme.Palette) s.Color { return p.Elevated }),
 				)
 			})
 
@@ -358,12 +349,12 @@ func renderVLANTUNSection(st *store.AppStore) {
 						return "启动虚拟网卡需要管理员权限，点击下方按钮将以管理员权限重新启动客户端。"
 					}
 					return "启动虚拟网卡需要管理员权限，请以管理员身份重新启动客户端。"
-				})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+				})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 			})
 
 			ui.Show(revBool(st, func() bool { return st.VLAN.Status.TUNEmbedded }), func() {
 				ui.Text("驱动已内置于程序，启用时会自动释放并校验签名到配置目录。").
-					Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+					Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 			}, func() {
 				pathSig := ui.NewSignal(st.VLAN.WintunPathInput)
 				syncSignal(st, pathSig, func() string { return st.VLAN.WintunPathInput })
@@ -371,7 +362,7 @@ func renderVLANTUNSection(st *store.AppStore) {
 				syncSignal(st, shaSig, func() string { return st.VLAN.WintunSHA256Input })
 
 				ui.Text("请准备官方签名的 wintun.dll（不会自动联网下载）。").
-					Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+					Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
 						ui.TextInput(pathSig).
@@ -453,7 +444,7 @@ func renderVLANTUNSection(st *store.AppStore) {
 				ui.Show(revBool(st, func() bool { return st.VLAN.WintunInfo.Error != "" }), func() {
 					ui.Text(revStr(st, func() string {
 						return "驱动校验未通过：" + st.VLAN.WintunInfo.Error
-					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
+					})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
 				}, func() {
 					ui.Text(revStr(st, func() string {
 						info := st.VLAN.WintunInfo
@@ -466,7 +457,7 @@ func renderVLANTUNSection(st *store.AppStore) {
 							shaShort = shaShort[:16] + "…"
 						}
 						return fmt.Sprintf("校验结果：%s · SHA-256 %s", sigLabel, shaShort)
-					})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Talking }))
+					})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.Talking }))
 				})
 			})
 		})
@@ -490,19 +481,19 @@ func renderVLANPeerSummary(st *store.AppStore) {
 			}
 			return fmt.Sprintf("本机地址：%s · 纪元 %d · 发送 %d / 接收 %d · 丢弃 %d",
 				ownIP, status.OwnEpoch, status.TXPackets, status.RXPackets, status.DroppedTotal)
-		})).Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+		})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 
 		ui.Show(revBool(st, func() bool { return st.VLAN.Status.TUN.Running }), func() {
 			ui.Text(revStr(st, func() string {
 				tun := st.VLAN.Status.TUN
 				return fmt.Sprintf("网卡：%s · %s · 发出 %d / 收到 %d",
 					tun.AdapterName, tun.Subnet, tun.TXPackets, tun.RXPackets)
-			})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		})
 
 		ui.Show(func() bool { return len(peers.Get()) == 0 }, func() {
 			ui.Text("暂无同频道已连接成员，等待其他成员开启后自动建立连接。").
-				Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		}, func() {
 			ui.Column().Style(s.Gap(6)).Children(func() {
 				ui.For(peers, func(peer service.VLANPeerDTO) string {
@@ -520,9 +511,8 @@ func renderVLANPeerSummary(st *store.AppStore) {
 						return peer
 					}
 					ui.Row().Key(fmt.Sprintf("vlan-peer-%d-%s", peer.ClientID, peer.VIP)).Style(
-						s.Gap(8), s.Padding(8, 10), s.Radius(8),
-						bgColor(st, func(p *theme.Palette) s.Color { return p.Elevated }),
-						s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
+						s.Gap(8), s.PaddingY(8), s.Wrap(true),
+						s.BorderWidth(1, 0, 0, 0), bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
 						s.Align(s.Center),
 					).Children(func() {
 						ui.Text(revStr(st, func() string {
@@ -531,13 +521,13 @@ func renderVLANPeerSummary(st *store.AppStore) {
 								return cur.VIP
 							}
 							return fmt.Sprintf("成员 #%d", cur.ClientID)
-						})).Style(s.FontSize(12.5), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.Grow(1))
+						})).Style(s.FontSize(theme.SizeMeta), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.Grow(1))
 						ui.Text(revStr(st, func() string {
 							if livePeer().Jumbo {
 								return "高吞吐大包"
 							}
 							return "标准分片"
-						})).Style(s.FontSize(11.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 						ui.Show(revBool(st, func() bool {
 							_, _, _, show := vlanSettingsPeerPathMeta(pal(st), st.VLAN.Status, livePeer())
 							return show
@@ -547,10 +537,8 @@ func renderVLANPeerSummary(st *store.AppStore) {
 								return lbl, c, bg
 							}
 							ui.Text(func() string { lbl, _, _ := pathMeta(); return lbl }).Style(
-								s.FontSize(11), s.FontWeight(500),
+								s.FontSize(theme.SizeMeta), s.FontWeight(500),
 								s.TextColor(func() s.Color { _, c, _ := pathMeta(); return c }),
-								s.Padding(2, 7), s.Radius(999),
-								s.Background(func() s.Color { _, _, bg := pathMeta(); return bg }),
 							)
 						})
 						ui.Text(revStr(st, func() string {
@@ -559,7 +547,7 @@ func renderVLANPeerSummary(st *store.AppStore) {
 							}
 							return "握手中"
 						})).Style(
-							s.FontSize(11.5), s.FontWeight(500),
+							s.FontSize(theme.SizeMeta), s.FontWeight(500),
 							s.TextColor(func() s.Color {
 								p := pal(st)
 								if livePeer().Established {

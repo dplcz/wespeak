@@ -285,7 +285,7 @@ func main() {
 			MinWidth:       860,
 			MinHeight:      600,
 			TitleBarStyle:  mygo.TitleBarHidden,
-			TitleBarHeight: 40,
+			TitleBarHeight: 48,
 			Hidden:         true,
 			Content: ui.View(func() {
 				views.AppView(st)

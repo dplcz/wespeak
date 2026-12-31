@@ -86,8 +86,8 @@ func InspectorPane(st *store.AppStore) {
 					return "服务器详情"
 				}
 			}).Style(
-				s.FontSize(14),
-				s.FontWeight(s.Bold),
+				s.FontSize(theme.SizeBody),
+				s.FontWeight(s.Semibold),
 				s.TextColor(func() s.Color {
 					st.Revision.Get()
 					return st.PaletteTokens().Text
@@ -96,8 +96,8 @@ func InspectorPane(st *store.AppStore) {
 			)
 			closeHover := ui.NewSignal(false)
 			closeBtn := ui.ButtonBase().Style(
-				s.Width(28),
-				s.Height(28),
+				s.Width(32),
+				s.Height(32),
 				s.Radius(6),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -188,7 +188,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 	}
 	isSelf := clID == sess.OwnClientID
 
-	// Hero profile header
+	// Member profile
 	ui.Column().Style(s.Align(s.Center), s.Gap(8), s.Padding(8, 0)).Children(func() {
 		ui.DynamicOn(func() inspectorAvatarKey {
 			st.Revision.Get()
@@ -209,7 +209,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			ui.Text(func() string {
 				st.Revision.Get()
 				return liveCl().Name
-			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text))
+			}).Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 			ui.DynamicOn(func() inspectorIconKey {
 				st.Revision.Get()
 				cl := liveCl()
@@ -224,7 +224,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 				return strings.ToUpper(liveCl().CountryCode)
 			}, func(code string) {
 				if code != "" {
-					ui.Text(code).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.TextMuted), s.Padding(1, 5), s.Radius(4), s.Background(p.Elevated))
+					ui.Text(code).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted), s.NoShrink(true))
 				}
 			})
 		})
@@ -233,7 +233,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			cl := liveCl()
 			talk := sess.Talkers[cl.ID]
 			return clientStatusLine(cl, talk.Talking, talk.Whispering)
-		}).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+		}).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted))
 		ui.DynamicOn(func() struct{ rec, cmd bool } {
 			st.Revision.Get()
 			cl := liveCl()
@@ -285,7 +285,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%.0f%%", math.Round(vol.Get()*100))
-				}).Style(s.FontSize(14), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.TextColor(p.Text), s.Grow(1))
+				}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(p.Text), s.Grow(1))
 				ui.Button("复位").Disabled(func() bool {
 					st.Revision.Get()
 					return !st.HasCustomUserVolume(liveCl().UID)
@@ -300,11 +300,11 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 				st.Bump()
 			})
 			ui.Row().Children(func() {
-				ui.Text("0%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
+				ui.Text("0%").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted))
 				ui.Spacer()
-				ui.Text("200%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
+				ui.Text("200%").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted))
 				ui.Spacer()
-				ui.Text("400%").Style(s.FontSize(11), s.TextColor(p.TextMuted))
+				ui.Text("400%").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted))
 			})
 		})
 	} else {
@@ -339,23 +339,23 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			if len(srvGroups) > 0 || hasChGroup {
 				ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, g := range srvGroups {
-						ui.Row().Style(s.Gap(4), s.Padding(3, 8), s.Radius(6), s.Background(p.AccentSoft), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Gap(4), s.MaxWidth(s.Percent(100)), s.Align(s.Center)).Children(func() {
 							if bmp := st.IconBitmap(g.IconID); bmp != nil {
 								ui.Image(bmp).Style(s.Width(14), s.Height(14), s.Radius(2), s.NoShrink(true)).Label(g.Name + "图标")
 							} else if svg, col, ok := builtinGroupIcon(g.IconID, p); ok {
 								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(col), s.NoShrink(true)).Label(g.Name + "图标")
 							}
-							ui.Text(g.Name).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(p.Accent), s.SingleLine(true))
+							ui.Text(g.Name).Style(s.FontSize(theme.SizeMeta), s.FontWeight(s.Medium), s.TextColor(p.Accent), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 						})
 					}
 					if hasChGroup {
-						ui.Row().Style(s.Gap(4), s.Padding(3, 8), s.Radius(6), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Gap(4), s.MaxWidth(s.Percent(100)), s.Align(s.Center)).Children(func() {
 							if bmp := st.IconBitmap(chGroup.IconID); bmp != nil {
 								ui.Image(bmp).Style(s.Width(14), s.Height(14), s.Radius(2), s.NoShrink(true)).Label(chGroup.Name + "图标")
 							} else if svg, col, ok := builtinGroupIcon(chGroup.IconID, p); ok {
 								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(col), s.NoShrink(true)).Label(chGroup.Name + "图标")
 							}
-							ui.Text(chGroup.Name).Style(s.FontSize(11.5), s.TextColor(p.TextSecondary), s.SingleLine(true))
+							ui.Text(chGroup.Name).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextSecondary), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 						})
 					}
 				})
@@ -393,13 +393,13 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 		cl := liveCl()
 		inspectorCard(p, "基本资料", func() {
 			if strings.TrimSpace(cl.Description) != "" {
-				ui.Text(cl.Description).Style(s.FontSize(12.5), s.TextColor(p.TextSecondary)).Selectable()
+				ui.Text(cl.Description).Style(s.FontSize(theme.SizeBody), s.TextColor(p.TextSecondary)).Selectable()
 				ui.Divider()
 			}
 			if cl.UID != "" {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text("身份标识").Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64))
-					ui.Text(theme.ShortUID(cl.UID)).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.Grow(1), s.SingleLine(true))
+					ui.Text("身份标识").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted), s.Width(64))
+					ui.Text(theme.ShortUID(cl.UID)).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextSecondary), s.Grow(1), s.SingleLine(true))
 					copyHover := ui.NewSignal(false)
 					copyBtn := ui.ButtonBase().Style(
 						s.Width(24),
@@ -471,7 +471,7 @@ func renderClientInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 				st.ToggleClientTalkPower(liveCl())
 				st.Bump()
 			})
-			ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 				ui.Button("踢出频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
 					st.OpenKickModal(liveCl(), "channel")
 					st.Bump()
@@ -514,7 +514,7 @@ func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.Se
 			ui.Text(func() string {
 				st.Revision.Get()
 				return liveCh().Name
-			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
+			}).Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 		})
 		ui.Show(func() bool {
 			st.Revision.Get()
@@ -523,9 +523,9 @@ func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.Se
 			ui.Text(func() string {
 				st.Revision.Get()
 				return liveCh().Topic
-			}).Style(s.FontSize(13), s.TextColor(p.TextSecondary))
+			}).Style(s.FontSize(theme.SizeBody), s.TextColor(p.TextSecondary))
 		})
-		// Concise capability pills
+		// Only show capabilities that apply to this channel.
 		ui.DynamicOn(func() struct {
 			enc, pw, music, talk bool
 		} {
@@ -538,18 +538,21 @@ func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.Se
 				talk:  ch.NeededTalkPower > 0,
 			}
 		}, func(f struct{ enc, pw, music, talk bool }) {
-			ui.Row().Style(s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
+			if !f.enc && !f.pw && !f.music && !f.talk {
+				return
+			}
+			ui.Row().Style(s.Wrap(true), s.Gap(12), s.Padding(4, 0, 0, 0)).Children(func() {
 				if f.enc {
-					ui.Text("语音已加密").Style(s.FontSize(11), s.TextColor(p.Encrypted), s.Padding(2, 8), s.Radius(999), s.Background(p.EncryptedSoft))
+					ui.Text("语音已加密").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.Encrypted))
 				}
 				if f.pw {
-					ui.Text("需要密码").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
+					ui.Text("需要密码").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.Away))
 				}
 				if f.music {
-					ui.Text("音乐模式").Style(s.FontSize(11), s.TextColor(p.Accent), s.Padding(2, 8), s.Radius(999), s.Background(p.AccentSoft))
+					ui.Text("音乐模式").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.Accent))
 				}
 				if f.talk {
-					ui.Text("需申请发言").Style(s.FontSize(11), s.TextColor(p.Away), s.Padding(2, 8), s.Radius(999), s.Background(p.AwaySoft))
+					ui.Text("需申请发言").Style(s.FontSize(theme.SizeMeta), s.TextColor(p.Away))
 				}
 			})
 		})
@@ -612,7 +615,7 @@ func renderChannelInspector(st *store.AppStore, p *theme.Palette, sess *store.Se
 		}
 		inspectorCard(p, "频道说明", func() {
 			BBCodeText(st, p, desc, BBCodeOptions{
-				FontSize:  12.5,
+				FontSize:  theme.SizeBody,
 				TextColor: p.TextSecondary,
 				MaxImgW:   240,
 				MaxImgH:   180,
@@ -685,7 +688,7 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 					return sess.Server.Name
 				}
 				return "语音服务器"
-			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Text), s.Grow(1))
+			}).Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 		})
 		ui.Show(func() bool {
 			st.Revision.Get()
@@ -694,7 +697,7 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			ui.Text(func() string {
 				st.Revision.Get()
 				return sess.Server.Platform
-			}).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+			}).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted))
 		})
 	})
 
@@ -767,7 +770,7 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			return sess.Server.AskForPrivilegekey
 		}, func() {
 			inspectorCard(p, "权限提示", func() {
-				ui.Text("服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").Style(s.FontSize(12.5), s.TextColor(p.TextSecondary))
+				ui.Text("服务器提示尚未完成初始化授权，如有管理员提供的权限密钥可在此兑换。").Style(s.FontSize(theme.SizeBody), s.TextColor(p.TextSecondary))
 				ui.PrimaryButton("兑换权限密钥").Style(s.Width(s.Percent(100)), s.Height(32)).OnClick(func() {
 					st.OpenPrivilegeKeyModal(sess.SessionID, true)
 					st.Bump()
@@ -775,37 +778,35 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 			})
 		})
 		inspectorCard(p, "服务器管理", func() {
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("新建频道").Style(s.Grow(1), s.Height(30)).OnClick(func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				inspectorAction(p, theme.IconPlus, "新建频道", func() {
 					st.OpenCreateChannelModal(nil)
 					st.Bump()
 				})
-				ui.Button("编辑服务器").Style(s.Grow(1), s.Height(30)).OnClick(func() {
+				inspectorAction(p, theme.IconEdit, "编辑服务器", func() {
 					st.OpenServerEditModal()
 					st.Bump()
 				})
-			})
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("管理密钥").Style(s.Grow(1), s.Height(30)).OnClick(func() {
+				inspectorAction(p, theme.IconKey, "管理密钥", func() {
 					st.OpenPrivilegeKeysModal()
 					st.Bump()
 				})
-				ui.Button("封禁管理").Style(s.Grow(1), s.Height(30)).OnClick(func() {
+				inspectorAction(p, theme.IconShield, "封禁管理", func() {
 					st.OpenBansModal()
 					st.Bump()
 				})
-			})
-			ui.Button("成员数据库与检索").Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
-				st.OpenClientDBModal()
-				st.Bump()
-			})
-			ui.Show(func() bool {
-				st.Revision.Get()
-				return !sess.Server.AskForPrivilegekey
-			}, func() {
-				ui.Button("兑换权限密钥").Style(s.Width(s.Percent(100)), s.Height(30)).OnClick(func() {
-					st.OpenPrivilegeKeyModal(sess.SessionID, false)
+				inspectorAction(p, theme.IconUsers, "成员数据库与检索", func() {
+					st.OpenClientDBModal()
 					st.Bump()
+				})
+				ui.Show(func() bool {
+					st.Revision.Get()
+					return !sess.Server.AskForPrivilegekey
+				}, func() {
+					inspectorAction(p, theme.IconIdentity, "兑换权限密钥", func() {
+						st.OpenPrivilegeKeyModal(sess.SessionID, false)
+						st.Bump()
+					})
 				})
 			})
 		})
@@ -820,7 +821,7 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 		}
 		inspectorCard(p, "欢迎消息", func() {
 			BBCodeText(st, p, msg, BBCodeOptions{
-				FontSize:  12.5,
+				FontSize:  theme.SizeBody,
 				TextColor: p.TextSecondary,
 				MaxImgW:   240,
 				MaxImgH:   180,
@@ -836,7 +837,7 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 		}
 		inspectorCard(p, "服务器公告", func() {
 			BBCodeText(st, p, msg, BBCodeOptions{
-				FontSize:  12.5,
+				FontSize:  theme.SizeBody,
 				TextColor: p.TextSecondary,
 				MaxImgW:   240,
 				MaxImgH:   180,
@@ -846,24 +847,32 @@ func renderServerInspector(st *store.AppStore, p *theme.Palette, sess *store.Ses
 	hostButtonInspectorCard(st, p, sess)
 }
 
+func inspectorAction(p *theme.Palette, icon *ui.SVG, label string, onClick func()) {
+	ui.ButtonBase().Label(label).Style(
+		s.Height(34), s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+		s.Radius(6), s.Padding(0, 6), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover)),
+	).OnClick(onClick).Children(func() {
+		ui.Icon(icon).Style(s.Width(16), s.Height(16), s.TextColor(p.TextSecondary), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(theme.SizeBody), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
+		ui.Icon(theme.IconChevronR).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.NoShrink(true))
+	})
+}
+
 func inspectorCard(p *theme.Palette, title string, body func()) {
-	ui.Column().Style(s.Padding(12), s.Gap(8), s.Radius(10), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Children(func() {
-		ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.TextMuted))
+	ui.Column().Style(s.Padding(14, 0, 0, 0), s.Gap(10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+		ui.Text(title).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 		body()
 	})
 }
 
 func kvRow(p *theme.Palette, key, value string) {
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(key).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64), s.NoShrink(true))
-		ui.Text(value).Style(s.FontSize(12.5), s.TextColor(p.Text), s.FontFeatures("tnum"), s.Grow(1), s.SingleLine(true))
-	})
+	kvRowBound(p, key, func() string { return value })
 }
 
 func kvRowBound(p *theme.Palette, key string, value func() string) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(key).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(64), s.NoShrink(true))
-		ui.Text(value).Style(s.FontSize(12.5), s.TextColor(p.Text), s.FontFeatures("tnum"), s.Grow(1), s.SingleLine(true))
+		ui.Text(key).Style(s.FontSize(theme.SizeMeta), s.TextColor(p.TextMuted), s.NoShrink(true))
+		ui.Text(value).Style(s.FontSize(theme.SizeBody), s.TextColor(p.Text), s.FontFeatures("tnum"), s.Grow(1), s.MinWidth(0), s.TextAlign(s.End), s.SingleLine(true)).TooltipTruncated()
 	})
 }
 

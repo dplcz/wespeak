@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,51 +27,18 @@ func AudioView(st *store.AppStore) {
 	whisperOpen := ui.NewSignal(false)
 	btOpen := ui.NewSignal(false)
 
-	padY := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 14
-		}
-		return 16
-	}
-	padX := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 14
-		}
-		return 24
-	}
-	gap := float32(12)
-
-	// Key root scroll and accordion containers so element-local state never collides
-	// with positional widget IDs on other pages when navigating via AppView.
-	ui.ScrollView().Key("audio-view-root").Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Base }),
-		s.PaddingY(padY), s.PaddingX(padX), s.Gap(gap),
-	).Children(func() {
-		ui.Column().Style(s.MaxWidth(860), s.Width(s.Percent(100)), s.Gap(gap)).Children(func() {
-			// Page heading (MobileTopBar already shows title + refresh on phone)
-			ui.Show(revBool(st, func() bool { return !st.PhoneMode }), func() {
-				ui.Row().Style(s.Align(s.Center)).Children(func() {
-					ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-						ui.Text("音频设置").Style(s.FontSize(22), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-						ui.Text("选择麦克风与扬声器、测试收音效果并调整通话声音").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
-					})
-					ui.Button("刷新设备").OnClick(func() {
-						st.RefreshDevices()
-						st.RefreshBluetoothAudio()
-					})
+	preferenceScroll(st, "audio-view-root").Children(func() {
+		preferenceContent().Children(func() {
+			preferenceHeading(st, "音频设置", func() {
+				ui.Button("刷新设备").OnClick(func() {
+					st.RefreshDevices()
+					st.RefreshBluetoothAudio()
 				})
 			})
 
 			// Top-level 1: Devices (desktop only; Android routes audio via system communication mode)
 			if runtime.GOOS != "android" {
-				audioTopCard(st, "声音设备", func() {
+				preferenceRow(st, theme.IconHeadphone, "声音设备", func() {
 					_, initInSel, _ := buildDeviceSelectOptions(st.CaptureDevices, st.Settings.Audio.InputDevice)
 					inSelSig := ui.NewSignal(initInSel)
 					syncSignal(st, inSelSig, func() string {
@@ -111,16 +79,16 @@ func AudioView(st *store.AppStore) {
 						}),
 						s.Gap(12),
 					).Children(func() {
-						ui.Column().Style(s.Gap(6)).Children(func() {
-							ui.Text("麦克风").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+						ui.Column().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
+							ui.Text("麦克风").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 							ui.Select(inSelSig, inOpts).Style(s.Width(s.Percent(100))).OnChange(func() {
 								_, _, idByLabel := buildDeviceSelectOptions(st.CaptureDevices, st.Settings.Audio.InputDevice)
 								st.SetInputDevice(idByLabel[inSelSig.Peek()])
 								st.Bump()
 							})
 						})
-						ui.Column().Style(s.Gap(6)).Children(func() {
-							ui.Text("扬声器与耳机").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+						ui.Column().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
+							ui.Text("扬声器与耳机").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 							ui.Select(outSelSig, outOpts).Style(s.Width(s.Percent(100))).OnChange(func() {
 								_, _, idByLabel := buildDeviceSelectOptions(st.PlaybackDevices, st.Settings.Audio.OutputDevice)
 								st.SetOutputDevice(idByLabel[outSelSig.Peek()])
@@ -132,18 +100,18 @@ func AudioView(st *store.AppStore) {
 			}
 
 			// Top-level 2: Microphone Test (works offline & online)
-			audioTopCard(st, "麦克风测试", func() {
+			preferenceRow(st, theme.IconMic, "麦克风测试", func() {
 				renderMicTestHint := func() {
 					ui.Text(revStr(st, func() string {
 						if st.IsConnected() && st.Voice.Running {
-							return "通话中已实时显示麦克风音量"
+							return "通话中实时显示麦克风音量"
 						}
 						if st.MicTest.Running {
 							return "请对着麦克风正常说话，观察音量变化"
 						}
-						return "点击开始试麦即可测试收音与降噪效果"
+						return "试麦时可检查输入音量和降噪效果。"
 					})).Style(
-						s.FontSize(12.5),
+						s.FontSize(theme.SizeMeta),
 						s.TextColor(func() s.Color {
 							p := pal(st)
 							if st.MicTest.Running && !(st.IsConnected() && st.Voice.Running) {
@@ -151,7 +119,7 @@ func AudioView(st *store.AppStore) {
 							}
 							return p.TextMuted
 						}),
-						s.Grow(1),
+						s.Grow(1), s.MinWidth(0),
 					)
 				}
 				renderMicTestActions := func() {
@@ -165,7 +133,7 @@ func AudioView(st *store.AppStore) {
 								st.ToggleMicTestLoopback(loopSig.Peek())
 								st.Bump()
 							})
-							ui.Text("监听自己声音").Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+							ui.Text("监听自己声音").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 						})
 						ui.Show(revBool(st, func() bool { return st.PhoneMode }), func() {
 							ui.Spacer()
@@ -209,7 +177,7 @@ func AudioView(st *store.AppStore) {
 			syncSignal(st, modeSig, func() int {
 				return effectiveCaptureModeIndex(st.Voice.CaptureMode, st.Voice.VADMode)
 			})
-			audioTopCard(st, "开麦方式", func() {
+			preferenceRow(st, theme.IconBrand, "开麦方式", func() {
 				if runtime.GOOS == "android" {
 					applyAndroid := func() {
 						switch modeSig.Peek() {
@@ -222,19 +190,14 @@ func AudioView(st *store.AppStore) {
 						}
 						st.Bump()
 					}
-					ui.Segmented(modeSig, "自动识别", "手动阈值", "持续开麦").FillEqually().OnChange(applyAndroid)
+					ui.Segmented(modeSig, "自动识别", "手动阈值", "持续开麦").FillEqually().Style(preferenceSegments).Label("开麦方式").OnChange(applyAndroid)
 					ui.Text(func() string {
 						if modeSig.Get() == 2 {
 							return "麦克风将保持持续开启，可随时在通话控制区点击闭麦"
 						}
-						return "灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整"
+						return "在下方“说话检测细调”中调整灵敏度、触发阈值和收尾延时。"
 					}).Style(
-						s.FontSize(func() float32 {
-							if modeSig.Get() == 2 {
-								return 12.5
-							}
-							return 12
-						}),
+						s.FontSize(theme.SizeMeta),
 						fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
 					)
 					return
@@ -254,18 +217,18 @@ func AudioView(st *store.AppStore) {
 					st.Bump()
 				}
 				ui.Show(revBool(st, func() bool { return st.PhoneMode }), func() {
-					ui.Segmented(modeSig, "自动识别", "手动阈值", "按键说话", "持续开麦").FillEqually().OnChange(applyDesktop)
+					ui.Segmented(modeSig, "自动识别", "手动阈值", "按键说话", "持续开麦").FillEqually().Style(preferenceSegments).Label("开麦方式").OnChange(applyDesktop)
 				}, func() {
-					ui.Segmented(modeSig, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually().OnChange(applyDesktop)
+					ui.Segmented(modeSig, "自动识别说话", "手动音量触发", "按键说话", "持续开麦").FillEqually().Style(preferenceSegments).Label("开麦方式").OnChange(applyDesktop)
 				})
 
 				ui.DynamicOn(modeSig.Get, func(idx int) {
 					switch idx {
 					case 0, 1:
-						ui.Text("灵敏度、触发阈值与收尾延时可在下方“说话检测细调”中调整").Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						ui.Text("在下方“说话检测细调”中调整灵敏度、触发阈值和收尾延时。").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 					case 2:
 						ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-							ui.Text("按键说话快捷键").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+							ui.Text("按键说话快捷键").Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
 							ui.Button("CapsLock").Style(s.Height(30)).Tooltip("设为大小写切换键").OnClick(func() {
 								st.CancelHotkeyRecording()
 								st.SetHotkey("ptt", "CapsLock")
@@ -305,20 +268,20 @@ func AudioView(st *store.AppStore) {
 								})
 							})
 						})
-						ui.Text(revStr(st, func() string { return holdKeyHint(st, false) })).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						ui.Text(revStr(st, func() string { return holdKeyHint(st, false) })).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 					case 3:
 						ui.Text(revStr(st, func() string {
 							if st.PhoneMode {
 								return "麦克风将保持持续开启，可随时在通话控制区点击闭麦"
 							}
 							return "麦克风将保持持续开启，可随时在左下角点击闭麦"
-						})).Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 					}
 				})
 			})
 
 			// Top-level 4: Master Playback Volume
-			audioTopCard(st, "整体播放音量", func() {
+			preferenceRow(st, theme.IconVolume, "整体播放音量", func() {
 				initVol := st.Voice.MasterVolume
 				if initVol == 0 && st.Settings.Audio.MasterVolume > 0 {
 					initVol = st.Settings.Audio.MasterVolume
@@ -333,10 +296,10 @@ func AudioView(st *store.AppStore) {
 				})
 				ui.Column().Style(s.Gap(6)).Children(func() {
 					ui.Row().Style(s.Align(s.Center)).Children(func() {
-						ui.Text("调整所有频道成员与提示的整体输出音量").Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }), s.Grow(1), s.MinWidth(0))
+						ui.Text("调整成员声音与提示音的音量。").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }), s.Grow(1), s.MinWidth(0))
 						ui.Text(func() string {
 							return fmt.Sprintf("%.0f%%", math.Round(masterSig.Get()*100))
-						}).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.NoShrink(true))
+						}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Bold), s.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }), s.NoShrink(true))
 					})
 					ui.Slider(masterSig, 0, 2.0).Label("整体播放音量").Style(s.Width(s.Percent(100))).OnChange(func() {
 						st.SetMasterVolume(masterSig.Peek())
@@ -347,33 +310,20 @@ func AudioView(st *store.AppStore) {
 
 			// Secondary collapsible sections (all collapsed by default on entry)
 			acc := ui.AccordionBase()
-			acc.Root.Key("audio-accordion").Style(s.Gap(gap), s.Width(s.Percent(100))).Children(func() {
+			acc.Root.Key("audio-accordion").Style(s.Gap(0), s.Width(s.Percent(100))).Children(func() {
 				// Section 1: Speech detection fine-tuning
-				audioCollapsibleCard(acc, st, "说话检测细调",
-					func() string {
-						if st.Revision != nil {
-							st.Revision.Get()
-						}
-						sum, _, _, _ := speechDetectionSummary(st.Voice, pal(st))
-						return sum
-					},
-					func() (string, s.Color, s.Color) {
-						_, b, c, bg := speechDetectionSummary(st.Voice, pal(st))
-						return b, c, bg
+				preferenceDisclosure(acc, st, theme.IconActivity, "说话检测细调",
+					func(st *store.AppStore, p *theme.Palette) (string, string, s.Color, s.Color) {
+						return speechDetectionSummary(st.Voice, p)
 					},
 					vadOpen,
 					func() { renderSpeechDetectionDetails(st) },
 				)
 
 				// Section 2: Audio processing (with nested Level-2 group for gain & auto volume balance)
-				audioCollapsibleCard(acc, st, "声音处理",
-					func() string {
-						sum, _, _, _ := audioProcessingSummary(st.Voice, pal(st))
-						return sum
-					},
-					func() (string, s.Color, s.Color) {
-						_, b, c, bg := audioProcessingSummary(st.Voice, pal(st))
-						return b, c, bg
+				preferenceDisclosure(acc, st, theme.IconSliders, "声音处理",
+					func(st *store.AppStore, p *theme.Palette) (string, string, s.Color, s.Color) {
+						return audioProcessingSummary(st.Voice, p)
 					},
 					procOpen,
 					func() { renderAudioProcessingBody(st, gainOpen) },
@@ -381,15 +331,8 @@ func AudioView(st *store.AppStore) {
 
 				// Section 3: Whisper (desktop-only; triggered by hold hotkey)
 				if runtime.GOOS != "android" {
-					audioCollapsibleCard(acc, st, "悄悄话设置",
-						func() string {
-							sum, _, _, _ := whisperSummary(st, pal(st))
-							return sum
-						},
-						func() (string, s.Color, s.Color) {
-							_, b, c, bg := whisperSummary(st, pal(st))
-							return b, c, bg
-						},
+					preferenceDisclosure(acc, st, theme.IconWhisper, "悄悄话设置",
+						whisperSummary,
 						whisperOpen,
 						func() { renderWhisperBody(st) },
 					)
@@ -397,15 +340,8 @@ func AudioView(st *store.AppStore) {
 
 				// Section 4: Phone Bluetooth Audio Receiver (desktop-only feature)
 				if runtime.GOOS != "android" {
-					audioCollapsibleCard(acc, st, "手机蓝牙音频接收",
-						func() string {
-							sum, _, _, _ := bluetoothSummary(st, pal(st))
-							return sum
-						},
-						func() (string, s.Color, s.Color) {
-							_, b, c, bg := bluetoothSummary(st, pal(st))
-							return b, c, bg
-						},
+					preferenceDisclosure(acc, st, theme.IconMusic, "手机蓝牙音频接收",
+						bluetoothSummary,
 						btOpen,
 						func() { renderBluetoothAudioBody(st) },
 					)
@@ -415,142 +351,150 @@ func AudioView(st *store.AppStore) {
 	})
 }
 
-func audioCollapsibleCard(
+// Audio and general settings share one responsive sheet. A change of width
+// alters only layout, so focused fields and expanded controls stay mounted.
+func preferenceScroll(st *store.AppStore, key string) ui.Element {
+	return ui.ScrollView().Key(key).Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Center),
+		bgColor(st, func(p *theme.Palette) s.Color { return p.Base }),
+		s.Padding(24, 28),
+		s.When(revBool(st, func() bool { return st.CompactMode }), s.Padding(16)),
+		s.When(revBool(st, func() bool { return st.PhoneMode }), s.Padding(14)),
+	)
+}
+
+func preferenceContent() ui.Element {
+	return ui.Column().Style(s.Width(s.Percent(100)), s.MaxWidth(960), s.Gap(0))
+}
+
+func preferenceHeading(st *store.AppStore, title string, action func()) {
+	ui.Show(revBool(st, func() bool { return !st.PhoneMode }), func() {
+		ui.Row().Style(s.Align(s.Center), s.MinHeight(48), s.PaddingBottom(12)).Children(func() {
+			ui.Text(title).Style(s.FontSize(theme.SizeTitle), s.FontWeight(s.Semibold), s.Grow(1), s.LineHeight(1.25), s.TextColor(s.Palette.Text))
+			if action != nil {
+				action()
+			}
+		})
+	})
+}
+
+const preferenceLabelWidth = 170
+
+// Leave enough room for four equally sized activation modes on compact desktops.
+func stackedPreferences(st *store.AppStore) func() bool {
+	size := ui.Current().Size()
+	return revBool(st, func() bool { return st.PhoneMode || size.Get().Width < 840 })
+}
+
+func preferenceLabel(st *store.AppStore, icon *ui.SVG, title string) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinHeight(20)).Children(func() {
+		ui.Icon(icon).Style(s.Width(18), s.Height(18), s.NoShrink(true), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+		ui.Text(title).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	})
+}
+
+func preferenceRow(st *store.AppStore, icon *ui.SVG, title string, body func()) {
+	stacked := stackedPreferences(st)
+	ui.Box().Style(
+		s.Columns(func() s.TrackList {
+			if stacked() {
+				return s.Tracks(s.Fr(1))
+			}
+			return s.Tracks(s.Fixed(preferenceLabelWidth), s.Fr(1))
+		}),
+		s.Align(s.Center), s.GapX(0), s.GapY(12), s.Padding(16, 12),
+		s.When(stacked, s.Padding(14, 0)),
+		s.BorderWidth(1, 0, 0, 0), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
+	).Children(func() {
+		preferenceLabel(st, icon, title)
+		ui.Column().Style(s.Gap(10), s.MinWidth(0)).Children(body)
+	})
+}
+
+var preferenceMotion = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+
+func preferenceChevron(open *ui.Signal[bool]) {
+	ui.Icon(theme.IconChevronD).Style(
+		s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(s.Palette.TextMuted),
+		s.Rotate(func() float64 {
+			if open.Get() {
+				return 180
+			}
+			return 0
+		}),
+		ui.Animate(&ui.Transition{Pose: true, Animation: preferenceMotion}),
+	)
+}
+
+func preferenceSummary(summary func() string, stacked func() bool) {
+	label := ui.Text(summary).Style(s.FontSize(theme.SizeMeta), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.When(stacked, s.MaxLines(2)), s.MinWidth(0))
+	cut := label.Truncated()
+	label.Tooltip(func() string {
+		if cut.Get() {
+			return summary()
+		}
+		return ""
+	})
+}
+
+var preferenceTrigger = s.Of(
+	s.Width(s.Percent(100)), s.Gap(12), s.Align(s.Center), theme.ControlFeedback,
+)
+
+// Keep the native keyboard and selection behavior. The track must contrast
+// with the selected segment even on a light canvas.
+var preferenceSegments = s.Of(
+	s.Background(s.LightDark(s.Palette.SurfaceHover, s.Palette.Surface)), s.BorderWidth(0), s.Padding(3),
+)
+
+func preferenceDisclosure(
 	acc *ui.AccordionParts,
 	st *store.AppStore,
+	icon *ui.SVG,
 	title string,
-	summaryFn func() string,
-	badgeFn func() (string, s.Color, s.Color),
+	read func(*store.AppStore, *theme.Palette) (string, string, s.Color, s.Color),
 	open *ui.Signal[bool],
 	body func(),
 ) {
-	padX := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 16
-		}
-		return 18
+	stacked := stackedPreferences(st)
+	// Summary, status and color always describe the same revision. In particular,
+	// querying the log status should only run once per update.
+	type header struct {
+		summary, status string
+		color           s.Color
 	}
-	padY := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		return 14
-	}
-	minH := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 58
-		}
-		return 52
-	}
-	titleSize := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 14.5
-		}
-		return 15
-	}
-	chevronSize := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 18
-		}
-		return 16
-	}
-
-	ui.Column().Style(
-		s.Radius(12),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-		s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
-		s.Overflow(s.Clip),
-	).Children(func() {
+	info := ui.NewMemo(func() header {
+		text, status, color, _ := read(st, pal(st))
+		return header{text, status, color}
+	})
+	ui.Column().Style(s.BorderWidth(1, 0, 0, 0), bdColor(st, func(p *theme.Palette) s.Color { return p.Border })).Children(func() {
 		item := acc.Item(open)
-		tr := item.Trigger.
-			Label(title).
-			FocusRingOffset(-2).
-			Style(
-				s.Width(s.Percent(100)),
-				s.MinHeight(minH),
-				s.PaddingY(padY),
-				s.PaddingX(padX),
-				s.Gap(10),
-				s.Align(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(s.Palette.SurfaceHover)),
-				s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			)
-
-		tr.Children(func() {
-			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(title).Style(
-						s.FontSize(titleSize), s.FontWeight(s.Bold),
-						fgColor(st, func(p *theme.Palette) s.Color { return p.Text }),
-					)
-					ui.Show(func() bool {
-						b, _, _ := badgeFn()
-						return b != ""
-					}, func() {
-						ui.Text(func() string {
-							b, _, _ := badgeFn()
-							return b
-						}).Style(
-							s.FontSize(11), s.FontWeight(500),
-							s.TextColor(func() s.Color {
-								_, c, _ := badgeFn()
-								return c
-							}),
-							s.Padding(2, 8), s.Radius(999),
-							s.Background(func() s.Color {
-								_, _, bg := badgeFn()
-								return bg
-							}),
-							s.NoShrink(true),
-						)
-					})
-				})
-				ui.Show(func() bool {
-					return summaryFn() != ""
-				}, func() {
-					ui.Text(summaryFn).Style(
-						s.FontSize(12),
-						fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-					)
-				})
-			})
-			ui.Icon(theme.IconChevronD).Style(
-				s.Width(chevronSize), s.Height(chevronSize),
-				fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-				s.NoShrink(true),
-				s.Rotate(func() float64 {
-					if open.Get() {
-						return 180
+		item.Trigger.Label(title).FocusRingOffset(-2).Style(
+			preferenceTrigger, s.MinHeight(56), s.Padding(12),
+			s.When(stacked, s.MinHeight(62), s.Padding(12, 0)),
+		).Children(func() {
+			ui.Box().Style(
+				s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.GapX(0), s.GapY(4),
+				s.Columns(func() s.TrackList {
+					if stacked() {
+						return s.Tracks(s.Fr(1))
 					}
-					return 0
+					return s.Tracks(s.Fixed(preferenceLabelWidth), s.Fr(1))
 				}),
-				ui.Animate(&ui.Transition{Pose: true}),
-			)
-		})
-
-		item.Panel(func(panel ui.Element) {
-			ui.Column().Style(
-				s.PaddingTop(0),
-				s.PaddingX(padX),
-				s.PaddingBottom(func() float32 { return padY() + 4 }),
-				s.Gap(12),
 			).Children(func() {
-				ui.Divider()
-				body()
+				preferenceLabel(st, icon, title)
+				preferenceSummary(func() string { return info.Get().summary }, stacked)
 			})
+			// A distinct status column stays readable when long summaries are clipped.
+			ui.Text(func() string { return info.Get().status }).Style(
+				s.FontSize(theme.SizeMeta), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+				s.TextColor(func() s.Color { return info.Get().color }),
+			)
+			preferenceChevron(open)
+		})
+		item.Panel(func(panel ui.Element) {
+			panel.Style(s.Padding(4, 12, 20, preferenceLabelWidth+12), s.Gap(14), s.When(stacked, s.Padding(4, 0, 16, 0)))
+			body()
 		})
 	})
 }
@@ -562,93 +506,20 @@ func nestedCollapsibleGroup(
 	open *ui.Signal[bool],
 	body func(),
 ) {
-	padX := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		return 12
-	}
-	padY := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 12
-		}
-		return 10
-	}
-	minH := func() float32 {
-		if st.Revision != nil {
-			st.Revision.Get()
-		}
-		if st.PhoneMode {
-			return 50
-		}
-		return 44
-	}
-
-	ui.Column().Style(
-		s.Radius(10),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Elevated }),
-		s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle }),
-		s.Overflow(s.Clip),
+	sub := ui.CollapsibleBase(open)
+	sub.Trigger.Label(title).FocusRingOffset(-2).Style(
+		preferenceTrigger, s.MinHeight(48), s.Padding(10, 12), s.Radius(6),
+		bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
 	).Children(func() {
-		sub := ui.CollapsibleBase(open)
-		tr := sub.Trigger.
-			Label(title).
-			FocusRingOffset(-2).
-			Style(
-				s.Width(s.Percent(100)),
-				s.MinHeight(minH),
-				s.PaddingY(padY),
-				s.PaddingX(padX),
-				s.Gap(10),
-				s.Align(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(s.Palette.SurfaceHover)),
-				s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			)
-
-		tr.Children(func() {
-			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(title).Style(
-					s.FontSize(13), s.FontWeight(500),
-					fgColor(st, func(p *theme.Palette) s.Color { return p.Text }),
-				)
-				ui.Show(func() bool {
-					return summaryFn() != ""
-				}, func() {
-					ui.Text(summaryFn).Style(
-						s.FontSize(11.5),
-						fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-					)
-				})
-			})
-			ui.Icon(theme.IconChevronD).Style(
-				s.Width(15), s.Height(15),
-				fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }),
-				s.NoShrink(true),
-				s.Rotate(func() float64 {
-					if open.Get() {
-						return 180
-					}
-					return 0
-				}),
-				ui.Animate(&ui.Transition{Pose: true}),
-			)
+		ui.Column().Style(s.Gap(3), s.MinWidth(0), s.Grow(1)).Children(func() {
+			ui.Text(title).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+			preferenceSummary(summaryFn, stackedPreferences(st))
 		})
-
-		sub.Panel(func(panel ui.Element) {
-			ui.Column().Style(
-				s.PaddingTop(0),
-				s.PaddingX(padX),
-				s.PaddingBottom(func() float32 { return padY() + 2 }),
-				s.Gap(12),
-			).Children(func() {
-				ui.Divider()
-				body()
-			})
-		})
+		preferenceChevron(open)
+	})
+	sub.Panel(func(panel ui.Element) {
+		panel.Style(s.Gap(12))
+		body()
 	})
 }
 
@@ -659,7 +530,7 @@ func renderSpeechDetectionDetails(st *store.AppStore) {
 	})
 	ui.Show(func() bool { return !activeDetection() }, func() {
 		ui.Text("当前开麦方式不会使用说话检测；切换为自动识别或手动阈值后以下参数会生效。").
-			Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 	})
 
 	ui.Show(revBool(st, func() bool { return st.Voice.VADMode == service.VADModeManual }), func() {
@@ -667,10 +538,10 @@ func renderSpeechDetectionDetails(st *store.AppStore) {
 		syncSignal(st, thrSig, func() float64 { return effectiveThresholdDB(st.Voice.VADThresholdDB) })
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Row().Children(func() {
-				ui.Text("触发音量阈值").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+				ui.Text("触发音量阈值").Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
 				ui.Text(func() string {
 					return fmt.Sprintf("%.0f", math.Round(thrSig.Get()+80))
-				}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
+				}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 			})
 			ui.Slider(thrSig, -75, -10).Style(s.Width(s.Percent(100))).OnChange(func() {
 				v := thrSig.Peek()
@@ -683,10 +554,10 @@ func renderSpeechDetectionDetails(st *store.AppStore) {
 		syncSignal(st, sensSig, func() float64 { return math.Round(st.Voice.VADSensitivity * 100) })
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Row().Children(func() {
-				ui.Text("说话识别灵敏度").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+				ui.Text("说话识别灵敏度").Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
 				ui.Text(func() string {
 					return fmt.Sprintf("%.0f%%", sensSig.Get())
-				}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
+				}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 			})
 			ui.Slider(sensSig, 0, 100).Style(s.Width(s.Percent(100))).OnChange(func() {
 				v := sensSig.Peek() / 100.0
@@ -712,10 +583,10 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Text("智能降噪").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
-			ui.Text("音乐频道自动关闭").Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			ui.Text("智能降噪").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+			ui.Text("音乐频道自动关闭").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		})
-		ui.Segmented(tierSig, "关闭", "轻度", "标准", "强力").FillEqually().OnChange(func() {
+		ui.Segmented(tierSig, "关闭", "轻度", "标准", "强力").FillEqually().Style(preferenceSegments).Label("降噪强度").OnChange(func() {
 			idx := tierSig.Peek()
 			if idx >= 0 && idx < len(tiers) {
 				st.SetNoiseSuppression(tiers[idx])
@@ -723,7 +594,7 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 			}
 		})
 		if runtime.GOOS == "android" {
-			ui.Text("默认优先使用系统通话降噪以节省电量；嘈杂环境可按需开启软件降噪").Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			ui.Text("默认优先使用系统通话降噪以节省电量；嘈杂环境可按需开启软件降噪").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		}
 	})
 
@@ -732,8 +603,8 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 		syncSignal(st, echoSig, func() bool { return st.Voice.EchoCancellation })
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text("回声消除").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-				ui.Text("用扬声器通话时，减少对方听到的回声。戴耳机时可关闭。").Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				ui.Text("回声消除").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+				ui.Text("用扬声器通话时，减少对方听到的回声。戴耳机时可关闭。").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 			})
 			ui.Switch(echoSig, "").Key("echo-cancellation").Label("回声消除开关").Style(s.NoShrink(true)).Disabled(revBool(st, func() bool {
 				return st.EchoCancellationSaving
@@ -755,10 +626,10 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 		syncSignal(st, gainSig, func() float64 { return st.Voice.InputGainDB })
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("麦克风音量增益").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+				ui.Text("麦克风音量增益").Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
 				ui.Text(func() string {
 					return formatGainDB(gainSig.Get())
-				}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+				}).Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Bold), s.FontFeatures("tnum"), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 				ui.Show(func() bool { return gainSig.Get() != 0 }, func() {
 					ui.Button("归零").Style(s.Height(24)).OnClick(func() {
 						st.SetInputGain(0)
@@ -776,8 +647,8 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 		syncSignal(st, dspSig, func() bool { return st.Voice.SpeechDSPEnabled })
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text("自动音量平衡").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-				ui.Text("自动柔化忽大忽小的人声，让对方听得更舒适").Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+				ui.Text("自动音量平衡").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+				ui.Text("自动柔化忽大忽小的人声，让对方听得更舒适").Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 			})
 			ui.Switch(dspSig, "").Label("自动音量平衡").Style(s.NoShrink(true)).OnChange(func() {
 				st.SetSpeechDSP(dspSig.Peek())
@@ -790,14 +661,14 @@ func renderAudioProcessingBody(st *store.AppStore, gainDetailOpen *ui.Signal[boo
 func renderWhisperBody(st *store.AppStore) {
 	ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(revStr(st, func() string { return "发送对象：" + describeWhisperTarget(st) })).Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+			ui.Text(revStr(st, func() string { return "发送对象：" + describeWhisperTarget(st) })).Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 			ui.Text(revStr(st, func() string {
 				hk := st.Settings.Hotkeys.Whisper
 				if hk == "" {
 					return "未设置快捷键"
 				}
 				return "按住 " + hk + " 发送"
-			})).Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			})).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 		})
 		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(revBool(st, func() bool { return st.RecordingHotkey == "whisper" }), func() {
@@ -836,42 +707,37 @@ func renderBluetoothAudioBody(st *store.AppStore) {
 		case "linux":
 			hint = "当前无法接收手机音频。请确认系统蓝牙已开启，音频服务支持接收手机媒体声音。"
 		}
-		ui.Text(hint).Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+		ui.Text(hint).Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 	}, func() {
-		btStatus := func() (string, s.Color, s.Color) {
+		btStatus := func() (string, s.Color) {
 			p := pal(st)
 			bt := st.BluetoothAudio
 			switch {
 			case bt.WakeRouteRunning:
-				return "正在刷新音频输出…", p.Accent, p.AccentSoft
+				return "正在刷新音频输出…", p.Accent
 			case bt.State == store.BTAudioStateConnected:
 				if name := bt.ActiveDisplayName(); name != "" {
-					return "已连接 · " + name, p.Talking, p.TalkingSoft
+					return "已连接 · " + name, p.Talking
 				}
-				return "已连接", p.Talking, p.TalkingSoft
+				return "已连接", p.Talking
 			case bt.State == store.BTAudioStateConnecting || bt.Busy:
-				return "正在连接…", p.Accent, p.AccentSoft
+				return "正在连接…", p.Accent
 			default:
-				return "未连接", p.TextMuted, p.Elevated
+				return "未连接", p.TextMuted
 			}
 		}
 
 		ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("连接已配对手机的媒体音频，声音由系统播放到电脑的输出设备。").
-				Style(s.FontSize(12.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }), s.Grow(1), s.MinWidth(0))
+				Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }), s.Grow(1), s.MinWidth(0))
 			ui.Text(func() string {
-				txt, _, _ := btStatus()
+				txt, _ := btStatus()
 				return txt
 			}).Style(
-				s.FontSize(11.5), s.FontWeight(500),
+				s.FontSize(theme.SizeMeta), s.FontWeight(500),
 				s.TextColor(func() s.Color {
-					_, c, _ := btStatus()
+					_, c := btStatus()
 					return c
-				}),
-				s.Padding(3, 10), s.Radius(999),
-				s.Background(func() s.Color {
-					_, _, bg := btStatus()
-					return bg
 				}),
 				s.NoShrink(true),
 			)
@@ -919,7 +785,7 @@ func renderBluetoothAudioBody(st *store.AppStore) {
 					st.Bump()
 				})
 			}, func() {
-				ui.PrimaryButton("连接手机").Style(s.Height(32)).Disabled(revBool(st, func() bool {
+				ui.Button("连接手机").Style(s.Height(32)).Disabled(revBool(st, func() bool {
 					bt := st.BluetoothAudio
 					hasDevice := len(bt.Devices) > 0 || bt.TargetDeviceID() != ""
 					return bt.Busy || !hasDevice
@@ -969,9 +835,9 @@ func renderBluetoothAudioBody(st *store.AppStore) {
 			syncSignal(st, autoWakeSig, func() bool { return st.BluetoothAudio.Config.AutoWakeRoute })
 			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text("连接后自动修复无声（推荐）").Style(s.FontSize(13), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
+					ui.Text("连接后自动修复无声（推荐）").Style(s.FontSize(theme.SizeBody), s.FontWeight(500), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
 					ui.Text("自动刷新手机音频会话输出路由，解决部分系统重连后已连接但无声的问题，不中断其他应用声音").
-						Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+						Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 				})
 				ui.Switch(autoWakeSig, "").Label("连接后自动修复无声").Style(s.NoShrink(true)).OnChange(func() {
 					st.SetBluetoothAudioAutoWake(autoWakeSig.Peek())
@@ -983,7 +849,7 @@ func renderBluetoothAudioBody(st *store.AppStore) {
 		ui.Show(revBool(st, func() bool { return st.BluetoothAudio.BluetoothHeadsetConflict }), func() {
 			ui.Text("提示：检测到当前电脑播放设备可能是蓝牙耳机，同一蓝牙网卡同时接收手机音频并连接蓝牙耳机可能出现卡顿或音质下降，建议搭配有线或 2.4G 无线耳机使用。").
 				Style(
-					s.FontSize(12),
+					s.FontSize(theme.SizeMeta),
 					fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }),
 					s.Padding(8, 12), s.Radius(8),
 					bgColor(st, func(p *theme.Palette) s.Color { return p.DangerSoft }),
@@ -994,18 +860,18 @@ func renderBluetoothAudioBody(st *store.AppStore) {
 			return strings.TrimSpace(st.BluetoothAudio.LastError) != ""
 		}), func() {
 			ui.Text(revStr(st, func() string { return strings.TrimSpace(st.BluetoothAudio.LastError) })).
-				Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
+				Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.Danger }))
 		}, func() {
 			ui.Show(revBool(st, func() bool {
 				return strings.TrimSpace(st.BluetoothAudio.Notice) != ""
 			}), func() {
 				ui.Text(revStr(st, func() string { return strings.TrimSpace(st.BluetoothAudio.Notice) })).
-					Style(s.FontSize(12), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
+					Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }))
 			})
 		})
 
 		ui.Text("请先在系统蓝牙设置中配对手机。连接后若没有声音，请检查手机的媒体输出和电脑的声音设置。").
-			Style(s.FontSize(11.5), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
+			Style(s.FontSize(theme.SizeMeta), fgColor(st, func(p *theme.Palette) s.Color { return p.TextMuted }))
 	})
 }
 
@@ -1148,38 +1014,16 @@ func hangoverRow(st *store.AppStore) {
 	syncSignal(st, hangSig, func() float64 { return float64(effectiveHangoverMs(st.Voice.VADHangoverMs)) })
 	ui.Column().Style(s.Gap(4)).Children(func() {
 		ui.Row().Children(func() {
-			ui.Text("收尾延时").Style(s.FontSize(13), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
+			ui.Text("收尾延时").Style(s.FontSize(theme.SizeBody), fgColor(st, func(p *theme.Palette) s.Color { return p.TextSecondary }), s.Grow(1))
 			ui.Text(func() string {
 				return fmt.Sprintf("%.0f 毫秒", hangSig.Get())
-			}).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
+			}).Style(s.FontSize(theme.SizeMeta), s.FontWeight(s.Bold), s.FontFeatures("tnum"))
 		})
 		ui.Slider(hangSig, 100, 1500).Style(s.Width(s.Percent(100))).OnChange(func() {
 			ms := int(math.Round(hangSig.Peek()/50) * 50)
 			st.SetVADParams(nil, nil, &ms)
 			st.Bump()
 		})
-	})
-}
-
-func audioTopCard(st *store.AppStore, title string, body func()) {
-	ui.Column().Style(
-		s.Padding(14, 16), s.Gap(10), s.Radius(12),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-		s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
-	).Children(func() {
-		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-		body()
-	})
-}
-
-func settingsCard(st *store.AppStore, title string, body func()) {
-	ui.Column().Style(
-		s.Padding(18), s.Gap(12), s.Radius(12),
-		bgColor(st, func(p *theme.Palette) s.Color { return p.Surface }),
-		s.BorderWidth(1), bdColor(st, func(p *theme.Palette) s.Color { return p.Border }),
-	).Children(func() {
-		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), fgColor(st, func(p *theme.Palette) s.Color { return p.Text }))
-		body()
 	})
 }
 

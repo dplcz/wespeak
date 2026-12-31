@@ -9,186 +9,87 @@ import (
 	"ts3client/service"
 )
 
-// TitleBar renders the 40px custom frameless header (TitleBarHidden), keeping clear of native OS
-// window controls via c.TitleBar(), while hosting the brand mark, active server tab (with M7
-// multi-server '+' slot), and the Ctrl+K quick search bar.
+// TitleBar keeps native caption buttons and the command palette reachable
+// even when a user retains more server tabs than can fit in the window.
 func TitleBar(st *store.AppStore) {
-	c := ui.Current()
-	tb := c.TitleBar()
-	barHeight := func() s.Length {
-		return s.Px(max(float32(40), tb.Get().Height))
-	}
-	hoverBG := s.LightDark(theme.ForDark(false).Hover, theme.ForDark(true).Hover)
-	accentHalf := s.LightDark(theme.ForDark(false).Accent.Alpha(0.5), theme.ForDark(true).Accent.Alpha(0.5))
-
-	bar := ui.Row().Style(
-		s.Height(barHeight),
-		s.NoShrink(true),
+	tb := ui.Current().TitleBar()
+	height := func() s.Length { return s.Px(max(float32(48), tb.Get().Height)) }
+	ui.Row().DragWindow().Style(
+		s.Height(height), s.NoShrink(true), s.Align(s.Center), s.Gap(12),
 		s.Dynamic(func() s.Attr {
 			b := tb.Get()
-			return s.Padding(0, max(float32(12), b.Right+8), 0, max(float32(12), b.Left+10))
+			return s.Padding(0, max(float32(16), b.Right+10), 0, max(float32(20), b.Left+12))
 		}),
-		s.Gap(10),
-		s.Align(s.Center),
-		s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Rail }),
-		s.BorderColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().BorderSubtle }),
+		s.Background(s.Palette.Background),
+		s.BorderColor(overlayColor(st, func(p *theme.Palette) s.Color { return p.BorderSubtle })),
 		s.BorderWidth(0, 0, 1, 0),
-	).DragWindow()
-
-	bar.Children(func() {
-		// Left: App emblem + retained server tab pills + '+' quick connect slot
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Box().Style(
-				s.Width(24),
-				s.Height(24),
-				s.Radius(6),
-				s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().AccentSoft }),
-				s.Align(s.Center),
-				s.Justify(s.Center),
+	).Children(func() {
+		ui.Row().DragWindow().Style(s.Gap(9), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Box().Style(s.Width(27), s.Height(27), s.Radius(8),
+				s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center),
 			).Children(func() {
-				ui.Icon(theme.IconBrand).Style(
-					s.Width(14),
-					s.Height(14),
-					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Accent }),
-				)
+				ui.Icon(theme.IconBrand).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.AccentText))
 			})
-			ui.Text("WeSpeak").Style(
-				s.FontSize(13),
-				s.FontWeight(s.Bold),
-				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Text }),
-				s.SingleLine(true),
-			)
+			ui.Text("WeSpeak").Style(s.FontSize(theme.SizeBody), s.FontWeight(s.Bold), s.SingleLine(true))
+		})
 
-			ui.For(func() []*store.SessionState {
-				if st.Revision != nil {
+		ui.Show(func() bool {
+			st.Revision.Get()
+			return len(st.Sessions) > 0 || st.DefaultSession.Connecting
+		}, func() {
+			ui.ScrollView().Style(
+				s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0),
+				s.Height(height), s.Align(s.Center), s.Gap(3),
+			).Children(func() {
+				ui.For(func() []*store.SessionState {
 					st.Revision.Get()
-				}
-				return st.SessionTabs()
-			}, func(tab *store.SessionState) string {
-				return tab.SessionID
-			}, func(tab *store.SessionState) {
-				renderServerTab(st, tab)
-			})
-
-			ui.Show(func() bool {
-				if st.Revision != nil {
+					return st.SessionTabs()
+				}, func(tab *store.SessionState) string { return tab.SessionID },
+					func(tab *store.SessionState) { renderServerTab(st, tab) })
+				ui.Show(func() bool {
 					st.Revision.Get()
-				}
-				if !st.DefaultSession.Connecting {
-					return false
-				}
-				for _, tab := range st.SessionTabs() {
-					if tab.Connecting || tab.State == service.ConnectionStateConnecting {
+					if !st.DefaultSession.Connecting {
 						return false
 					}
-				}
-				return true
-			}, func() {
-				ui.Row().Key("tab-connecting").Style(
-					s.Height(26),
-					s.Padding(0, 10, 0, 10),
-					s.Gap(6),
-					s.Radius(7),
-					s.Align(s.Center),
-					s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Surface }),
-					s.BorderWidth(1),
-					s.BorderColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Away.Alpha(0.5) }),
-				).Children(func() {
-					ui.Box().Style(
-						s.Width(7),
-						s.Height(7),
-						s.Radius(4),
-						s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Away }),
-						s.NoShrink(true),
-					)
-					ui.Text("连接中…").Style(
-						s.FontSize(12),
-						s.FontWeight(s.Medium),
-						s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Away }),
-						s.SingleLine(true),
-					)
+					for _, tab := range st.SessionTabs() {
+						if tab.Connecting || tab.State == service.ConnectionStateConnecting {
+							return false
+						}
+					}
+					return true
+				}, func() {
+					ui.Text("连接中…").Key("tab-connecting").Style(s.FontSize(theme.SizeMeta), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				})
 			})
-
-			ui.ButtonBase().Style(
-				s.Width(26),
-				s.Height(26),
-				s.Radius(7),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(hoverBG)),
-			).Tooltip("快速连接服务器").Label("快速连接").Children(func() {
-				ui.Icon(theme.IconPlus).Style(
-					s.Width(14),
-					s.Height(14),
-					s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextSecondary }),
-				)
-			}).OnClick(func() {
-				st.QuickConnectModalOpen = true
-				st.Bump()
-			})
+		})
+		ui.ButtonBase().Label("快速连接").Tooltip("快速连接服务器").Style(
+			s.Width(30), s.Height(30), s.NoShrink(true), s.Radius(6),
+			s.Align(s.Center), s.Justify(s.Center), theme.ControlFeedback,
+		).OnClick(func() {
+			st.QuickConnectModalOpen = true
+			st.Bump()
+		}).Children(func() {
+			ui.Icon(theme.IconPlus).Style(s.Width(17), s.Height(17), s.TextColor(s.Palette.TextMuted))
 		})
 
-		// Center drag spacer + Ctrl+K command trigger
-		ui.Box().Style(s.Grow(1), s.Height(barHeight)).DragWindow()
-
-		ui.ButtonBase().Style(
-			s.Width(func() s.Length {
-				if st.Revision != nil {
-					st.Revision.Get()
-				}
-				if st.CompactMode {
-					return s.Px(190)
-				}
-				return s.Px(280)
-			}),
-			s.Height(28),
-			s.Padding(0, 10),
-			s.Gap(8),
-			s.Radius(8),
-			s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Surface }),
-			s.BorderWidth(1),
-			s.BorderColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Border }),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(hoverBG), s.BorderColor(accentHalf)),
-		).Label("打开快捷命令").Children(func() {
-			ui.Icon(theme.IconSearch).Style(
-				s.Width(13),
-				s.Height(13),
-				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
-				s.NoShrink(true),
-			)
+		ui.Box().Style(s.Grow(1), s.MinWidth(16), s.Height(height)).DragWindow()
+		compact := func() bool { st.Revision.Get(); return st.CompactMode }
+		ui.ButtonBase().Label("打开快捷命令").Style(
+			s.Width(284), s.When(compact, s.Width(196)), s.NoShrink(true),
+			s.Height(32), s.Padding(0, 12), s.Gap(9), s.Radius(7), s.Align(s.Center),
+			s.Background(overlayColor(st, func(p *theme.Palette) s.Color { return p.Surface })),
+			s.TextColor(s.Palette.TextMuted), theme.ControlFeedback,
+		).OnClick(func() { st.Palette.Open.Set(true) }).Children(func() {
+			ui.Icon(theme.IconSearch).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 			ui.Text(func() string {
-				if st.Revision != nil {
-					st.Revision.Get()
+				if compact() {
+					return "搜索与命令"
 				}
-				if st.CompactMode {
-					return "快捷搜索…"
-				}
-				return "搜索频道、成员或命令…"
-			}).Style(
-				s.FontSize(12),
-				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
-				s.Grow(1),
-				s.SingleLine(true),
-			)
-			ui.Text("Ctrl+K").Style(
-				s.FontSize(10.5),
-				s.TextColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().TextMuted }),
-				s.Padding(1, 5),
-				s.Radius(4),
-				s.Background(func() s.Color { st.Revision.Get(); return st.PaletteTokens().Elevated }),
-				s.BorderWidth(1),
-				s.BorderColor(func() s.Color { st.Revision.Get(); return st.PaletteTokens().BorderSubtle }),
-				s.SingleLine(true),
-			)
-		}).OnClick(func() {
-			st.Palette.Open.Set(true)
+				return "搜索频道、成员或命令"
+			}).Style(s.FontSize(theme.SizeMeta), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
+			ui.Text("Ctrl+K").Style(s.FontSize(theme.SizeMeta), s.FontWeight(s.Medium), s.SingleLine(true))
 		})
 		OfflineInboxButton(st)
-
-		ui.Box().Style(s.Grow(1), s.Height(barHeight)).DragWindow()
 	})
 }
 
@@ -227,35 +128,45 @@ func renderServerTab(st *store.AppStore, tab *store.SessionState) {
 			closeTip = "取消并关闭标签"
 		}
 
-		bg = p.Elevated.Alpha(0.6)
-		border = p.BorderSubtle
+		bg = s.Transparent
+		border = s.Transparent
 		titleColor = p.TextSecondary
 		if !isConnected && !isConnecting && !isReconnecting {
 			titleColor = p.TextMuted
 		}
 		if isSelected {
 			bg = p.Surface
-			border = p.Border
-			if isConnected {
-				border = p.Accent.Alpha(0.55)
-			}
+			border = p.Accent
 			titleColor = p.Text
 		}
 		return
 	}
 
-	ui.Row().Key("srv-tab-"+tab.SessionID).Style(
-		s.Height(26),
+	row := ui.Row().Key("srv-tab-"+tab.SessionID).Style(
+		s.Height(36), s.NoShrink(true),
 		s.Padding(0, 6, 0, 8),
 		s.Gap(4),
-		s.Radius(7),
+		s.Radius(5, 5, 0, 0),
 		s.Align(s.Center),
-		s.BorderWidth(1),
+		s.BorderWidth(0, 0, 2, 0),
 		s.Dynamic(func() s.Attr {
 			_, _, _, _, _, bg, border, _, _ := tabState()
 			return s.Of(s.Background(bg), s.BorderColor(border))
 		}),
-	).Children(func() {
+	)
+	size := ui.Current().Size()
+	ui.Watch(func() float32 {
+		st.Revision.Get()
+		if st.ActivePage == store.PageWorkspace && st.ActiveSessionID == tab.SessionID {
+			return size.Get().Width
+		}
+		return 0
+	}, func(width, _ float32) {
+		if width > 0 {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
+	})
+	row.Children(func() {
 		ui.ButtonBase().Key("srv-tab-sel-"+tab.SessionID).Style(
 			s.Height(24),
 			s.Padding(0, 4, 0, 2),
@@ -286,15 +197,15 @@ func renderServerTab(st *store.AppStore, tab *store.SessionState) {
 				}
 				return tab.DisplayTitle()
 			}).Style(
-				s.FontSize(12.5),
+				s.FontSize(theme.SizeBody),
 				s.FontWeight(s.Semibold),
 				s.TextColor(func() s.Color {
 					_, _, _, titleCol, _, _, _, _, _ := tabState()
 					return titleCol
 				}),
-				s.MaxWidth(150),
+				s.MaxWidth(168),
 				s.SingleLine(true),
-			)
+			).TooltipTruncated()
 			ui.Show(func() bool {
 				_, _, _, _, _, _, _, statusLabel, _ := tabState()
 				return statusLabel != ""
@@ -303,7 +214,7 @@ func renderServerTab(st *store.AppStore, tab *store.SessionState) {
 					_, _, _, _, _, _, _, statusLabel, _ := tabState()
 					return statusLabel
 				}).Style(
-					s.FontSize(10.5),
+					s.FontSize(theme.SizeMeta),
 					s.TextColor(func() s.Color {
 						_, _, _, _, statusCol, _, _, _, _ := tabState()
 						return statusCol

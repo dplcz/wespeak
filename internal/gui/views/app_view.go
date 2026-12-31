@@ -119,7 +119,7 @@ func AppView(st *store.AppStore) {
 	c.SetMenuPresentation(ui.PopoverMenus)
 	c.SetTheme(st.PaletteTokens().UI)
 
-	// 1. Keep mygo/ui theme synchronized with Calm Studio Dark/Light mode.
+	// 1. Keep mygo/ui theme synchronized with the selected appearance.
 	ui.Watch(func() bool {
 		return pal(st).Dark
 	}, func(dark, _ bool) {
