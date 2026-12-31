@@ -87,6 +87,10 @@ type ScreenShareStatus struct {
 	DecryptErrors   uint64                  `json:"decryptErrors,omitempty"`
 	ReplayDrops     uint64                  `json:"replayDrops,omitempty"`
 	DroppedAuth     uint64                  `json:"droppedAuth,omitempty"`
+	TXPackets       uint64                  `json:"txPackets,omitempty"`
+	TXBytes         uint64                  `json:"txBytes,omitempty"`
+	RXPackets       uint64                  `json:"rxPackets,omitempty"`
+	RXBytes         uint64                  `json:"rxBytes,omitempty"`
 }
 
 // ScreenShareConfig configures defaults and callbacks for FEAT-030 screen sharing.
@@ -178,6 +182,22 @@ func (a vlanScreenAdapter) IsJumboEnabled() bool {
 
 func (a vlanScreenAdapter) MaxWhisperRawPayload(targets []protocol.ClientId) int {
 	return a.mgr.MaxWhisperRawPayload(targets)
+}
+
+type directPeerToucher interface {
+	TouchPeer(peerID protocol.ClientId, at time.Time)
+}
+
+func (a vlanScreenAdapter) TouchPeer(peerID protocol.ClientId, at time.Time) {
+	if a.mgr != nil {
+		a.mgr.TouchPeer(peerID, at)
+	}
+}
+
+func (a vlanScreenAdapter) MaybeRehandshakePeer(ctx context.Context, peerID protocol.ClientId) {
+	if a.mgr != nil {
+		a.mgr.MaybeRehandshakePeer(ctx, peerID)
+	}
 }
 
 func (a vlanScreenAdapter) SendRawToTargets(targets []protocol.ClientId, frame []byte) error {
@@ -291,6 +311,10 @@ func toClientScreenStatus(s screenshare.StatusSnapshot) ScreenShareStatus {
 		DecryptErrors:   s.DecryptErrors,
 		ReplayDrops:     s.ReplayDrops,
 		DroppedAuth:     s.DroppedAuth,
+		TXPackets:       s.TXPackets,
+		TXBytes:         s.TXBytes,
+		RXPackets:       s.RXPackets,
+		RXBytes:         s.RXBytes,
 	}
 }
 
@@ -380,8 +404,11 @@ func (c *Client) ensureScreenShareManager() (*screenshare.Manager, error) {
 	})
 	var unsubMagic func()
 	if directDT != nil {
+		dtToucher, _ := directDT.(directPeerToucher)
 		unsubMagic = directDT.RegisterMagicHandler(screenshare.WVS1Magic, func(from protocol.ClientId, frame []byte, receivedAt time.Time) {
-			sm.ConsumeWVS1Frame(from, frame, receivedAt)
+			if sm.ConsumeDirectWVS1Frame(from, frame, receivedAt) && dtToucher != nil {
+				dtToucher.TouchPeer(from, receivedAt)
+			}
 		})
 	}
 	unsub := vlanMgr.AddGroupCryptoListener(vlan.GroupCryptoHooks{

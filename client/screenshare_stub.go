@@ -84,6 +84,10 @@ type ScreenShareStatus struct {
 	DecryptErrors   uint64                  `json:"decryptErrors,omitempty"`
 	ReplayDrops     uint64                  `json:"replayDrops,omitempty"`
 	DroppedAuth     uint64                  `json:"droppedAuth,omitempty"`
+	TXPackets       uint64                  `json:"txPackets,omitempty"`
+	TXBytes         uint64                  `json:"txBytes,omitempty"`
+	RXPackets       uint64                  `json:"rxPackets,omitempty"`
+	RXBytes         uint64                  `json:"rxBytes,omitempty"`
 }
 
 // ScreenShareConfig configures screen sharing (no-op on mobile).

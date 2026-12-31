@@ -332,7 +332,6 @@ func renderWatchToolbar(st *store.AppStore, ownerID uint16, collapsed, popout, i
 func renderScreenCanvas(st *store.AppStore, fitMode string, heightPx float32) {
 	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	hasFrame := ui.NewSignal(false)
-	aspectSig := ui.NewSignal(float32(16.0 / 9.0))
 
 	applyLatestFrame := func() {
 		w, h, yStride, uvStride, yPlane, uvPlane, ok := st.AcquireScreenDisplayFrame()
@@ -351,10 +350,6 @@ func renderScreenCanvas(st *store.AppStore, fitMode string, heightPx float32) {
 			Matrix:    ui.BT709,
 			FullRange: false,
 		})
-		a := float32(w) / float32(h)
-		if a != aspectSig.Peek() {
-			aspectSig.Set(a)
-		}
 		if !hasFrame.Peek() {
 			hasFrame.Set(true)
 		}
@@ -372,6 +367,8 @@ func renderScreenCanvas(st *store.AppStore, fitMode string, heightPx float32) {
 
 	box := ui.Box().Style(
 		s.Width(s.Fill),
+		s.MinWidth(0),
+		s.Overflow(s.Clip),
 		s.Background(s.RGBA(12, 13, 16, 1)),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -406,17 +403,16 @@ func renderScreenCanvas(st *store.AppStore, fitMode string, heightPx float32) {
 			case "waiting":
 				ui.Text("等待画面中…").Style(s.FontSize(12.5), s.TextColor(s.RGBA(180, 186, 198, 1)))
 			default:
-				img := ui.Image(bmp)
+				fit := ui.Contain
 				if fitMode == "original" {
-					img.Style(s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)))
-				} else {
-					img.Style(
-						s.MaxWidth(s.Percent(100)),
-						s.MaxHeight(s.Percent(100)),
-						s.Width(s.Fill),
-						s.AspectRatio(func() float32 { return aspectSig.Get() }),
-					)
+					fit = ui.ScaleDown
 				}
+				ui.Image(bmp).Fit(fit).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.MinWidth(0),
+					s.MinHeight(0),
+				)
 			}
 		})
 	})

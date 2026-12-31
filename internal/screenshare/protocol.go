@@ -108,29 +108,29 @@ func ResolvePreset(preset string, path TransportPathKind) PresetParams {
 	case PathP2PDirect:
 		switch p {
 		case PresetLow:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 500_000, MaxBitrateBps: 800_000, GOPFrames: 45}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 500_000, MaxBitrateBps: 800_000, GOPFrames: 30}
 		case PresetHigh:
 			return PresetParams{Preset: p, Width: 1920, Height: 1080, FPS: 30, BitrateBps: 3_500_000, MaxBitrateBps: 5_000_000, GOPFrames: 60}
 		default:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 24, BitrateBps: 1_500_000, MaxBitrateBps: 2_200_000, GOPFrames: 72}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 24, BitrateBps: 1_500_000, MaxBitrateBps: 2_200_000, GOPFrames: 48}
 		}
 	case PathWhisperJumbo:
 		switch p {
 		case PresetLow:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 12, BitrateBps: 450_000, MaxBitrateBps: 650_000, GOPFrames: 48}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 12, BitrateBps: 450_000, MaxBitrateBps: 650_000, GOPFrames: 30}
 		case PresetHigh:
-			return PresetParams{Preset: p, Width: 1600, Height: 900, FPS: 20, BitrateBps: 1_200_000, MaxBitrateBps: 1_600_000, GOPFrames: 60, Clamped: true}
+			return PresetParams{Preset: p, Width: 1600, Height: 900, FPS: 20, BitrateBps: 1_200_000, MaxBitrateBps: 1_600_000, GOPFrames: 40, Clamped: true}
 		default:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 20, BitrateBps: 950_000, MaxBitrateBps: 1_300_000, GOPFrames: 60}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 20, BitrateBps: 950_000, MaxBitrateBps: 1_300_000, GOPFrames: 40}
 		}
 	default: // PathWhisperStandard
 		switch p {
 		case PresetLow:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 10, BitrateBps: 350_000, MaxBitrateBps: 500_000, GOPFrames: 40}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 10, BitrateBps: 350_000, MaxBitrateBps: 500_000, GOPFrames: 25}
 		case PresetHigh:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 750_000, MaxBitrateBps: 1_000_000, GOPFrames: 60, Clamped: true}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 750_000, MaxBitrateBps: 1_000_000, GOPFrames: 30, Clamped: true}
 		default:
-			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 750_000, MaxBitrateBps: 1_000_000, GOPFrames: 60}
+			return PresetParams{Preset: p, Width: 1280, Height: 720, FPS: 15, BitrateBps: 750_000, MaxBitrateBps: 1_000_000, GOPFrames: 30}
 		}
 	}
 }

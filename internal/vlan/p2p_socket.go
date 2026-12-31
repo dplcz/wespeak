@@ -70,17 +70,26 @@ type P2PSocket struct {
 	once sync.Once
 }
 
+func tuneUDPBuffers(c *net.UDPConn) {
+	// Best-effort larger OS buffers to avoid Windows default 64 KiB SO_RCVBUF drops on video IDR bursts.
+	_ = c.SetReadBuffer(2 << 20)
+	_ = c.SetWriteBuffer(1 << 20)
+}
+
 // OpenP2PSocket binds a single dual-stack UDP socket (Windows IPV6_V6ONLY=0 by default),
 // falling back to udp4+udp6 or single udp4 if dual-stack is unavailable.
 func OpenP2PSocket() (*P2PSocket, error) {
 	if c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0}); err == nil {
+		tuneUDPBuffers(c)
 		return NewP2PSocketFromConns(&udpPacketConn{conn: c, isV6: true, dualStack: true}), nil
 	}
 	var conns []P2PPacketConn
 	if c4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}); err == nil {
+		tuneUDPBuffers(c4)
 		conns = append(conns, &udpPacketConn{conn: c4, isV6: false, dualStack: false})
 	}
 	if c6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0}); err == nil {
+		tuneUDPBuffers(c6)
 		conns = append(conns, &udpPacketConn{conn: c6, isV6: true, dualStack: false})
 	}
 	if len(conns) == 0 {
